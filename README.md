@@ -21,8 +21,14 @@ Use Ollama and local Whisper to analyze and transcribe media on your Mac, or
 choose a remote provider or agent harness. Google Drive backup is opt-in and
 archives are encrypted before upload.
 
-Use the guided Setup Wizard in the desktop app or run `ai-video-cataloger setup`
-in a terminal.
+## What's New in v1.1
+
+- Choose an OpenAI-compatible API, Claude Code, Codex, Cursor Agent, a custom
+  agent harness, or a local Ollama model for analysis.
+- Use the guided Setup Wizard in the desktop app or run
+  `ai-video-cataloger setup` in a terminal.
+- Install and use a managed whisper.cpp runtime, or point the app at an
+  existing whisper.cpp executable.
 
 ## GUI Quick Start
 
