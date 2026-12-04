@@ -6,22 +6,24 @@ import { CHANNELS } from './channels.js';
 import { NodeCliPathAdapter } from '@adapters/cli-path/index.js';
 
 import { commandNameForRuntime, describeInstallShadows, installCurrentRuntimeCommandLineTool } from './cli-install.js';
+import type { UpdateMenuActions } from './update-actions.js';
 
-export const createApplicationMenu = (mainWindow: BrowserWindow | null, recentFolders: readonly string[]): void => {
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(mainWindow, recentFolders)));
-};
-
-export const updateRecentFoldersMenu = (mainWindow: BrowserWindow | null, recentFolders: readonly string[]): void => {
-  createApplicationMenu(mainWindow, recentFolders);
+export const createApplicationMenu = (
+  mainWindow: BrowserWindow | null,
+  recentFolders: readonly string[],
+  updates: UpdateMenuActions,
+): void => {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(mainWindow, recentFolders, updates)));
 };
 
 const menuTemplate = (
   mainWindow: BrowserWindow | null,
   recentFolders: readonly string[],
+  updates: UpdateMenuActions,
 ): MenuItemConstructorOptions[] => {
   const isMac = process.platform === 'darwin';
   return [
-    ...(isMac ? [appMenu(mainWindow)] : []),
+    ...(isMac ? [appMenu(mainWindow, updates)] : []),
     fileMenu(mainWindow, recentFolders, isMac),
     editMenu(isMac),
     viewMenu(mainWindow),
@@ -34,10 +36,17 @@ const sendToRenderer = (mainWindow: BrowserWindow | null, channel: string, ...ar
   if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args);
 };
 
-const appMenu = (mainWindow: BrowserWindow | null): MenuItemConstructorOptions => ({
+const appMenu = (mainWindow: BrowserWindow | null, updates: UpdateMenuActions): MenuItemConstructorOptions => ({
   label: app.name,
   submenu: [
     { role: 'about' },
+    { label: 'Check for Updates…', click: () => updates.checkManually() },
+    {
+      label: 'Check for Updates on Launch',
+      type: 'checkbox',
+      checked: updates.getCheckOnLaunch(),
+      click: (item) => { item.checked = updates.setCheckOnLaunch(item.checked); },
+    },
     { type: 'separator' },
     {
       label: 'Settings...',

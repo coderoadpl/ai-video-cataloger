@@ -473,6 +473,11 @@ capabilities go through **one typed preload bridge** whose interface
 Surface: folder picker, reveal-in-Finder, window controls, folder/window
 persistence, menu events, app version (parity-inventory §3).
 
+The macOS update check is a main-process-only feature, outside the renderer
+bridge and core transport. It makes a single request to GitHub Releases only
+on manual action or explicit launch opt-in; its data and offline behavior are
+recorded in [ADR-0021](decisions/0021-update-check.md).
+
 The renderer is `apps/web` and follows the foundation frontend architecture
 verbatim, with desktop-specific bans (lint-enforced): no `electron` import,
 no `ipcRenderer`, no `process` access; the bridge is consumed like any bound

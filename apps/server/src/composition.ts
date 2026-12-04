@@ -172,12 +172,16 @@ export type InMemoryDepsFactory = (config: InMemoryDepsConfig) => AppDeps;
 
 export const resolveGoogleOAuthClientId = (
   config: Pick<AppConfig, 'googleOAuthClientId'>,
-  env: { AVC_GOOGLE_OAUTH_CLIENT_ID?: string | undefined } = process.env,
+  env: { AVC_GOOGLE_OAUTH_CLIENT_ID?: string | undefined } = {
+    AVC_GOOGLE_OAUTH_CLIENT_ID: process.env.AVC_GOOGLE_OAUTH_CLIENT_ID,
+  },
 ): string => config.googleOAuthClientId ?? env.AVC_GOOGLE_OAUTH_CLIENT_ID ?? '';
 
 export const resolveGoogleOAuthClientSecret = (
   config: Pick<AppConfig, 'googleOAuthClientSecret'>,
-  env: { AVC_GOOGLE_OAUTH_CLIENT_SECRET?: string | undefined } = process.env,
+  env: { AVC_GOOGLE_OAUTH_CLIENT_SECRET?: string | undefined } = {
+    AVC_GOOGLE_OAUTH_CLIENT_SECRET: process.env.AVC_GOOGLE_OAUTH_CLIENT_SECRET,
+  },
 ): string => config.googleOAuthClientSecret ?? env.AVC_GOOGLE_OAUTH_CLIENT_SECRET ?? '';
 
 export const googleOAuthAvailable = (clientId: string, clientSecret: string): boolean =>
