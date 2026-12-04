@@ -124,8 +124,9 @@ proceeds in the mode the database reports. Consequences inside the stores:
 - `flush()` is a WAL checkpoint (`TRUNCATE`). The existing auto-flush cadence
   and exit hooks stay and now drive checkpoints, which keeps the main file
   current for file-level tools and bounds what a power loss can undo to the same
-  window as before. No checkpoint runs inside a batch or an open transaction. A
-  checkpoint that reports busy is retried at the next cadence point; one that
+  window as before. The store runs no checkpoint inside a batch or an open
+  transaction; SQLite's own automatic checkpoint stays enabled as a bound on
+  WAL growth. A checkpoint that reports busy is retried at the next cadence point; one that
   fails is reported through the existing durability status.
 - Other processes see commits through the WAL, so the reload-on-file-change
   polling of the stores is gone. The single-writer rule is unchanged:
