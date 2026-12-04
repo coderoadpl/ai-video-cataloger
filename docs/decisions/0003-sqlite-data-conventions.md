@@ -7,8 +7,9 @@ Date: 2026-07-25 · Status: accepted (owner-decided 2026-07-25)
 The agentproofarch foundation ships a Postgres data-conventions ADR
 (`timestamptz`, native `uuid` primary keys, `CHECK` mandates, integer minor
 units, cursor pagination, migration packages). None of the pg column builders
-exist on this app's store: the global catalog index is `sql.js` (SQLite
-compiled to WebAssembly, ADR-0002), there is no migration runner (schema
+exist on this app's store: the global catalog index is SQLite (through
+`node:sqlite`, [ADR-0022](0022-native-sqlite-wal.md); `sql.js` before it,
+ADR-0002), there is no migration runner (schema
 evolution is `adapters/db/global-catalog-schema.ts` plus snapshot rebuild), and
 there is no money domain. The portable half of the upstream convention — stable
 serialization of time and identity, store-enforced invariants, and a pagination

@@ -37,10 +37,13 @@ indexes (FTS, later embeddings). All reads and writes in `CatalogRepository`
 (`core/server/ports.ts`) target the global index.
 
 The full-text index is **FTS4**, not FTS5 (`search_documents_fts` in
-`adapters/db/global-catalog-schema.ts`). The store runs on `sql.js` (SQLite
-compiled to WebAssembly); the bundled `sql.js` build ships with FTS3/FTS4
-enabled but not the FTS5 module, so FTS4 is the empirically available full-text
-option in this runtime. A separate `search_documents` shadow table holds the
+`adapters/db/global-catalog-schema.ts`). The store was built on `sql.js`
+(SQLite compiled to WebAssembly), whose bundled build ships with FTS3/FTS4
+enabled but not the FTS5 module, so FTS4 was the empirically available full-text
+option. The driver is now `node:sqlite`
+([ADR-0022](0022-native-sqlite-wal.md)), which offers both, and the index stays
+FTS4: existing catalog files hold FTS4 tables and older builds must keep
+opening them. A separate `search_documents` shadow table holds the
 raw column values and a stable `docid`, keeping ranking and snippet generation
 independent of FTS5-only features.
 

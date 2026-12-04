@@ -82,11 +82,16 @@ an identity concept without a new ADR.
 ## Delta 3 — persistence
 
 SQLite (drizzle) behind repository ports; the composition root picks the
-driver (foundation's `DB_DRIVER` pattern). Default driver: **sql.js** (wasm,
-via `drizzle-orm/sql-js`) — the old app already ships it, the files are
-ordinary SQLite so compatibility is structural, and it avoids native-module
-rebuilds in Electron packaging; `better-sqlite3` is the named alternative if
-sql.js performance ever hurts (that swap is exactly what the port is for).
+driver (foundation's `DB_DRIVER` pattern). Default driver: **`node:sqlite`**,
+the SQLite built into the pinned Node and Electron runtimes, behind a local
+synchronous Drizzle session
+([ADR-0022](decisions/0022-native-sqlite-wal.md)). The files are ordinary
+SQLite, so compatibility with databases written by the earlier `sql.js` driver
+is structural, and a built-in module needs no native-module rebuild in Electron
+packaging; `better-sqlite3` is the named fallback if a runtime ever drops the
+built-in module. The home databases run in WAL and are kept open; per-folder
+databases stay in rollback-journal mode and are opened per operation, so no
+handle is held on removable media.
 Two scopes remain, with catalog ownership revised by
 [ADR-0002](decisions/0002-global-catalog-layer.md):
 

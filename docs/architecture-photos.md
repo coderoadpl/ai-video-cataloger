@@ -32,6 +32,14 @@ of every video query plan, and makes "delete my photo index" a file deletion.
 
 ### 1a. Persistence strategy (sql.js at 50k rows) — DECIDED
 
+> **Superseded in part by
+> [ADR-0022](decisions/0022-native-sqlite-wal.md).** The driver is now
+> `node:sqlite` with `photos.db` in WAL: a write is a WAL append, not a rewrite
+> of the whole file, so the write-amplification argument below is history. What
+> stays is the batch API and its contract — work is grouped into batches of 500
+> files, no checkpoint runs inside a batch, one runs at its end, and resume
+> repeats at most the current batch.
+
 sql.js persists by serializing the **whole database** to disk
 (`persistDatabase` → `client.export()`, `adapters/db/global-catalog.ts`), and
 the catalog store auto-flushes every 25 mutations
@@ -982,7 +990,7 @@ renderer logic in `features/photos/core/` precisely so it is testable.
 
 | Finding | Verdict | Decision |
 |---|---|---|
-| B1 sql.js write amplification | **Accepted** | Keep sql.js; explicit per-batch persist (500 files), resume = batch; PRD 5.1 AC rewritten. Native driver and NDJSON-checkpoint branches rejected (§1a). |
+| B1 sql.js write amplification | **Accepted** | Keep sql.js; explicit per-batch persist (500 files), resume = batch; PRD 5.1 AC rewritten. Native driver and NDJSON-checkpoint branches rejected (§1a). The driver was later replaced by `node:sqlite` in WAL ([ADR-0022](decisions/0022-native-sqlite-wal.md)); the batch contract stays. |
 | B2 zero indexes | **Accepted** | Indexes declared in schema v1 + `sqlite_master` test (§1). |
 | B3 `media://` 403s photo proxies | **Accepted, stronger mechanism** | Not `read-only-folders/{folderId}` mirroring as the challenge suggested — a single fingerprint-addressed `photo-artifacts/` home root (§3). Fixes B3 and dissolves C1's artifact-ownership hole in one move; one static root added to the scope in Wave 2. |
 | B4 shared `catalog.lock` corruption | **Accepted** | Shared `HomeLock` object with one global lease counter, injected into both stores; ships Wave 1 (§1b). Two-lock-files alternative rejected. |
