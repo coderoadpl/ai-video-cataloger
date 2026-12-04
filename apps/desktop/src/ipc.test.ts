@@ -89,7 +89,7 @@ const buildFolderDeps = async () => {
     desktopApp: Promise.resolve(buildDesktopApp()),
     notify: () => undefined,
   });
-  return { folderStore, folderWatch, getMainWindow: () => null };
+  return { folderStore, folderWatch, refreshRecentFoldersMenu: vi.fn() };
 };
 
 describe('setFolderCurrent', () => {
@@ -119,6 +119,7 @@ describe('setFolderCurrent', () => {
     const result = await setFolderCurrent(deps, validDir);
     expect(result).toEqual({ ok: true });
     expect(await deps.folderStore.getCurrent()).toBe(validDir);
+    expect(deps.refreshRecentFoldersMenu).toHaveBeenCalledWith([validDir]);
   });
 
   it('logs a failed folder watch instead of letting it drop as an unhandled rejection', async () => {

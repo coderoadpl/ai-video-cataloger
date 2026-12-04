@@ -1,19 +1,25 @@
 import type { Dictionary } from "@/lib/i18n";
 import {
   Bot,
-  Captions,
-  FolderInput,
-  LockKeyhole,
+  DatabaseBackup,
+  Images,
+  MapPinned,
+  ScanFace,
+  Search,
   SquareTerminal,
   Tags,
+  UserCheck,
 } from "lucide-react";
 
 const icons = [
   Tags,
-  LockKeyhole,
-  Captions,
+  Images,
+  ScanFace,
+  UserCheck,
+  MapPinned,
+  DatabaseBackup,
   Bot,
-  FolderInput,
+  Search,
   SquareTerminal,
 ];
 

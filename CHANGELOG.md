@@ -17,6 +17,12 @@ release history jumps from `0.5.10` to `0.5.12`.
 ### Added
 
 - `relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]` moves a library root that changed mount point in the video and photo catalogs: it rewrites folder and photo paths, re-derives path-based folder ids together with every row that references them, renames read-only mirrors, aborts on any id, path or mirror collision, backs up both databases before applying, and verifies that nothing remains under the old root; without `--apply` it is a dry run.
+- The macOS app menu can check GitHub Releases for updates manually or on launch after opt-in; no update request is sent without either action.
+- macOS packaging supports environment-driven Developer ID signing and notarization while retaining ad-hoc signing by default.
+
+### Fixed
+
+- Packaged builds now inline `AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` set at build time, so the Google-account backup destination is offered when the pair was provided.
 
 ## [0.6.43] - 2026-10-29
 

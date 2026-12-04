@@ -1,6 +1,16 @@
 import { rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
+import { resolveMacSigning } from './scripts/mac-signing.mjs';
+
+const signing = resolveMacSigning(process.env);
+for (const warning of signing.warnings) console.warn(warning);
+// electron-builder checks partial Apple ID credentials before a complete API key set.
+if (signing.ignorePartialAppleId) {
+  delete process.env.APPLE_ID;
+  delete process.env.APPLE_APP_SPECIFIC_PASSWORD;
+}
+
 const config = {
   appId: 'com.ai-video-cataloger.app',
   productName: 'AI Video Cataloger',
@@ -60,8 +70,7 @@ const config = {
     icon: 'build/icon.icns',
     category: 'public.app-category.utilities',
     darkModeSupport: true,
-    identity: '-',
-    hardenedRuntime: true,
+    ...signing.mac,
     gatekeeperAssess: false,
     entitlements: 'build/entitlements.mac.plist',
     entitlementsInherit: 'build/entitlements.mac.plist',

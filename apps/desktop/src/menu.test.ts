@@ -33,6 +33,7 @@ import { cliInstallSuccessMessage, createApplicationMenu } from './menu.js';
 
 interface MenuTemplateItem {
   label?: string;
+  checked?: boolean;
   submenu?: unknown;
   click?: (...args: readonly unknown[]) => void;
 }
@@ -51,7 +52,44 @@ const findMenuItem = (items: readonly MenuTemplateItem[], label: string): MenuTe
   return undefined;
 };
 
+const updateActions = (enabled = false) => {
+  let checkOnLaunch = enabled;
+  return {
+    checkManually: vi.fn(),
+    getCheckOnLaunch: () => checkOnLaunch,
+    setCheckOnLaunch: vi.fn((checked: boolean) => { checkOnLaunch = checked; return checked; }),
+  };
+};
+
+const builtMenu = (): MenuTemplateItem[] => {
+  const template = setApplicationMenu.mock.lastCall?.[0];
+  if (!isMenuTemplateItemArray(template)) throw new Error('Expected a menu template');
+  return template;
+};
+
 describe('application menu', () => {
+  it.each([true, false])('reflects and persists launch preference %s in the macOS app menu', (checked) => {
+    const updates = updateActions(checked);
+    createApplicationMenu(null, [], updates);
+    const appMenu = builtMenu()[0]?.submenu;
+    if (!isMenuTemplateItemArray(appMenu)) throw new Error('Expected the macOS app menu');
+    const [about, check, launch] = appMenu;
+    expect(about).toMatchObject({ role: 'about' });
+    expect(check).toMatchObject({ label: 'Check for Updates…' });
+    expect(launch).toMatchObject({ label: 'Check for Updates on Launch', type: 'checkbox', checked });
+    if (!check?.click || !launch?.click) throw new Error('Expected both update actions');
+
+    check.click();
+    const clickedItem = { checked: !checked };
+    launch.click(clickedItem);
+    expect(updates.checkManually).toHaveBeenCalledOnce();
+    expect(updates.setCheckOnLaunch).toHaveBeenCalledExactlyOnceWith(!checked);
+
+    createApplicationMenu(null, ['sample-folder'], updates);
+    const launchAfterRefresh = findMenuItem(builtMenu(), 'Check for Updates on Launch');
+    expect(launchAfterRefresh?.checked).toBe(!checked);
+  });
+
   it('shows the installed production command name in the CLI install success message', () => {
     expect(cliInstallSuccessMessage('/usr/local/bin/ai-video-cataloger')).toBe(
       'Installed. Run ai-video-cataloger in your terminal.\n\n/usr/local/bin/ai-video-cataloger',
@@ -68,10 +106,8 @@ describe('application menu', () => {
     showMessageBox.mockClear();
     setApplicationMenu.mockClear();
 
-    createApplicationMenu(null, []);
-    const template = setApplicationMenu.mock.calls[0]?.[0];
-    if (!isMenuTemplateItemArray(template)) throw new Error('Expected a menu template');
-    const installItem = findMenuItem(template, 'Install Command Line Tool…');
+    createApplicationMenu(null, [], updateActions());
+    const installItem = findMenuItem(builtMenu(), 'Install Command Line Tool…');
     if (installItem?.click === undefined) throw new Error('Expected an Install Command Line Tool menu item');
 
     installItem.click();

@@ -88,16 +88,27 @@ skipped legs are named in the release notes to the owner.
 
 ## 3. The packaged app
 
-The Google-account backup destination is a build-time secret: export
-`AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` **before**
-`pnpm run electron:package`. A bundle built without them still runs, but
-Settings hides the Google-account destination during new backup setup and leaves
-the service-account destination as the only path. Record that the variables were
-present, not their values, in the release notes handed to the owner. The
-walkthrough's own `backup` step exercises the **service-account** destination
-against the in-memory fake Drive it starts for itself, so it proves the
-enablement flow without either variable and without a Google account; the OAuth
-path stays a manual check.
+### Signing, notarization and OAuth build-time configuration
+
+- Set `CSC_LINK` or `CSC_NAME` before packaging to use Developer ID signing.
+  Without either, the build keeps its ad-hoc identity (`-`). Hardened runtime
+  stays enabled in both cases.
+- Notarization requires Developer ID signing and a complete Apple credential
+  set: either `APPLE_API_KEY`, `APPLE_API_KEY_ID`, and `APPLE_API_ISSUER`,
+  or `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`.
+  Partial credentials cannot enable notarization; warnings name only missing
+  variables.
+- Set `AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` before
+  `pnpm run electron:package`. `scripts/build-electron.mjs` and
+  `scripts/build-packaged-cli.mjs` inline them at build time. Without the pair,
+  Google-account Drive backup sign-in is disabled and new backup setup leaves
+  only the service-account destination (see
+  [ADR-0019](../decisions/0019-google-drive-backup-format.md)). Record the
+  presence of the variables, never their values, in the release notes.
+
+The walkthrough's `backup` step exercises the **service-account** destination
+against its in-memory fake Drive without either OAuth variable or a Google
+account; the OAuth path stays a manual check.
 
 | Step | Command | Pass condition |
 |---|---|---|

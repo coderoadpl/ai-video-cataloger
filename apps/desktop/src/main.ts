@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { app, BrowserWindow, dialog, nativeTheme, session } from 'electron';
+import { app, BrowserWindow, dialog, nativeTheme, net, session, shell, type MessageBoxOptions } from 'electron';
 
 import { derivedFolderId } from '@core/domain/index.js';
 import type { App } from '@server/src/create-app.js';
@@ -19,6 +19,9 @@ import { cleanupIpcHandlers, registerIpcHandlers } from './ipc.js';
 import { createApplicationMenu } from './menu.js';
 import { registerMediaProtocolHandler, registerMediaScheme } from './media-protocol.js';
 import { catalogMediaRoots } from './media-scope.js';
+import { createUpdateActions } from './update-actions.js';
+import { browserUpdateInstaller } from './update-check.js';
+import { updatePreferencesPath } from './update-preferences.js';
 import { windowPresentation } from './window-presentation.js';
 import { attachWindowStateHandlers, loadWindowState, windowStatePath } from './window-state.js';
 
@@ -47,7 +50,6 @@ registerMediaScheme();
 
 let mainWindow: BrowserWindow | null = null;
 let desktopApp: App | null = null;
-let folderStore: FolderStore | null = null;
 let folderWatch: FolderWatchController | null = null;
 let quitting = false;
 
@@ -61,8 +63,10 @@ const COMPOSITION_DEFER_FALLBACK_MS = 3000;
 const isDevelopment = (): boolean =>
   process.env.NODE_ENV !== 'production' && (process.env.NODE_ENV === 'development' || !app.isPackaged);
 
-const createWindow = async (): Promise<void> => {
-  if (folderStore === null) throw new Error('Folder store has not been initialized');
+const createWindow = async (
+  folderStore: FolderStore,
+  refreshMenu: (recentFolders: readonly string[]) => void,
+): Promise<void> => {
   const statePath = windowStatePath(app.getPath('userData'));
   const windowState = await loadWindowState(statePath);
 
@@ -94,7 +98,7 @@ const createWindow = async (): Promise<void> => {
     mainWindow = null;
   });
 
-  createApplicationMenu(mainWindow, await folderStore.getRecent());
+  refreshMenu(await folderStore.getRecent());
   await loadRenderer(mainWindow);
 };
 
@@ -156,7 +160,25 @@ const bootstrap = async (): Promise<void> => {
     isPackaged: app.isPackaged,
     packagedVersion: app.getVersion(),
   });
-  folderStore = new FolderStore(folderStorePath(app.getPath('userData')));
+  const folderStore = new FolderStore(folderStorePath(app.getPath('userData')));
+  const openExternal = (url: string): Promise<void> => shell.openExternal(url);
+  const showUpdateDialog = async (options: MessageBoxOptions): Promise<number> => {
+    const window = mainWindow;
+    const result = await (window === null || window.isDestroyed()
+      ? dialog.showMessageBox(options)
+      : dialog.showMessageBox(window, options));
+    return result.response;
+  };
+  const updates = createUpdateActions({
+    currentVersion: appVersion,
+    preferencesPath: updatePreferencesPath(app.getPath('userData')),
+    fetch: (url, options) => net.fetch(url, options),
+    installer: browserUpdateInstaller(openExternal),
+    openExternal,
+    showDialog: showUpdateDialog,
+    canCheckOnLaunch: () => !quitting && mainWindow !== null && !mainWindow.isDestroyed(),
+  });
+  const refreshMenu = (recentFolders: readonly string[]): void => createApplicationMenu(mainWindow, recentFolders, updates);
 
   let resolveDesktopApp!: (value: App) => void;
   let rejectDesktopApp!: (reason: unknown) => void;
@@ -166,8 +188,7 @@ const bootstrap = async (): Promise<void> => {
   });
   void desktopAppReady.catch(surfaceCompositionFailure);
 
-  const currentFolder = (): Promise<string | null> =>
-    folderStore === null ? Promise.resolve(null) : folderStore.getCurrent();
+  const currentFolder = (): Promise<string | null> => folderStore.getCurrent();
 
   registerMediaProtocolHandler({
     getCurrentFolder: currentFolder,
@@ -193,9 +214,14 @@ const bootstrap = async (): Promise<void> => {
     folderStore,
     folderWatch,
     getMainWindow: () => mainWindow,
+    refreshRecentFoldersMenu: refreshMenu,
   });
 
-  await createWindow();
+  await createWindow(folderStore, refreshMenu);
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) void createWindow(folderStore, refreshMenu);
+  });
+  if (process.platform === 'darwin') updates.scheduleLaunchCheck();
   await Promise.race([rendererReady, sleep(COMPOSITION_DEFER_FALLBACK_MS)]);
 
   const startupFolder = await folderStore.getCurrent();
@@ -212,10 +238,6 @@ const bootstrap = async (): Promise<void> => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
-});
-
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) void createWindow();
 });
 
 app.on('before-quit', () => {
