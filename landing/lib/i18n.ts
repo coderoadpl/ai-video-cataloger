@@ -150,12 +150,12 @@ const sharedCliLines = [
 export const en: Dictionary = {
   locale: "en",
   metadata: {
-    title: "AI Video Cataloger - AI-organized video library for macOS",
+    title: "AI Video Cataloger - AI-organized video and photo library for macOS",
     description:
-      "Local-first macOS app that watches, transcribes, summarizes and renames videos by what is inside, with local Ollama, OpenAI-compatible APIs, or agent CLIs.",
+      "Local-first macOS app that watches, transcribes and describes your videos and photos, recognizes people on-device, maps your footage offline and renames videos by what is inside - with local models, your own API key, or agent CLIs.",
   },
   siteBanner: {
-    text: "Early alpha - macOS only (Apple Silicon) - free download",
+    text: "Beta - macOS (Apple Silicon) - free download",
   },
   header: {
     nav: {
@@ -173,16 +173,16 @@ export const en: Dictionary = {
     },
   },
   hero: {
-    badge: "Local-first AI for your video library",
-    title: "Give every video a name that means something.",
+    badge: "Local-first AI for your video and photo library",
+    title: "Find every video and photo by what's in it.",
     description:
-      "AI Video Cataloger watches, transcribes and summarizes the videos in any folder - then renames them by what is actually inside. All on your Mac. No cloud required.",
+      "AI Video Cataloger watches, transcribes and describes the videos and photos in your folders, recognizes the people in them and puts them on a map - then gives every video a name that says what is inside. All on your Mac. Cloud only if you want it.",
     primaryButton: "Download for macOS",
     subNote:
-      "v0.3.0 early alpha - free - macOS (Apple Silicon) - .dmg, about 153 MB",
+      "Free beta - macOS (Apple Silicon) - .dmg, about 180 MB - always the latest release",
     gatekeeperPrefix:
-      "The app is not notarized yet: on first launch, right-click the app and choose Open. If macOS still refuses, allow it in System Settings -> Privacy & Security -> Open Anyway. Expect rough edges - and ",
-    gatekeeperLink: "please report them",
+      "The app is not notarized yet: on first launch, right-click the app and choose Open. If macOS still refuses, allow it in System Settings -> Privacy & Security -> Open Anyway. Found a rough edge? ",
+    gatekeeperLink: "Please report it",
     gatekeeperSuffix: ".",
     imageAlt: "AI Video Cataloger app window",
   },
@@ -197,23 +197,23 @@ export const en: Dictionary = {
       {
         title: "Point it at a folder",
         description:
-          "Pick any folder of videos. Nothing is uploaded and nothing is moved.",
+          "Pick folders of videos or photos. Nothing is uploaded and nothing is moved.",
       },
       {
-        title: "AI watches and listens",
+        title: "AI watches, listens and recognizes",
         description:
-          "Frames are sampled, speech is transcribed with Whisper, and your chosen AI writes a summary.",
+          "Frames are sampled, speech is transcribed with Whisper, faces are recognized on your Mac, and your chosen AI writes the description.",
       },
       {
-        title: "Named and organized",
+        title: "Named, mapped and findable",
         description:
-          "Every file gets a content-based name and lands in a catalog you can browse.",
+          "Videos get content-based names, and everything lands in one library you can browse by people, places and words.",
       },
     ],
   },
   features: {
     heading: "What it does",
-    subheading: "Six things you stop doing by hand.",
+    subheading: "Nine things you stop doing by hand.",
     items: [
       {
         title: "Names with meaning",
@@ -221,67 +221,83 @@ export const en: Dictionary = {
           "IMG_4021.mp4 becomes 2026-07-18_jellyfish-underwater-scene.mp4. Filenames are written from what the AI actually sees and hears.",
       },
       {
-        title: "Local-first privacy",
+        title: "Photos, RAW included",
         description:
-          "Runs entirely on your Mac with local models via Ollama. Nothing leaves your machine unless you opt into an API.",
+          "JPG, PNG, HEIC and RAW (Sony ARW, DNG) get AI descriptions and tags. Previews are built next to the catalog - your photo folders are never written to.",
       },
       {
-        title: "Whisper transcription",
+        title: "People, recognized on your Mac",
         description:
-          "Every spoken word is transcribed on-device into a transcript saved next to your video.",
+          "Face recognition runs locally (ONNX Runtime, accelerated by Core ML on Apple Silicon) and links the same person across videos and photos. Name someone once, find them everywhere.",
+      },
+      {
+        title: "“Same person?” review",
+        description:
+          "When two faces look alike, the app asks instead of guessing. Answer with one key - yes, no or skip - undo with Backspace, and every answer sharpens your people view.",
+      },
+      {
+        title: "Offline map",
+        description:
+          "Camera GPS, plus locations backfilled from a Google Timeline export, put your footage on a map. The basemap ships with the app - the map makes zero network requests.",
+      },
+      {
+        title: "Encrypted Drive backup",
+        description:
+          "Back up your catalog and analysis to your own Google Drive, encrypted on your Mac with AES-256-GCM under a recovery key only you hold - and restore it when you need it.",
       },
       {
         title: "Bring your own AI",
         description:
-          "Local models, any OpenAI-compatible API with your key, or the agent CLIs you already use: Claude Code, Codex, Cursor Agent.",
+          "Local models via Ollama and Whisper, your own OpenAI-compatible or Gemini key (Gemini Batch for whole drives), or the agent CLIs you already pay for: Claude Code, Codex, Cursor Agent.",
       },
       {
-        title: "One-click batches",
+        title: "One library across drives",
         description:
-          "Point at a folder and press one button: frames, audio, transcript, summary and rename for every video in it.",
+          "Every analyzed folder feeds one library you can search by what is seen, what is said and who is in the frame - across all your drives at once.",
       },
       {
-        title: "GUI and CLI",
+        title: "Agent-first CLI",
         description:
-          "A clean desktop app plus a first-class CLI with JSON output for scripts and automation.",
+          "Everything the app does is scriptable: NDJSON events and stable exit codes. Built for cron jobs - and for AI agents.",
       },
     ],
   },
   privacy: {
     heading: "Private by design",
-    intro: "Your footage is personal. The app is built so it can stay that way.",
+    intro:
+      "Your footage and the faces in it are personal. The app is built so they can stay that way.",
     cards: [
       {
         title: "Runs on your Mac",
         description:
-          "Frames, transcripts, summaries and the catalog live inside your folders. With local models, nothing ever leaves the machine.",
+          "Frames, transcripts, faces, descriptions and the catalog stay on your disk. With local models, nothing ever leaves the machine.",
       },
       {
         title: "Cloud only when you say so",
         description:
-          "An OpenAI-compatible API or an agent CLI handles only the steps you route to it - analysis, and transcription if you pick the Whisper API mode. Your key, your choice.",
+          "An API or an agent CLI sees only the steps you route to it. Drive backups are encrypted on your Mac before upload - Google stores only ciphertext. Your keys live in the macOS Keychain.",
       },
       {
         title: "No telemetry",
         description:
-          "No analytics, no tracking, no phoning home. After the initial setup the app works fully offline with local models.",
+          "No analytics, no tracking. The map loads no remote tiles, and the app checks for updates only when you ask - or after you switch that on.",
       },
     ],
   },
   cli: {
     heading: "Scriptable to the bone",
     subline:
-      "The same engine ships as a first-class CLI: NDJSON events, honest exit codes, perfect for cron jobs and automations. Install it from the app menu: AI Video Cataloger -> Install Command Line Tool.",
+      "The same engine ships as an agent-first CLI: NDJSON events and honest exit codes for cron jobs, scripts and AI agents. Install it from the app menu: AI Video Cataloger -> Install Command Line Tool.",
     lines: sharedCliLines,
   },
   requirements: {
     heading: "Will it run on your Mac?",
     cloudCallout: {
       title: "With cloud models it always runs",
-      body: "Connect your own OpenAI-compatible API key or an agent CLI and any Apple Silicon Mac is enough - the heavy lifting happens elsewhere. Everything below applies to local models only. Transcription still runs locally by default with the small Whisper models, which any M-series Mac handles.",
+      body: "Connect your own API key (OpenAI-compatible or Gemini) or an agent CLI and any Apple Silicon Mac is enough - the heavy lifting happens elsewhere. Everything below applies to local models only. Transcription still runs locally by default with the small Whisper models, which any M-series Mac handles.",
     },
     baseline:
-      "Apple Silicon Mac (M1 or newer) - macOS - the app itself is a ~153 MB download",
+      "Apple Silicon Mac (M1 or newer) - macOS - the app itself is a ~180 MB download",
     tiers: [
       {
         size: "8 GB RAM",
@@ -393,7 +409,7 @@ export const en: Dictionary = {
       {
         question: "Is my footage private?",
         answer:
-          "With local models - the setup the wizard recommends - everything runs on your Mac: frames, audio, transcripts and summaries never leave your machine. If you connect an OpenAI-compatible API or an agent CLI, only the steps you route there go through that provider. The app contains no telemetry at all.",
+          "With local models - the setup the wizard recommends - everything runs on your Mac: frames, audio, transcripts, faces and descriptions never leave your machine. If you connect an API or an agent CLI, only the steps you route there go through that provider, and Drive backups are encrypted before they leave the Mac. The app contains no telemetry at all.",
       },
       {
         question: "What do I need to run it?",
@@ -413,12 +429,22 @@ export const en: Dictionary = {
       {
         question: "Does it change my files?",
         answer:
-          "It renames videos to the content-based name and keeps the original name in its catalog. Alongside your videos it creates frames/, transcripts/ and summaries/ folders with the extracted artifacts, plus a hidden .ai-video-cataloger folder with the catalog - all deletable at any time. It scans only the top level of the folder (mp4, mov, avi, mkv, webm). Nothing is uploaded and nothing is deleted.",
+          "It renames videos to the content-based name and keeps the original name in its catalog; photos are never renamed or written to. Alongside your videos it creates frames/, transcripts/ and summaries/ folders with the extracted artifacts, plus a hidden .ai-video-cataloger folder with the catalog - all deletable at any time. Supported: mp4, mov, avi, mkv and webm videos; jpg, png, heic, arw and dng photos. Nothing is uploaded, and a file goes to the Trash only when you send it there yourself.",
       },
       {
         question: "Is it really free?",
         answer:
-          "The alpha is free. Local analysis costs nothing; if you bring an API key, your provider bills your usage.",
+          "The beta is free. Local analysis costs nothing; if you bring an API key, your provider bills your usage.",
+      },
+      {
+        question: "Is it open source?",
+        answer:
+          "No - it is public source, not open source. The code is on GitHub under the Elastic License 2.0, a fair-source license: you can read it, build it and use it, but you may not offer it as a hosted service or bypass its license-key features.",
+      },
+      {
+        question: "How do I get updates?",
+        answer:
+          "Choose Check for Updates… in the AI Video Cataloger menu. The app compares your version with the latest GitHub release and offers the new .dmg. Checking on launch stays off until you turn it on in the same menu.",
       },
       {
         question: "Why does macOS warn me on first launch?",
@@ -428,13 +454,13 @@ export const en: Dictionary = {
     ],
   },
   cta: {
-    heading: "Ready to clean up your video folders?",
-    line: "Early alpha. macOS today - Windows and Linux in the future.",
+    heading: "Ready to clean up your video and photo folders?",
+    line: "Free beta. macOS today - Windows and Linux in the future.",
     button: "Download for macOS",
   },
   footer: {
     builtBy: "AI Video Cataloger - built by CodeRoad",
-    version: "v0.3.0 early alpha - macOS only (Apple Silicon)",
+    version: "Beta - macOS (Apple Silicon) - public source, Elastic License 2.0",
     feedback: "Send feedback",
   },
 };
@@ -442,12 +468,12 @@ export const en: Dictionary = {
 export const pl: Dictionary = {
   locale: "pl",
   metadata: {
-    title: "AI Video Cataloger - biblioteka wideo porządkowana przez AI na macOS",
+    title: "AI Video Cataloger - biblioteka filmów i zdjęć porządkowana przez AI na macOS",
     description:
-      "Lokalna aplikacja na macOS, która ogląda, transkrybuje i streszcza Twoje wideo, a potem nadaje im nazwy oparte na treści - z lokalną Ollamą, dowolnym API zgodnym z OpenAI albo agentowym CLI. Chmura niewymagana.",
+      "Lokalna aplikacja na macOS, która ogląda, transkrybuje i opisuje Twoje filmy i zdjęcia, rozpoznaje ludzi bez wysyłania twarzy do chmury, umieszcza nagrania na mapie offline i nadaje filmom nazwy oparte na treści - z modelami lokalnymi, własnym kluczem API albo agentowym CLI.",
   },
   siteBanner: {
-    text: "Wczesna alfa - tylko macOS (Apple Silicon) - pobierz za darmo",
+    text: "Beta - macOS (Apple Silicon) - pobierz za darmo",
   },
   header: {
     nav: {
@@ -465,16 +491,16 @@ export const pl: Dictionary = {
     },
   },
   hero: {
-    badge: "Lokalna AI dla Twojej biblioteki wideo",
-    title: "Nadaj każdemu wideo nazwę, która coś znaczy.",
+    badge: "Lokalna AI dla Twojej biblioteki filmów i zdjęć",
+    title: "Znajdź każdy film i każde zdjęcie po tym, co na nich widać.",
     description:
-      "AI Video Cataloger ogląda, transkrybuje i streszcza filmy w dowolnym folderze - a potem zmienia im nazwy na takie, które mówią, co jest w środku. Wszystko na Twoim Macu. Chmura - tylko jeśli sam chcesz.",
+      "AI Video Cataloger ogląda, transkrybuje i opisuje filmy oraz zdjęcia w Twoich folderach, rozpoznaje na nich ludzi i umieszcza je na mapie - a każdemu filmowi nadaje nazwę, która mówi, co jest w środku. Wszystko na Twoim Macu. Chmura - tylko jeśli sam chcesz.",
     primaryButton: "Pobierz na macOS",
     subNote:
-      "v0.3.0 wczesna alfa - za darmo - macOS (Apple Silicon) - .dmg, ok. 153 MB",
+      "Darmowa beta - macOS (Apple Silicon) - .dmg, ok. 180 MB - zawsze najnowsze wydanie",
     gatekeeperPrefix:
-      "Aplikacja nie jest jeszcze notaryzowana: przy pierwszym uruchomieniu kliknij prawym przyciskiem i wybierz Otwórz. Jeśli macOS dalej odmawia, zezwól w Ustawienia systemowe -> Prywatność i ochrona -> Otwórz mimo to. Spodziewaj się niedoróbek - i ",
-    gatekeeperLink: "daj nam o nich znać",
+      "Aplikacja nie jest jeszcze notaryzowana: przy pierwszym uruchomieniu kliknij prawym przyciskiem i wybierz Otwórz. Jeśli macOS dalej odmawia, zezwól w Ustawienia systemowe -> Prywatność i ochrona -> Otwórz mimo to. Trafiłeś na niedoróbkę? ",
+    gatekeeperLink: "Daj nam znać",
     gatekeeperSuffix: ".",
     imageAlt: "Okno aplikacji AI Video Cataloger",
   },
@@ -490,23 +516,23 @@ export const pl: Dictionary = {
       {
         title: "Wskaż folder",
         description:
-          "Wybierz dowolny folder z wideo. Nic nie jest wysyłane ani przenoszone.",
+          "Wybierz foldery z filmami albo zdjęciami. Nic nie jest wysyłane ani przenoszone.",
       },
       {
-        title: "AI ogląda i słucha",
+        title: "AI ogląda, słucha i rozpoznaje",
         description:
-          "Aplikacja próbkuje klatki, transkrybuje mowę Whisperem, a wybrana AI pisze streszczenie.",
+          "Aplikacja próbkuje klatki, transkrybuje mowę Whisperem, rozpoznaje twarze na Twoim Macu, a wybrana AI pisze opis.",
       },
       {
-        title: "Nazwane i uporządkowane",
+        title: "Nazwane, na mapie, do odnalezienia",
         description:
-          "Każdy plik dostaje nazwę opartą na treści i trafia do katalogu, który możesz przeglądać.",
+          "Filmy dostają nazwy oparte na treści, a wszystko trafia do jednej biblioteki, którą przeglądasz po ludziach, miejscach i słowach.",
       },
     ],
   },
   features: {
     heading: "Co potrafi",
-    subheading: "Sześć rzeczy, których nie robisz już ręcznie.",
+    subheading: "Dziewięć rzeczy, których nie robisz już ręcznie.",
     items: [
       {
         title: "Nazwy z sensem",
@@ -514,68 +540,83 @@ export const pl: Dictionary = {
           "IMG_4021.mp4 staje się 2026-07-18_jellyfish-underwater-scene.mp4. Nazwy plików powstają z tego, co AI naprawdę widzi i słyszy.",
       },
       {
-        title: "Prywatność lokalnie",
+        title: "Zdjęcia, także RAW",
         description:
-          "Działa w całości na Twoim Macu z lokalnymi modelami przez Ollamę. Nic nie opuszcza komputera, chyba że sam włączysz API.",
+          "JPG, PNG, HEIC i RAW (Sony ARW, DNG) dostają opisy i tagi od AI. Podglądy powstają obok katalogu - w folderach ze zdjęciami aplikacja niczego nie zapisuje.",
       },
       {
-        title: "Transkrypcja Whisperem",
+        title: "Ludzie rozpoznawani na Twoim Macu",
         description:
-          "Każde wypowiedziane słowo trafia do transkrypcji zapisywanej obok wideo - w całości na urządzeniu.",
+          "Rozpoznawanie twarzy działa lokalnie (ONNX Runtime z akceleracją Core ML na Apple Silicon) i łączy tę samą osobę na filmach i zdjęciach. Podpisz kogoś raz - znajdziesz go wszędzie.",
+      },
+      {
+        title: "„Ta sama osoba?”",
+        description:
+          "Gdy dwie twarze są do siebie podobne, aplikacja pyta, zamiast zgadywać. Odpowiadasz jednym klawiszem - tak, nie albo pomiń - cofasz Backspace'em, a każda odpowiedź porządkuje widok osób.",
+      },
+      {
+        title: "Mapa offline",
+        description:
+          "GPS z aparatu oraz lokalizacje uzupełnione z eksportu Osi czasu Google umieszczają Twoje nagrania na mapie. Podkład mapy jest wbudowany w aplikację - mapa nie wysyła do sieci ani jednego zapytania.",
+      },
+      {
+        title: "Szyfrowana kopia na Dysku Google",
+        description:
+          "Katalog i wyniki analizy trafiają na Twój Dysk Google zaszyfrowane już na Macu (AES-256-GCM) kluczem odzyskiwania, który masz tylko Ty. Przywrócisz je, kiedy będą potrzebne.",
       },
       {
         title: "Twoja własna AI",
         description:
-          "Modele lokalne, dowolne API zgodne z OpenAI z użyciem Twojego klucza albo agentowe CLI, których już używasz: Claude Code, Codex, Cursor Agent.",
+          "Modele lokalne przez Ollamę i Whispera, własny klucz do API zgodnego z OpenAI albo do Gemini (Gemini Batch na całe dyski) lub agentowe CLI, za które już płacisz: Claude Code, Codex, Cursor Agent.",
       },
       {
-        title: "Cały folder jednym kliknięciem",
+        title: "Jedna biblioteka na wszystkie dyski",
         description:
-          "Wskaż folder i wciśnij jeden przycisk: klatki, audio, transkrypcja, streszczenie i zmiana nazwy dla każdego wideo.",
+          "Każdy przeanalizowany folder trafia do jednej biblioteki, którą przeszukasz po tym, co widać, co pada w rozmowie i kto jest w kadrze - na wszystkich dyskach naraz.",
       },
       {
-        title: "GUI i CLI",
+        title: "CLI dla agentów",
         description:
-          "Porządna aplikacja desktopowa plus pełnoprawne CLI z wyjściem JSON do skryptów i automatyzacji.",
+          "Wszystko, co robi aplikacja, da się oskryptować: zdarzenia NDJSON i stabilne kody wyjścia. Gotowe pod crona - i pod agentów AI.",
       },
     ],
   },
   privacy: {
     heading: "Prywatność w standardzie",
     intro:
-      "Twoje nagrania to prywatna sprawa. Aplikacja jest zbudowana tak, żeby mogła nią pozostać.",
+      "Twoje nagrania i twarze na nich to prywatna sprawa. Aplikacja jest zbudowana tak, żeby taką pozostały.",
     cards: [
       {
         title: "Działa na Twoim Macu",
         description:
-          "Klatki, transkrypcje, streszczenia i katalog żyją w Twoich folderach. Z modelami lokalnymi nic nigdy nie opuszcza komputera.",
+          "Klatki, transkrypcje, twarze, opisy i katalog zostają na Twoim dysku. Z modelami lokalnymi nic nigdy nie opuszcza komputera.",
       },
       {
         title: "Chmura tylko na Twoje życzenie",
         description:
-          "API zgodne z OpenAI albo agentowe CLI obsługują tylko te kroki, które sam im wskażesz - analizę, a przy trybie Whisper API także transkrypcję. Twój klucz, Twoja decyzja.",
+          "API albo agentowe CLI widzą tylko te kroki, które sam im wskażesz. Kopia na Dysku Google jest szyfrowana na Macu przed wysłaniem - Google przechowuje wyłącznie szyfrogram. Klucze leżą w pęku kluczy macOS.",
       },
       {
         title: "Zero telemetrii",
         description:
-          "Bez analityki, bez śledzenia, bez łączenia się z naszymi serwerami. Po pierwszej konfiguracji aplikacja działa z modelami lokalnymi w pełni offline.",
+          "Bez analityki i śledzenia. Mapa nie pobiera kafelków z sieci, a aplikacja sprawdza aktualizacje tylko wtedy, gdy o to poprosisz - albo gdy sam to włączysz.",
       },
     ],
   },
   cli: {
     heading: "Skryptowalny do szpiku kości",
     subline:
-      "Ten sam silnik działa jako pełnoprawne CLI: zdarzenia NDJSON, uczciwe kody wyjścia - idealne do crona i automatyzacji. Zainstalujesz je z menu aplikacji: AI Video Cataloger -> Install Command Line Tool.",
+      "Ten sam silnik działa jako CLI projektowane z myślą o agentach: zdarzenia NDJSON i uczciwe kody wyjścia dla crona, skryptów i agentów AI. Zainstalujesz je z menu aplikacji: AI Video Cataloger -> Install Command Line Tool.",
     lines: sharedCliLines,
   },
   requirements: {
     heading: "Czy to ruszy na Twoim Macu?",
     cloudCallout: {
       title: "Z modelami chmurowymi zadziała zawsze",
-      body: "Podłącz własny klucz API zgodny z OpenAI albo agentowe CLI, a wystarczy dowolny Mac z Apple Silicon - ciężka robota dzieje się gdzie indziej. Wszystko poniżej dotyczy wyłącznie modeli lokalnych. Transkrypcja nadal działa domyślnie lokalnie na małych modelach Whispera, z którymi poradzi sobie każdy Mac z serii M.",
+      body: "Podłącz własny klucz API (zgodny z OpenAI albo Gemini) lub agentowe CLI, a wystarczy dowolny Mac z Apple Silicon - ciężka robota dzieje się gdzie indziej. Wszystko poniżej dotyczy wyłącznie modeli lokalnych. Transkrypcja nadal działa domyślnie lokalnie na małych modelach Whispera, z którymi poradzi sobie każdy Mac z serii M.",
     },
     baseline:
-      "Mac z Apple Silicon (M1 lub nowszy) - macOS - sama aplikacja to pobranie ok. 153 MB",
+      "Mac z Apple Silicon (M1 lub nowszy) - macOS - sama aplikacja to pobranie ok. 180 MB",
     tiers: [
       {
         size: "8 GB RAM",
@@ -688,7 +729,7 @@ export const pl: Dictionary = {
       {
         question: "Czy moje nagrania są prywatne?",
         answer:
-          "Z modelami lokalnymi - konfiguracją, którą poleca kreator - wszystko dzieje się na Twoim Macu: klatki, audio, transkrypcje i streszczenia nie opuszczają komputera. Jeśli podłączysz API zgodne z OpenAI albo agentowe CLI, przez dostawcę przechodzą tylko wskazane przez Ciebie kroki. Aplikacja nie zawiera żadnej telemetrii.",
+          "Z modelami lokalnymi - konfiguracją, którą poleca kreator - wszystko dzieje się na Twoim Macu: klatki, audio, transkrypcje, twarze i opisy nie opuszczają komputera. Jeśli podłączysz API albo agentowe CLI, przez dostawcę przechodzą tylko wskazane przez Ciebie kroki, a kopia na Dysku Google jest szyfrowana, zanim opuści Maca. Aplikacja nie zawiera żadnej telemetrii.",
       },
       {
         question: "Czego potrzebuję, żeby to uruchomić?",
@@ -708,12 +749,22 @@ export const pl: Dictionary = {
       {
         question: "Czy zmienia moje pliki?",
         answer:
-          "Zmienia nazwy wideo na oparte na treści, a oryginalną nazwę zachowuje w katalogu. Obok wideo tworzy foldery frames/, transcripts/ i summaries/ z artefaktami oraz ukryty folder .ai-video-cataloger z katalogiem - wszystko można w każdej chwili usunąć. Skanuje tylko pierwszy poziom folderu (mp4, mov, avi, mkv, webm). Nic nie jest wysyłane ani usuwane.",
+          "Zmienia nazwy filmów na oparte na treści, a oryginalną nazwę zachowuje w katalogu; zdjęć nie przemianowuje i niczego w nich nie zapisuje. Obok filmów tworzy foldery frames/, transcripts/ i summaries/ z artefaktami oraz ukryty folder .ai-video-cataloger z katalogiem - wszystko można w każdej chwili usunąć. Obsługiwane formaty: filmy mp4, mov, avi, mkv i webm; zdjęcia jpg, png, heic, arw i dng. Nic nie jest wysyłane, a plik trafia do Kosza tylko wtedy, gdy sam go tam przeniesiesz.",
       },
       {
         question: "Czy to naprawdę darmowe?",
         answer:
-          "Alfa jest darmowa. Analiza lokalna nic nie kosztuje; jeśli podasz klucz API, za zużycie rozlicza Cię Twój dostawca.",
+          "Beta jest darmowa. Analiza lokalna nic nie kosztuje; jeśli podasz klucz API, za zużycie rozlicza Cię Twój dostawca.",
+      },
+      {
+        question: "Czy to open source?",
+        answer:
+          "Nie - to public source, a nie open source. Kod jest na GitHubie na licencji Elastic License 2.0, czyli licencji typu fair source: możesz go czytać, budować i używać, ale nie wolno oferować go jako usługi hostowanej ani obchodzić funkcji odblokowywanych kluczem licencyjnym.",
+      },
+      {
+        question: "Jak dostać aktualizację?",
+        answer:
+          "Wybierz Check for Updates… w menu AI Video Cataloger. Aplikacja porówna Twoją wersję z najnowszym wydaniem na GitHubie i zaproponuje pobranie nowego .dmg. Sprawdzanie przy starcie jest wyłączone, dopóki sam go nie włączysz w tym samym menu.",
       },
       {
         question: "Dlaczego macOS ostrzega przy pierwszym uruchomieniu?",
@@ -723,13 +774,13 @@ export const pl: Dictionary = {
     ],
   },
   cta: {
-    heading: "Czas uporządkować foldery z wideo?",
-    line: "Wczesna alfa. Obecnie macOS - Windows i Linux w przyszłości.",
+    heading: "Czas uporządkować foldery z filmami i zdjęciami?",
+    line: "Darmowa beta. Obecnie macOS - Windows i Linux w przyszłości.",
     button: "Pobierz na macOS",
   },
   footer: {
     builtBy: "AI Video Cataloger - tworzone przez CodeRoad",
-    version: "v0.3.0 wczesna alfa - tylko macOS (Apple Silicon)",
+    version: "Beta - macOS (Apple Silicon) - public source, Elastic License 2.0",
     feedback: "Zgłoś uwagi",
   },
 };
