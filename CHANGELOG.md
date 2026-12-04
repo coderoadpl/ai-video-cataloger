@@ -18,6 +18,16 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - `relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]` moves a library root that changed mount point in the video and photo catalogs: it rewrites folder and photo paths, re-derives path-based folder ids together with every row that references them, renames read-only mirrors, aborts on any id, path or mirror collision, backs up both databases before applying, and verifies that nothing remains under the old root; without `--apply` it is a dry run.
 
+### Fixed
+
+- Collection refreshes (thumbnail backfill, hide, restore, edits) now update every page loaded with Load More instead of only the first, keep the loaded pages in place, and no longer drop a Load More that was in flight during the refresh.
+- The Polish Collection `Od` / `Do` date filters show and accept dates as `dd.mm.rrrr` instead of the English `mm/dd/yyyy` placeholder; clearing filters also clears an unfinished date entry.
+- The FPR-007 pair-score reuse tests use a smaller synthetic fixture with the same invariants, so `check` no longer times out on loaded CI runners.
+
+### Changed
+
+- The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI.
+
 ## [0.6.43] - 2026-10-29
 
 ### Fixed

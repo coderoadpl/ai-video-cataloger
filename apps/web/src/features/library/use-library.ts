@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { isCancelledError, keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 
-import { ApiError } from '@core/client/index.js';
+import { ApiError, type CollectionInput } from '@core/client/index.js';
 
 import { actions } from '../../api.js';
 import type { LibraryItem, LibraryMedia } from './core/index.js';
-import { toSearchParams, type LibraryFilterState, type LibrarySearchParams } from './core/filter-state.js';
+import { toSearchParams, type LibraryFilterState } from './core/filter-state.js';
 import type { LibrarySort } from './core/folder-groups.js';
 
 const PAGE_LIMIT = 200;
@@ -37,8 +37,6 @@ const messageOf = (error: unknown): string => {
   return String(error);
 };
 
-const searchParamsKey = (params: LibrarySearchParams): string => JSON.stringify(params);
-
 const dedupeByFingerprint = (items: readonly LibraryItem[]): LibraryItem[] => {
   const seen = new Set<string>();
   const deduped: LibraryItem[] = [];
@@ -60,12 +58,8 @@ export const useLibrary = (input: {
 }): LibraryState => {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [items, setItems] = useState<LibraryItem[]>([]);
-  const [pagination, setPagination] = useState<{ requestKey: string; cursor: string } | null>(null);
+  const instanceId = useId();
   const searchParams = toSearchParams(input.filters);
-  const filtersKey = searchParamsKey(searchParams);
-  const requestKey = `${filtersKey}|${input.sort}|${input.media}|${String(input.hideUnavailable)}|${input.hidden}|${debouncedQuery}`;
-  const cursor = pagination !== null && pagination.requestKey === requestKey ? pagination.cursor : null;
 
   useEffect(() => {
     const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), SEARCH_DEBOUNCE_MS);
@@ -73,46 +67,73 @@ export const useLibrary = (input: {
   }, [query]);
 
   const effectiveSort: LibrarySort = input.sort === 'relevance' && debouncedQuery.length === 0 ? 'captured_desc' : input.sort;
+  const collectionInput = {
+    ...(debouncedQuery.length > 0 ? { query: debouncedQuery } : {}),
+    tags: searchParams.tags,
+    people: searchParams.people,
+    ...(searchParams.place === null ? {} : { place: searchParams.place }),
+    ...(searchParams.from === null ? {} : { from: searchParams.from }),
+    ...(searchParams.to === null ? {} : { to: searchParams.to }),
+    ...(searchParams.hasGps === null ? {} : { hasGps: searchParams.hasGps }),
+    ...(searchParams.folderId === null ? {} : { folderId: searchParams.folderId }),
+    sort: effectiveSort,
+    media: input.media,
+    hideUnavailable: input.hideUnavailable,
+    hidden: input.hidden,
+    limit: PAGE_LIMIT,
+  } satisfies CollectionInput;
 
-  const page = useQuery({
-    ...actions.libraryCollection({
-      ...(debouncedQuery.length > 0 ? { query: debouncedQuery } : {}),
-      tags: searchParams.tags,
-      people: searchParams.people,
-      ...(searchParams.place === null ? {} : { place: searchParams.place }),
-      ...(searchParams.from === null ? {} : { from: searchParams.from }),
-      ...(searchParams.to === null ? {} : { to: searchParams.to }),
-      ...(searchParams.hasGps === null ? {} : { hasGps: searchParams.hasGps }),
-      ...(searchParams.folderId === null ? {} : { folderId: searchParams.folderId }),
-      sort: effectiveSort,
-      media: input.media,
-      hideUnavailable: input.hideUnavailable,
-      hidden: input.hidden,
-      limit: PAGE_LIMIT,
-      ...(cursor === null ? {} : { cursor }),
-    }),
+  const requestKey = JSON.stringify([input.sort, collectionInput]);
+  const [pageSession, setPageSession] = useState({ requestKey, revision: 0 });
+  const [loadRequest, setLoadRequest] = useState<{ pageCount: number; inFlight: boolean } | null>(null);
+  const currentSession = pageSession.requestKey === requestKey
+    ? pageSession
+    : { requestKey, revision: pageSession.revision + 1 };
+  if (currentSession !== pageSession) {
+    setPageSession(currentSession);
+    setLoadRequest(null);
+  }
+
+  const collection = useInfiniteQuery({
+    ...actions.libraryCollectionInfinite(collectionInput, `${instanceId}:${currentSession.revision}`),
     enabled: input.active,
+    gcTime: 0,
     placeholderData: keepPreviousData,
   });
 
-  const mergedCursorRef = useRef<string | null>(null);
+  const pages = collection.data?.pages;
+  const latestPage = pages?.at(-1);
+  const items = useMemo(() => dedupeByFingerprint(pages?.flatMap((page) => page.items) ?? []), [pages]);
+  const pageCount = pages?.length ?? 0;
+  const { fetchNextPage, fetchStatus, hasNextPage, isError, isPlaceholderData } = collection;
+  const loadMore = useCallback(() => {
+    if (hasNextPage && !isPlaceholderData && pageCount > 0) {
+      setLoadRequest((current) => current ?? { pageCount, inFlight: false });
+    }
+  }, [hasNextPage, isPlaceholderData, pageCount]);
+
   useEffect(() => {
-    if (page.data === undefined || page.isPlaceholderData) return;
-    if (cursor === null) {
-      setItems(dedupeByFingerprint(page.data.items));
-      mergedCursorRef.current = null;
+    if (loadRequest === null) return;
+    if (!input.active) {
+      setLoadRequest(null);
       return;
     }
-    if (mergedCursorRef.current === cursor) return;
-    setItems((current) => dedupeByFingerprint([...current, ...page.data.items]));
-    mergedCursorRef.current = cursor;
-  }, [page.data, page.isPlaceholderData, cursor]);
+    if (loadRequest.inFlight || fetchStatus !== 'idle' || isPlaceholderData) return;
+    if (isError || !hasNextPage || pageCount > loadRequest.pageCount) {
+      setLoadRequest(null);
+      return;
+    }
 
-  const loadMore = useCallback(() => {
-    const nextCursor = page.data?.nextCursor ?? null;
-    if (nextCursor === null) return;
-    setPagination({ requestKey, cursor: nextCursor });
-  }, [page.data?.nextCursor, requestKey]);
+    const attempt = { ...loadRequest, inFlight: true };
+    setLoadRequest(attempt);
+    const settle = (stillNeedsPage: boolean) => {
+      setLoadRequest((current) => current === attempt ? (stillNeedsPage ? loadRequest : null) : current);
+    };
+    void fetchNextPage({ cancelRefetch: false, throwOnError: true }).then(
+      (result) => settle(result.hasNextPage && (result.data?.pages.length ?? 0) === loadRequest.pageCount),
+      (error: unknown) => settle(isCancelledError(error)),
+    );
+  }, [fetchNextPage, fetchStatus, hasNextPage, input.active, isError, isPlaceholderData, loadRequest, pageCount]);
 
   return {
     query,
@@ -120,19 +141,18 @@ export const useLibrary = (input: {
     setQuery,
     debouncedQuery,
     items,
-    total: page.data?.total ?? 0,
-    videoTotal: page.data?.videoTotal ?? 0,
-    photoTotal: page.data?.photoTotal ?? 0,
-    mediaTotals: page.data?.mediaTotals ?? EMPTY_MEDIA_TOTALS,
-    isLoading: input.active && cursor === null && page.isLoading,
+    total: latestPage?.total ?? 0,
+    videoTotal: latestPage?.videoTotal ?? 0,
+    photoTotal: latestPage?.photoTotal ?? 0,
+    mediaTotals: latestPage?.mediaTotals ?? EMPTY_MEDIA_TOTALS,
+    isLoading: input.active && collection.isLoading,
     isRefreshing: input.active
-      && cursor === null
-      && !page.isLoading
-      && (page.isFetching || query.trim() !== debouncedQuery),
-    isLoadingMore: cursor !== null && page.isFetching,
-    isError: page.isError,
-    error: page.isError ? messageOf(page.error) : null,
-    hasMore: (page.data?.nextCursor ?? null) !== null,
+      && !collection.isLoading
+      && (collection.isRefetching || query.trim() !== debouncedQuery),
+    isLoadingMore: loadRequest !== null || collection.isFetchingNextPage,
+    isError: collection.isError,
+    error: collection.isError ? messageOf(collection.error) : null,
+    hasMore: hasNextPage,
     loadMore,
   };
 };

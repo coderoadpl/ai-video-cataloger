@@ -274,9 +274,10 @@ export const collectionScopes = {
     input.limit,
     input.cursor ?? null,
   ] as const,
-  infinite: (input: z.output<typeof API_ROUTES.libraryCollection.input>) => [
+  infinite: (input: z.output<typeof API_ROUTES.libraryCollection.input>, pageSession?: string) => [
     'libraryCollection',
     'infinite',
+    pageSession ?? null,
     input.query ?? null,
     input.tags,
     input.people,
@@ -739,7 +740,11 @@ export const libraryCollectionQuery = (api: ApiClient, input: CollectionInput) =
   });
 };
 
-export const libraryCollectionInfiniteQuery = (api: ApiClient, input: CollectionInput): InfiniteQueryDescriptor<
+export const libraryCollectionInfiniteQuery = (
+  api: ApiClient,
+  input: CollectionInput,
+  pageSession?: string,
+): InfiniteQueryDescriptor<
   CollectionOutput,
   ReturnType<typeof collectionScopes.infinite>,
   string | null
@@ -747,7 +752,7 @@ export const libraryCollectionInfiniteQuery = (api: ApiClient, input: Collection
   const parsed = API_ROUTES.libraryCollection.input.parse(input);
   const scoped = API_ROUTES.libraryCollection.input.parse({ ...parsed, cursor: undefined });
   return {
-    queryKey: collectionScopes.infinite(scoped),
+    queryKey: collectionScopes.infinite(scoped, pageSession),
     staleTime: 0,
     initialPageParam: null,
     queryFn: async ({ signal, pageParam }) => {
