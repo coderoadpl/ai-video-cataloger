@@ -1009,6 +1009,8 @@ export interface Dictionary {
     filterFolder: string;
     filterFrom: string;
     filterTo: string;
+    filterDatePlaceholder: string;
+    filterDateInvalid: string;
     filterHasGps: string;
     filterHasGpsAny: string;
     filterHasGpsWith: string;
@@ -2201,6 +2203,8 @@ export const en: Dictionary = {
     filterFolder: 'Folder',
     filterFrom: 'From',
     filterTo: 'To',
+    filterDatePlaceholder: 'mm/dd/yyyy',
+    filterDateInvalid: 'Enter a valid date (mm/dd/yyyy).',
     filterHasGps: 'GPS',
     filterHasGpsAny: 'Any',
     filterHasGpsWith: 'With GPS',
@@ -3411,6 +3415,8 @@ export const pl: Dictionary = {
     filterFolder: 'Folder',
     filterFrom: 'Od',
     filterTo: 'Do',
+    filterDatePlaceholder: 'dd.mm.rrrr',
+    filterDateInvalid: 'Wpisz poprawną datę (dd.mm.rrrr).',
     filterHasGps: 'GPS',
     filterHasGpsAny: 'Dowolne',
     filterHasGpsWith: 'Z GPS',

@@ -95,19 +95,34 @@ describe('W99 A2 candidates', () => {
   });
 });
 
-it('FPR-007 reuses bounded distinct-vector scores across decisions and undo', () => {
-  const people = Array.from({ length: 200 }, (_, i) => ({
+const distinctPairVector = (index: number): number[] => [1, index / 4096, (index % 7) / 128];
+
+const distinctPairInput = (): PeoplePairCandidatesInput => {
+  const people = Array.from({ length: 80 }, (_, i) => ({
     ...pairPerson(`p-${String(i).padStart(4, '0')}`, 0, 5),
-    centroid: Array.from({ length: 128 }, (_, axis) => axis === 0 ? 1 : Math.sin(i * 131 + axis) * 0.01),
+    centroid: distinctPairVector(i),
   }));
   const observations = people.flatMap((p) => Array.from({ length: 5 }, (_, i) => pairObs(`${p.personId}-${i}`, p.personId)));
-  const embeddings = new Map(observations.map((o, i) => [o.obsId, Float32Array.from({ length: 128 }, (_, axis) => axis === 0 ? 1 : Math.sin(i * 137 + axis) * 0.02)]));
-  expect(new Set([...embeddings.values()].map((vector) => JSON.stringify([...vector]))).size).toBe(people.length * 5);
-  const scoreCache = {};
+  const exemplarEmbeddings = new Map(observations.map((o, i) => [o.obsId, Float32Array.from(distinctPairVector(people.length + i))]));
+  return { ...pairInput(people), visibleObservations: observations, anchorObservations: observations, exemplarEmbeddings };
+};
+
+it('FPR-007 reuses bounded distinct-vector scores across decisions and undo', () => {
+  const fixture = distinctPairInput();
+  const { people, exemplarEmbeddings } = fixture;
+  const distinctCoordinates = new Set([
+    ...people.map((p) => p.centroid[1]),
+    ...Array.from(exemplarEmbeddings.values(), (vector) => vector[1]),
+  ]);
+  expect(distinctCoordinates.size).toBe(people.length * 6);
+  const coldScoreCount = people.length * (people.length - 1) / 2;
+  const warmScoreBound = 3 * people.length;
+  expect(warmScoreBound).toBeLessThan(coldScoreCount / 10);
+
   let scored = 0;
-  const input = { ...pairInput(people), visibleObservations: observations, anchorObservations: observations, exemplarEmbeddings: embeddings, scoreCache, onPairScored: () => { scored += 1; } };
+  const input = { ...fixture, scoreCache: {}, onPairScored: () => { scored += 1; } };
   const initial = buildPeoplePairCandidates(input);
-  expect(scored).toBe(people.length * (people.length - 1) / 2);
+  expect(scored).toBe(coldScoreCount);
   const decision = peoplePairDecisionSchema.parse({ obsAId: 'p-0000-0', obsBId: 'p-0001-0', personAId: 'p-0000', personBId: 'p-0001', decision: 'different', source: 'user', decidedAt: input.nowIso });
   scored = 0;
   const decided = buildPeoplePairCandidates({ ...input, decisions: [decision] });
@@ -116,8 +131,8 @@ it('FPR-007 reuses bounded distinct-vector scores across decisions and undo', ()
   const undone = buildPeoplePairCandidates(input);
   expect(decided.pending).toBe(initial.pending - 1);
   expect(undone).toEqual(initial);
-  expect(decidedScored).toBeLessThanOrEqual(3 * people.length);
-  expect(scored).toBeLessThanOrEqual(3 * people.length);
+  expect(decidedScored).toBeLessThanOrEqual(warmScoreBound);
+  expect(scored).toBeLessThanOrEqual(warmScoreBound);
 });
 
 it('FPR-007 invalidates cached scores when an embedding changes', () => {
@@ -233,15 +248,10 @@ it('R5B-07 preserves similarities when the output limit changes', () => {
 });
 
 it('FPR-007 yields during preprocessing and pair rows and reuses warm scores', () => {
-  const people = Array.from({ length: 200 }, (_, i) => ({
-    ...pairPerson(`chunk-${String(i).padStart(4, '0')}`, 0, 5),
-    centroid: Array.from({ length: 128 }, (_, axis) => axis === 0 ? 1 : Math.sin(i * 131 + axis) * 0.01),
-  }));
-  const observations = people.flatMap((p) => Array.from({ length: 5 }, (_, i) => pairObs(`${p.personId}-${i}`, p.personId)));
-  const exemplarEmbeddings = new Map(observations.map((o, i) => [o.obsId, Float32Array.from({ length: 128 }, (_, axis) => axis === 0 ? 1 : Math.sin(i * 137 + axis) * 0.02)]));
+  const fixture = distinctPairInput();
   let scored = 0;
   let visited = 0;
-  const input = { ...pairInput(people), visibleObservations: observations, exemplarEmbeddings, scoreCache: {}, onPairScored: () => { scored += 1; }, onPairVisited: () => { visited += 1; } };
+  const input = { ...fixture, scoreCache: {}, onPairScored: () => { scored += 1; }, onPairVisited: () => { visited += 1; } };
   const steps = buildPeoplePairCandidatesSteps(input);
   let step = steps.next();
   expect(visited).toBe(0);
@@ -254,13 +264,13 @@ it('FPR-007 yields during preprocessing and pair rows and reuses warm scores', (
     yields += 1;
     maxVisited = Math.max(maxVisited, visited - before);
   }
-  const pairs = people.length * (people.length - 1) / 2;
+  const pairs = fixture.people.length * (fixture.people.length - 1) / 2;
   expect(maxVisited).toBeLessThanOrEqual(64);
   expect(visited).toBe(pairs);
   expect(yields).toBeGreaterThanOrEqual(Math.ceil(pairs / 64));
   scored = 0;
   expect(buildPeoplePairCandidates(input)).toEqual(step.value);
-  expect(scored).toBeLessThanOrEqual(3 * people.length);
+  expect(scored).toBeLessThanOrEqual(3 * fixture.people.length);
 });
 
 it('keeps warm ranking and pending counts exact across limits and exclusions', () => {

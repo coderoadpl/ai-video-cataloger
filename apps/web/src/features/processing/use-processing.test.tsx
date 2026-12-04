@@ -5,6 +5,9 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import type { CollectionOutput } from '@core/client/index.js';
+
+import { actions } from '../../api.js';
 import { createTestQueryClient } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { scaledTimeout } from '../../../../../test/helpers/gate-timeout.js';
@@ -252,8 +255,21 @@ describe('useProcessing batch', () => {
     expect(addLine).toHaveBeenCalledWith(expect.stringContaining('already running'), 'info');
   });
 
-  it('reports the renamed path after a completed analysis so selection can follow', async () => {
+  it('reports the renamed path and invalidates cached Library pages after a single analysis', async () => {
     const queryClient = createTestQueryClient();
+    const browse = actions.libraryCollection({});
+    const search = actions.libraryCollection({ query: 'renamed' });
+    const infinite = actions.libraryCollectionInfinite({ sort: 'captured_desc' }, 'test:0');
+    const emptyPage: CollectionOutput = {
+      query: null, media: 'all', limit: 200, count: 0,
+      items: [], total: 0, videoTotal: 0, photoTotal: 0, mediaTotals: { all: 0, video: 0, photo: 0 }, nextCursor: null,
+    };
+    for (const { queryKey } of [browse, search]) {
+      queryClient.setQueryDefaults(queryKey, { gcTime: Infinity });
+      queryClient.setQueryData(queryKey, emptyPage);
+    }
+    queryClient.setQueryDefaults(infinite.queryKey, { gcTime: Infinity });
+    queryClient.setQueryData(infinite.queryKey, { pages: [emptyPage], pageParams: [infinite.initialPageParam] });
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
@@ -292,6 +308,9 @@ describe('useProcessing batch', () => {
     await waitFor(() => expect(onVideoRenamed).toHaveBeenCalledWith('/v/good1.mp4', '/v/2026-01-01_renamed.mp4'));
     expect(invalidate).toHaveBeenCalled();
     expect(onVideoRenamed.mock.invocationCallOrder[0]).toBeLessThan(invalidate.mock.invocationCallOrder[0] ?? 0);
+    expect(queryClient.getQueryState(browse.queryKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(search.queryKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(infinite.queryKey)?.isInvalidated).toBe(true);
   });
 
   it('does not report a rename when the completed path is unchanged', async () => {

@@ -19,6 +19,7 @@ import { MediaFilterToggle } from '../../components/ui/MediaFilterToggle.js';
 import { useAutocompleteText } from '../../components/ui/use-autocomplete-text.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { labelWithCount } from '../../lib/format.js';
+import { LibraryDateField } from './LibraryDateField.js';
 import { libraryFilterChips, libraryFilterIsEmpty, type LibraryFilterAction, type LibraryFilterChipLabels, type LibraryFilterState } from './core/filter-state.js';
 import { isLibrarySort, type LibrarySort } from './core/folder-groups.js';
 import type { LibraryMedia } from './core/media.js';
@@ -40,6 +41,9 @@ const limitedOptions = createFilterOptions<string>({ limit: OPTION_RENDER_LIMIT 
 interface FilterBarProps {
   state: LibraryFilterState;
   dispatch: (action: LibraryFilterAction) => void;
+  dateFieldsRevision: number;
+  onResetDateFields: () => void;
+  onClearFilters: () => void;
   facets: LibraryFacetsOutput;
   chipLabels: LibraryFilterChipLabels;
   groupBy: LibraryGroupBy;
@@ -61,6 +65,9 @@ interface FilterBarProps {
 const FilterBarView = ({
   state,
   dispatch,
+  dateFieldsRevision,
+  onResetDateFields,
+  onClearFilters,
   facets,
   chipLabels,
   groupBy,
@@ -131,6 +138,7 @@ const FilterBarView = ({
 
   const applyPreset = (year: string) => {
     if (year === CUSTOM_DATE_PRESET) return;
+    onResetDateFields();
     if (year.length === 0) {
       dispatch({ type: 'setDateRange', from: null, to: null });
       return;
@@ -253,23 +261,21 @@ const FilterBarView = ({
             />
           )}
         />
-        <TextField
-          size="small"
-          type="date"
+        <LibraryDateField
           label={dictionary.library.filterFrom}
-          value={state.from ?? ''}
-          onChange={(event) => dispatch({ type: 'setDateRange', from: event.target.value.length === 0 ? null : event.target.value, to: state.to })}
-          slotProps={{ inputLabel: { shrink: true } }}
-          data-testid="library-filter-from"
+          value={state.from}
+          onChange={(from) => dispatch({ type: 'setDateRange', from, to: state.to })}
+          dictionary={dictionary}
+          resetRevision={dateFieldsRevision}
+          testId="library-filter-from"
         />
-        <TextField
-          size="small"
-          type="date"
+        <LibraryDateField
           label={dictionary.library.filterTo}
-          value={state.to ?? ''}
-          onChange={(event) => dispatch({ type: 'setDateRange', from: state.from, to: event.target.value.length === 0 ? null : event.target.value })}
-          slotProps={{ inputLabel: { shrink: true } }}
-          data-testid="library-filter-to"
+          value={state.to}
+          onChange={(to) => dispatch({ type: 'setDateRange', from: state.from, to })}
+          dictionary={dictionary}
+          resetRevision={dateFieldsRevision}
+          testId="library-filter-to"
         />
         <TextField
           size="small"
@@ -312,11 +318,19 @@ const FilterBarView = ({
             label={chip.label}
             size="small"
             data-testid={`library-chip-${chip.id}`}
-            onDelete={() => dispatch(chip.remove)}
+            onDelete={() => {
+              if (chip.remove.type === 'setDateRange') onResetDateFields();
+              dispatch(chip.remove);
+            }}
           />
         ))}
         {libraryFilterIsEmpty(state) ? null : (
-          <Button size="small" variant="outlined" onClick={() => dispatch({ type: 'clearAll' })} data-testid="library-filter-clear-all">
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={onClearFilters}
+            data-testid="library-filter-clear-all"
+          >
             {dictionary.library.filterClearAll}
           </Button>
         )}

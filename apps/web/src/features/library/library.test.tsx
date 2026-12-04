@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { z } from 'zod';
 
+import { invalidateCollectionQueries } from '@core/client/index.js';
 import type { libraryFacetsOutputSchema } from '@core/contract/index.js';
 
 import { bridge } from '../../api.js';
@@ -568,6 +569,29 @@ describe('LibraryView', () => {
     expect(window.localStorage.getItem('avc.library.hideUnavailable')).toBe('false');
   });
 
+  it('clears incomplete Polish date drafts from the no-match state', async () => {
+    const clip = videoItem({ fingerprint: 'fp-unplugged' });
+    stubCollection([{ ...clip, folder: { ...clip.folder, online: false, offlineReason: 'drive-disconnected' } }]);
+    server.use(http.get('/api/config', () => HttpResponse.json(configResponse('pl'))));
+
+    renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    await screen.findByTestId('library-tile');
+    const from = await screen.findByLabelText('Od');
+    fireEvent.change(from, { target: { value: '01.07.' } });
+    fireEvent.blur(from);
+    expect(from).toHaveProperty('value', '01.07.');
+    expect(from.getAttribute('aria-invalid')).toBe('true');
+    expect(collectionRequests.at(-1)?.get('from')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('library-hide-unavailable'));
+    fireEvent.click(await screen.findByTestId('library-no-match-clear'));
+
+    await screen.findByTestId('library-tile');
+    const clearedFrom = screen.getByLabelText('Od');
+    expect(clearedFrom).toHaveProperty('value', '');
+    expect(clearedFrom.getAttribute('aria-invalid')).toBe('false');
+  });
+
   it('shows the file-missing badge for a folder deleted on a still-mounted volume, not a drive-disconnected badge', async () => {
     const items = [videoItem({ fingerprint: 'fp-deleted-folder', folder: { folderId: '22222222-2222-4222-8222-222222222222', currentPath: '/videos/deleted', displayName: 'deleted', online: false, offlineReason: 'file-missing' } })];
     stubCollection(items);
@@ -1115,6 +1139,58 @@ describe('LibraryView', () => {
       expect(within(preset).getByRole('combobox').textContent).toBe(en.library.filterDatePresetCustom));
   });
 
+  it('shows Polish date filters and sends only valid ISO dates to the collection', async () => {
+    stubFacets({ years: [{ year: '2024', count: 2 }] });
+    stubCollection([photoItem({ fingerprint: 'ph_0000000000000001' })]);
+    server.use(http.get('/api/config', () => HttpResponse.json(configResponse('pl'))));
+
+    renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    await screen.findAllByTestId('library-tile');
+
+    const from = await screen.findByLabelText('Od');
+    const to = screen.getByLabelText('Do');
+    if (!(from instanceof HTMLInputElement) || !(to instanceof HTMLInputElement)) {
+      throw new Error('Date filters must have input elements');
+    }
+    expect(from.getAttribute('placeholder')).toBe('dd.mm.rrrr');
+    expect(to.getAttribute('placeholder')).toBe('dd.mm.rrrr');
+
+    const preset = within(screen.getByTestId('library-filter-date-preset')).getByRole('combobox');
+    fireEvent.mouseDown(preset);
+    fireEvent.click(await screen.findByRole('option', { name: '2024 (2)' }));
+    expect(from.value).toBe('01.01.2024');
+    expect(to.value).toBe('31.12.2024');
+    await waitFor(() => expect(collectionRequests.at(-1)?.get('from')).toBe('2024-01-01'));
+
+    const requestsBeforeInvalid = collectionRequests.length;
+    fireEvent.focus(from);
+    fireEvent.change(from, { target: { value: '29.02.' } });
+    expect(from.value).toBe('29.02.');
+    fireEvent.change(from, { target: { value: '29.02.2023' } });
+    fireEvent.blur(from);
+    expect(from.getAttribute('aria-invalid')).toBe('true');
+    expect(collectionRequests).toHaveLength(requestsBeforeInvalid);
+
+    fireEvent.change(from, { target: { value: '29.02.2024' } });
+    expect(from.getAttribute('aria-invalid')).toBe('false');
+    fireEvent.change(to, { target: { value: '30.06.2024' } });
+    await waitFor(() => {
+      expect(collectionRequests.at(-1)?.get('from')).toBe('2024-02-29');
+      expect(collectionRequests.at(-1)?.get('to')).toBe('2024-06-30');
+    });
+
+    fireEvent.change(from, { target: { value: '' } });
+    await waitFor(() => {
+      expect(collectionRequests.at(-1)?.get('from')).toBeNull();
+      expect(collectionRequests.at(-1)?.get('to')).toBe('2024-06-30');
+    });
+
+    fireEvent.change(from, { target: { value: '01.07.' } });
+    fireEvent.click(screen.getByTestId('library-filter-clear-all'));
+    expect(screen.getByLabelText('Od')).toHaveProperty('value', '');
+    expect(screen.getByLabelText('Do')).toHaveProperty('value', '');
+  });
+
   it('caps the mounted option list of a large people facet instead of rendering every person', async () => {
     stubFacets({
       people: Array.from({ length: 400 }, (_, index) => ({
@@ -1403,6 +1479,142 @@ describe('LibraryView', () => {
     expect(fingerprints).toEqual(['fp-1', 'fp-2']);
   });
 
+  it.each(['available', 'removed', 'failed'] as const)('settles the requested next page after a concurrent refresh (%s)', async (scenario) => {
+    const clip = videoItem({ fingerprint: 'fp-first' });
+    const first = { ...clip, folder: { ...clip.folder, online: false, offlineReason: 'drive-disconnected' as const } };
+    const second = videoItem({ fingerprint: 'fp-second', folder: first.folder, capturedAt: '2026-01-02T09:00:00.000Z' });
+    const blockedNextPage = openGate();
+    const blockedRefresh = openGate();
+    const cursors: (string | null)[] = [];
+    let refreshing = false;
+
+    server.use(http.get('/api/config', () => HttpResponse.json(configResponse('en'))));
+    server.use(http.get('/api/library/collection', async ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor');
+      cursors.push(cursor);
+      if (cursor === 'page-2') await blockedNextPage.opened;
+      if (cursor === null && refreshing) await blockedRefresh.opened;
+      if (cursor === 'updated-page-2' && scenario === 'failed') {
+        return HttpResponse.json({ ok: false, error: { code: 'read_error', message: 'catalog is locked' } }, { status: 500 });
+      }
+      const items = cursor === null ? [first] : [second];
+      const nextCursor = refreshing ? (scenario === 'removed' ? null : 'updated-page-2') : 'page-2';
+      const total = refreshing && scenario === 'removed' ? 1 : 2;
+      return HttpResponse.json({
+        ok: true,
+        data: {
+          query: null,
+          media: 'all',
+          limit: 200,
+          total,
+          videoTotal: total,
+          photoTotal: 0,
+          mediaTotals: { all: total, video: total, photo: 0 },
+          count: items.length,
+          items,
+          nextCursor: cursor === null ? nextCursor : null,
+        },
+      });
+    }));
+
+    const rendered = renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    await screen.findByTestId('library-tile');
+    try {
+      fireEvent.click(screen.getByTestId('library-load-more'));
+      await waitFor(() => expect(cursors).toEqual([null, 'page-2']));
+      refreshing = true;
+      const refresh = invalidateCollectionQueries(rendered.queryClient);
+      try {
+        await waitFor(() => expect(cursors).toEqual([null, 'page-2', null]));
+      } finally {
+        blockedRefresh.open();
+        await refresh;
+      }
+    } finally {
+      blockedNextPage.open();
+    }
+
+    if (scenario === 'failed') {
+      await screen.findByTestId('library-error');
+    } else {
+      const expected = scenario === 'available' ? ['fp-first', 'fp-second'] : ['fp-first'];
+      await waitFor(() => expect(screen.getAllByTestId('library-tile').map((tile) => tile.getAttribute('data-fingerprint')))
+        .toEqual(expected));
+      await waitFor(() => expect(screen.queryByTestId('library-load-more')).toBeNull());
+    }
+    expect(cursors).toEqual(scenario === 'removed' ? [null, 'page-2', null] : [null, 'page-2', null, 'updated-page-2']);
+  });
+
+  it('refreshes every loaded page in place without stale, missing, or duplicate tiles', async () => {
+    const clip = (fingerprint: string, capturedAt: string) => {
+      const item = videoItem({ fingerprint, capturedAt });
+      return { ...item, folder: { ...item.folder, online: false, offlineReason: 'drive-disconnected' as const } };
+    };
+    const first = clip('fp-first', '2026-01-02T10:00:00.000Z');
+    const removed = clip('fp-removed', '2026-01-02T09:00:00.000Z');
+    const shared = clip('fp-shared', '2026-01-02T08:00:00.000Z');
+    const last = clip('fp-last', '2026-01-02T07:00:00.000Z');
+    const firstUpdated = { ...first, gridThumbnailPath: '/videos/thumbnails/first.grid.jpg' };
+    const lastUpdated = { ...last, gridThumbnailPath: '/videos/thumbnails/last.grid.jpg' };
+    const refreshGate = openGate();
+    const refreshedCursors: (string | null)[] = [];
+    let refreshing = false;
+
+    server.use(http.get('/api/config', () => HttpResponse.json(configResponse('en'))));
+    server.use(http.get('/api/library/collection', async ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor');
+      const isFirst = cursor === null;
+      if (refreshing) {
+        refreshedCursors.push(cursor);
+        await refreshGate.opened;
+      }
+      const items = refreshing
+        ? (isFirst ? [firstUpdated, shared] : [shared, lastUpdated])
+        : (isFirst ? [first, removed, shared] : [shared, last]);
+      const total = refreshing ? 3 : 4;
+      return HttpResponse.json({
+        ok: true,
+        data: {
+          query: null,
+          media: 'all',
+          limit: 200,
+          total,
+          videoTotal: total,
+          photoTotal: 0,
+          mediaTotals: { all: total, video: total, photo: 0 },
+          count: items.length,
+          items,
+          nextCursor: isFirst ? (refreshing ? 'updated-page-2' : 'page-2') : null,
+        },
+      });
+    }));
+
+    const rendered = renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    const fingerprints = () => screen.getAllByTestId('library-tile').map((tile) => tile.getAttribute('data-fingerprint'));
+    await waitFor(() => expect(fingerprints()).toEqual(['fp-first', 'fp-removed', 'fp-shared']));
+    fireEvent.click(screen.getByTestId('library-load-more'));
+    await waitFor(() => expect(fingerprints()).toEqual(['fp-first', 'fp-removed', 'fp-shared', 'fp-last']));
+    const grid = screen.getByTestId('library-grid');
+
+    refreshing = true;
+    const refresh = invalidateCollectionQueries(rendered.queryClient);
+    try {
+      await waitFor(() => expect(refreshedCursors.length).toBeGreaterThan(0));
+      expect(screen.getByTestId('library-grid')).toBe(grid);
+      expect(fingerprints()).toEqual(['fp-first', 'fp-removed', 'fp-shared', 'fp-last']);
+    } finally {
+      refreshGate.open();
+      await refresh;
+    }
+
+    await waitFor(() => expect(fingerprints()).toEqual(['fp-first', 'fp-shared', 'fp-last']));
+    expect(refreshedCursors).toEqual([null, 'updated-page-2']);
+    expect(screen.getByTestId('library-grid')).toBe(grid);
+    const thumbnails = screen.getAllByTestId('library-tile').map((tile) => imageIn(tile).getAttribute('src'));
+    expect(thumbnails[0]).toContain('first.grid.jpg');
+    expect(thumbnails[2]).toContain('last.grid.jpg');
+  });
+
   it('never carries a cursor from the previous result set into the request that a media change starts', async () => {
     server.use(
       http.get('/api/library/collection', ({ request }) => {
@@ -1439,6 +1651,13 @@ describe('LibraryView', () => {
 
     await waitFor(() => expect(screen.getAllByTestId('library-tile')).toHaveLength(1));
     expect(collectionRequests.filter((params) => params.get('media') === 'video' && params.get('cursor') !== null)).toEqual([]);
+
+    const requestsBeforeReturn = collectionRequests.length;
+    fireEvent.click(screen.getByTestId('library-media-all'));
+    await screen.findByTestId('library-load-more');
+    expect(screen.getAllByTestId('library-tile')).toHaveLength(1);
+    const returnRequests = collectionRequests.slice(requestsBeforeReturn);
+    expect(returnRequests.map((params) => [params.get('media'), params.get('cursor')])).toEqual([['all', null]]);
   });
 
   it('does not duplicate an item that both the first and the next cursor page return, the #74 offset-merge bug class in the new cursor world', async () => {

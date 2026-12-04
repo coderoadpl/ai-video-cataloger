@@ -24,6 +24,16 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - Packaged builds now inline `AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` set at build time, so the Google-account backup destination is offered when the pair was provided.
 
+### Fixed
+
+- Collection refreshes (thumbnail backfill, hide, restore, edits) now update every page loaded with Load More instead of only the first, keep the loaded pages in place, and no longer drop a Load More that was in flight during the refresh.
+- The Polish Collection `Od` / `Do` date filters show and accept dates as `dd.mm.rrrr` instead of the English `mm/dd/yyyy` placeholder; clearing filters also clears an unfinished date entry.
+- The FPR-007 pair-score reuse tests use a smaller synthetic fixture with the same invariants, so `check` no longer times out on loaded CI runners.
+
+### Changed
+
+- The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI.
+
 ## [0.6.43] - 2026-10-29
 
 ### Fixed

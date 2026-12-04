@@ -1,22 +1,25 @@
 # AI Video Cataloger
 
-A local-first Electron and CLI app that analyzes, transcribes, summarizes, and renames video files using AI.
+A local-first desktop app and CLI for analyzing and browsing videos and photos.
 
 ## What It Does
 
-1. Extracts frames from videos using FFmpeg
-2. Transcribes audio with local Whisper, OpenAI Whisper API, or skip mode
-3. Analyzes content with Claude Code CLI or a fully local Ollama model
-4. Renames files with descriptive, date-prefixed names
-
-Supported formats: MP4, MOV, AVI, MKV, WebM.
+- **Videos and Photos:** Generate descriptions and tags, browse both media types
+  in one Collection, and optionally transcribe and rename videos. Video formats
+  include MP4, MOV, AVI, MKV, and WebM.
+- **People:** Group faces locally across videos and photos in one People view.
+  Review possible duplicates with “Ta sama osoba?” (“Same person?”).
+- **Map:** Browse videos and photos with GPS coordinates on an offline basemap
+  that never fetches map tiles.
+- **Backup:** Create encrypted catalog backups in Google Drive.
+- **Agent CLI:** Run catalog workflows headlessly. Use `--json` for NDJSON
+  events and rely on taxonomy exit codes in scripts and agents.
 
 ## Privacy
 
-The app itself sends nothing to the cloud. Your data — frames and transcripts —
-leaves this machine only if you choose to send it to your own providers: an API
-key you enter, or an agent CLI harness you already use (Claude Code, Codex,
-Cursor). A fully local Ollama model keeps everything on your Mac.
+Use Ollama and local Whisper to analyze and transcribe media on your Mac, or
+choose a remote provider or agent harness. Google Drive backup is opt-in and
+archives are encrypted before upload.
 
 ## What's New in v1.1
 

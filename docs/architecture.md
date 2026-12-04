@@ -2065,6 +2065,13 @@ awaits `recordGlobalCatalog` / `upsertProcessedVariant` and flushes the global
 catalog before returning outside a batch. Same-process browse, collection, text
 search and HTTP job completion regressions pass without a visibility production
 change; the release walkthrough tolerated skips remain unchanged.
+W128 re-verifies it through the real SQL composition: a single-file Analyze
+posted with only the video path is visible in the same app's collection,
+filename and description search and preview, and the renderer invalidates the
+inactive Collection keys after the job ends. The walkthrough's `search` step
+already fails when the analyzed video is missing; `library-preview` stays a
+tolerated skip because it probes the unfiltered mixed-media first page, which a
+reused home can fill with photos.
 
 Backlog `6hCrvVvrqp4FQV6m` item 2 is already implemented: standalone faces index,
 recluster and exemplars jobs use `faces-write`, and the drive faces pass acquires

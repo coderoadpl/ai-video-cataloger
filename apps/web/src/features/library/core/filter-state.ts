@@ -1,3 +1,21 @@
+import { z } from 'zod';
+
+const isoDate = z.iso.date();
+
+export const formatPolishFilterDate = (value: string | null): string => {
+  if (value === null) return '';
+  const [year, month, day] = value.split('-');
+  return `${day}.${month}.${year}`;
+};
+
+export const parsePolishFilterDate = (value: string): string | null => {
+  const parts = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(value.trim());
+  if (parts === null) return null;
+  const [, day, month, year] = parts;
+  const parsed = isoDate.safeParse(`${year}-${month}-${day}`);
+  return parsed.success ? parsed.data : null;
+};
+
 export interface LibraryFilterState {
   tags: string[];
   personIds: string[];
