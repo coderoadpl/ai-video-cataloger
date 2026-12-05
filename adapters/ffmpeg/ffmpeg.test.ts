@@ -186,6 +186,40 @@ describe('FfmpegMediaAdapter', () => {
     ]);
   });
 
+  it('uses an already-probed duration without changing placement or probing again', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.metadata = { format: { duration: 120 }, streams: [] };
+    runtime.writesOutputs = true;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const videoPath = path.join(root, 'clip.mp4');
+    const probed = await adapter.probe({ videoPath });
+    if (!probed.ok) throw new Error(probed.error.message);
+    const frames = await adapter.extractFrames({
+      videoPath, outputDirectory: path.join(root, 'frames'), frameCount: 4, durationSeconds: probed.value.duration,
+    });
+    expect(frames.ok && frames.value.framePaths).toHaveLength(4);
+    expect(runtime.probes).toEqual([videoPath]);
+    expect(runtime.commands.map((command) => command.operations.find((operation) => operation.name === 'seekInput')?.value))
+      .toEqual([24, 48, 72, 96]);
+  });
+
+  it('rejects a supplied null duration without probing or running ffmpeg', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    const adapter = adapterWithFakeRuntime(runtime);
+    const result = await adapter.extractFrames({
+      videoPath: path.join(root, 'clip.mp4'),
+      outputDirectory: path.join(root, 'frames'),
+      frameCount: 3,
+      durationSeconds: null,
+    });
+
+    expect(result).toEqual({ ok: false, error: appError('processing_error', 'Could not determine video duration') });
+    expect(runtime.probes).toEqual([]);
+    expect(runtime.commands).toEqual([]);
+  });
+
   it('returns only the frames ffmpeg actually wrote', async () => {
     const root = await tempRoot();
     const runtime = new FakeFfmpegRuntime();

@@ -1045,6 +1045,7 @@ export interface ExtractFramesInput {
   videoPath: string;
   outputDirectory: string;
   frameCount: number;
+  durationSeconds?: number | null | undefined;
   signal?: AbortSignal | undefined;
 }
 

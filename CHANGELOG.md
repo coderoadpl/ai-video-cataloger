@@ -17,7 +17,24 @@ release history jumps from `0.5.10` to `0.5.12`.
 ### Added
 
 - `pnpm run bench:storage` measures global catalog open time, single-row write and flush latency, and resident memory against a synthetic video library.
+- Video analysis can sample frames by clip duration, with configurable intervals and bounds; fixed sampling remains the default.
 - `relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]` moves a library root that changed mount point in the video and photo catalogs: it rewrites folder and photo paths, re-derives path-based folder ids together with every row that references them, renames read-only mirrors, aborts on any id, path or mirror collision, backs up both databases before applying, and verifies that nothing remains under the old root; without `--apply` it is a dry run.
+- The macOS app menu can check GitHub Releases for updates manually or on launch after opt-in; no update request is sent without either action.
+- macOS packaging supports environment-driven Developer ID signing and notarization while retaining ad-hoc signing by default.
+
+### Fixed
+
+- Packaged builds now inline `AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` set at build time, so the Google-account backup destination is offered when the pair was provided.
+
+### Fixed
+
+- Collection refreshes (thumbnail backfill, hide, restore, edits) now update every page loaded with Load More instead of only the first, keep the loaded pages in place, and no longer drop a Load More that was in flight during the refresh.
+- The Polish Collection `Od` / `Do` date filters show and accept dates as `dd.mm.rrrr` instead of the English `mm/dd/yyyy` placeholder; clearing filters also clears an unfinished date entry.
+- The FPR-007 pair-score reuse tests use a smaller synthetic fixture with the same invariants, so `check` no longer times out on loaded CI runners.
+
+### Changed
+
+- The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI.
 
 ### Changed
 

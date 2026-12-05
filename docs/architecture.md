@@ -404,6 +404,28 @@ always resolved home-scoped and ignore folder overrides. The GUI Prerequisites m
 configured-readiness section from `/api/readiness` with the selected folder;
 the doctor contract stays unchanged.
 
+Video frame sampling follows the same layering. Fixed is the default and
+keeps the existing `frames` setting and descriptor shape (`frames` only).
+The unchanged descriptor bytes preserve all existing identities. Only
+frame-consuming analyzers can use the second descriptor shape,
+`frames_mode: 'rate'` with no `frames` and a strict, atomic JSON
+`frames_rate` profile. Defaults are 30 seconds, minimum 3, maximum 24; neither
+new key is written by a read or upgrade. An explicit legacy frame count
+selects fixed. Native Gemini, including Batch, does not sample JPEGs.
+
+After the identity-based skip decision, rate analysis probes the clip and
+uses `min(max, max(min, ceil(duration / interval_seconds)))` for a positive
+finite duration. A failed rate probe fails the job. If the duration cannot be
+determined when frames must be extracted, both modes fail with
+`processing_error` (`Could not determine video duration`). The count calculator
+returns the profile minimum for unusable durations to stay total, not to
+recover extraction. The ceiling of 24 bounds the number of images per request,
+not their total bytes: frames retain source resolution, so a local model or a
+size-limited endpoint may need a lower maximum. The policy enters the
+descriptor, but the realized count does not enter `configId`. The existing frame
+cache is shared by count across both modes, and rate `summary.json` records that count as
+`frameCount` for offline artifact lookup. See [ADR-0010](decisions/0010-analysis-variant-identity-artifacts-and-dedup.md).
+
 Analyzer output-language resolution happens when each provider request is
 built. `output_language: 'auto'` resolves to the effective app-global
 `ui_language`, with `en` as the fallback when that value is absent; the same
@@ -466,6 +488,11 @@ capabilities go through **one typed preload bridge** whose interface
 (`DesktopBridge`) lives in `core/contract`: bridge = port, preload = adapter.
 Surface: folder picker, reveal-in-Finder, window controls, folder/window
 persistence, menu events, app version (parity-inventory §3).
+
+The macOS update check is a main-process-only feature, outside the renderer
+bridge and core transport. It makes a single request to GitHub Releases only
+on manual action or explicit launch opt-in; its data and offline behavior are
+recorded in [ADR-0021](decisions/0021-update-check.md).
 
 The renderer is `apps/web` and follows the foundation frontend architecture
 verbatim, with desktop-specific bans (lint-enforced): no `electron` import,
@@ -2054,6 +2081,13 @@ awaits `recordGlobalCatalog` / `upsertProcessedVariant` and flushes the global
 catalog before returning outside a batch. Same-process browse, collection, text
 search and HTTP job completion regressions pass without a visibility production
 change; the release walkthrough tolerated skips remain unchanged.
+W128 re-verifies it through the real SQL composition: a single-file Analyze
+posted with only the video path is visible in the same app's collection,
+filename and description search and preview, and the renderer invalidates the
+inactive Collection keys after the job ends. The walkthrough's `search` step
+already fails when the analyzed video is missing; `library-preview` stays a
+tolerated skip because it probes the unfiltered mixed-media first page, which a
+reused home can fill with photos.
 
 Backlog `6hCrvVvrqp4FQV6m` item 2 is already implemented: standalone faces index,
 recluster and exemplars jobs use `faces-write`, and the drive faces pass acquires

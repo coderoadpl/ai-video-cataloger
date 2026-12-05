@@ -25,7 +25,6 @@ import { CHANNELS } from './channels.js';
 import type { FolderStore } from './folder-store.js';
 import type { FolderWatchController } from './folder-watch.js';
 import { resolveRegisteredRevealPath } from './media-scope.js';
-import { updateRecentFoldersMenu } from './menu.js';
 
 export interface IpcDeps {
   desktopApp: Promise<App>;
@@ -33,6 +32,7 @@ export interface IpcDeps {
   folderStore: FolderStore;
   folderWatch: FolderWatchController;
   getMainWindow(): BrowserWindow | null;
+  refreshRecentFoldersMenu(recentFolders: readonly string[]): void;
 }
 
 const stringSchema = z.string();
@@ -210,12 +210,12 @@ export const cleanupIpcHandlers = (): void => {
   ipcMain.removeHandler(CHANNELS.onboardingSetCompleted);
 };
 
-const updateMenu = async (deps: Pick<IpcDeps, 'getMainWindow' | 'folderStore'>): Promise<void> => {
-  updateRecentFoldersMenu(deps.getMainWindow(), await deps.folderStore.getRecent());
+const updateMenu = async (deps: Pick<IpcDeps, 'refreshRecentFoldersMenu' | 'folderStore'>): Promise<void> => {
+  deps.refreshRecentFoldersMenu(await deps.folderStore.getRecent());
 };
 
 export const setFolderCurrent = async (
-  deps: Pick<IpcDeps, 'folderStore' | 'folderWatch' | 'getMainWindow'>,
+  deps: Pick<IpcDeps, 'folderStore' | 'folderWatch' | 'refreshRecentFoldersMenu'>,
   folderPathInput: unknown,
 ): Promise<FolderSetCurrentResult> => {
   const folderPath = stringSchema.safeParse(folderPathInput);
@@ -232,7 +232,7 @@ export const setFolderCurrent = async (
 };
 
 export const removeRecentFolder = async (
-  deps: Pick<IpcDeps, 'folderStore' | 'getMainWindow'>,
+  deps: Pick<IpcDeps, 'folderStore' | 'refreshRecentFoldersMenu'>,
   folderPathInput: unknown,
 ): Promise<void> => {
   const folderPath = stringSchema.safeParse(folderPathInput);

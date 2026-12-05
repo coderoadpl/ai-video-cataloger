@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { WHISPER_MODEL_NAMES, whisperModelNameSchema } from './models.js';
 import { analyzerProviderConfigSchema, legacyAnalyzerProvider } from './providers.js';
 import { backupProviderSchema } from './backup.js';
+import { DEFAULT_FRAME_RATE, frameRateSchema, frameSamplingModeSchema } from './frame-sampling.js';
 
 export const WHISPER_MODES = ['local', 'api', 'skip'] as const;
 export const ANALYZER_BACKENDS = ['claude', 'local'] as const;
@@ -61,7 +62,7 @@ const nullablePositiveNumberFromPersistedValue = (value: unknown): unknown => {
   return Number(value);
 };
 
-const providerFromPersistedValue = (value: unknown): unknown => {
+const jsonFromPersistedValue = (value: unknown): unknown => {
   if (typeof value !== 'string') return value;
   try {
     return JSON.parse(value);
@@ -78,11 +79,13 @@ export const configValueSchema = z.object({
   whisper_api_base_url: z.url().default('https://api.openai.com/v1'),
   whisper_api_model: z.string().trim().min(1).default('whisper-1'),
   frames: z.preprocess(integerFromPersistedValue, z.number().int().min(1).max(10)).default(3),
+  frames_mode: frameSamplingModeSchema.default('fixed'),
+  frames_rate: z.preprocess(jsonFromPersistedValue, frameRateSchema).default(DEFAULT_FRAME_RATE),
   timeout: z.preprocess(integerFromPersistedValue, z.number().int().min(30).max(600)).default(120),
   skip_rename: z.preprocess(booleanFromPersistedValue, z.boolean()).default(false),
   analyzer_backend: analyzerBackendSchema.default('claude'),
   local_model: z.string().min(1).default('gemma3:12b'),
-  analyzer_provider: z.preprocess(providerFromPersistedValue, analyzerProviderConfigSchema.optional()),
+  analyzer_provider: z.preprocess(jsonFromPersistedValue, analyzerProviderConfigSchema.optional()),
   faces_enabled: z.preprocess(booleanFromPersistedValue, z.boolean()).default(false),
   faces_pair_scope: z.enum(['careful', 'standard', 'wide']).default('standard'),
   gemini_batch_mode: z.preprocess(booleanFromPersistedValue, z.boolean()).default(false),
@@ -118,6 +121,8 @@ export const CONFIG_KEYS = [
   'whisper_api_base_url',
   'whisper_api_model',
   'frames',
+  'frames_mode',
+  'frames_rate',
   'timeout',
   'skip_rename',
   'analyzer_backend',
@@ -177,6 +182,8 @@ export const configDescriptions: Record<ConfigKey, string> = {
   whisper_api_base_url: 'OpenAI-compatible Whisper API base URL',
   whisper_api_model: 'OpenAI-compatible Whisper API model',
   frames: 'Number of frames to extract for analysis',
+  frames_mode: 'Video frame sampling mode (fixed or rate)',
+  frames_rate: 'Video frame rate profile (JSON: interval_seconds, min, max)',
   timeout: 'Analyzer timeout in seconds',
   skip_rename: 'Skip automatic video renaming',
   analyzer_backend: 'AI analyzer backend',

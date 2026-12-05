@@ -127,6 +127,44 @@ describe('config command', () => {
       expect(data.value).toBe('7');
     });
 
+    it.each([
+      { key: 'frames_mode', text: 'rate', textValue: 'rate', json: 'fixed', jsonValue: 'fixed' },
+      {
+        key: 'frames_rate',
+        text: '{ "interval_seconds": 45, "min": 2, "max": 24 }',
+        textValue: '{"interval_seconds":45,"min":2,"max":24}',
+        json: '{ "interval_seconds": 1, "min": 1, "max": 5 }',
+        jsonValue: '{"interval_seconds":1,"min":1,"max":5}',
+      },
+    ])('round-trips $key as text and NDJSON', async ({ key, text, textValue, json, jsonValue }) => {
+      const textSet = await runCli(['config', 'set', key, text], { cwd: testDir });
+      expect(textSet.exitCode).toBe(0);
+      expect(textSet.stdout.trim()).toBe(`Set ${key}=${textValue}`);
+      const textGet = await runCli(['config', 'get', key], { cwd: testDir });
+      expect(textGet.exitCode).toBe(0);
+      expect(textGet.stdout.trim()).toBe(`${key}=${textValue}`);
+      const jsonSet = await runCli(['config', 'set', key, json, '--json'], { cwd: testDir });
+      expect(jsonSet.exitCode).toBe(0);
+      expect(findEvent(parseJsonEvents(jsonSet.stdout), 'completed')).toMatchObject({ data: { key, value: jsonValue } });
+      const jsonGet = await runCli(['config', 'get', key, '--json'], { cwd: testDir });
+      expect(jsonGet.exitCode).toBe(0);
+      expect(findEvent(parseJsonEvents(jsonGet.stdout), 'completed')).toMatchObject({
+        data: { key, value: jsonValue, effectiveValue: jsonValue, source: 'folder' },
+      });
+    });
+
+    it.each([
+      ['frames_mode', 'auto'],
+      ['frames_rate', '{"interval_seconds":30,"min":8,"max":3}'],
+      ['frames_rate', '{"interval_seconds":"30","min":3,"max":24}'],
+    ])('rejects invalid %s via the existing config taxonomy', async (key, value) => {
+      const result = await runCli(['config', 'set', key, value, '--json'], { cwd: testDir });
+      const events = parseJsonEvents(result.stdout);
+      expect(result.exitCode).toBe(25);
+      expect(findEvent(events, 'error')).toMatchObject({ code: 'INVALID_CONFIG_VALUE' });
+      expect(findEvent(events, 'completed')).toBeUndefined();
+    });
+
     it('should set a valid boolean value', async () => {
       const result = await runCli(['config', 'set', 'skip_rename', 'true', '--json'], {
         cwd: testDir,

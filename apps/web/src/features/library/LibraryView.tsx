@@ -137,6 +137,11 @@ export const LibraryView = ({
 }: LibraryViewProps) => {
   const dictionary = useDictionary();
   const [filters, dispatch] = useReducer(libraryFilterReducer, EMPTY_LIBRARY_FILTERS);
+  const [dateFieldsRevision, resetDateFields] = useReducer((revision: number) => revision + 1, 0);
+  const clearFilters = useCallback(() => {
+    resetDateFields();
+    dispatch({ type: 'clearAll' });
+  }, []);
   const [groupBy, setGroupByState] = useState<LibraryGroupBy>(() => readGroupBy());
   const [media, setMediaState] = useState<LibraryMedia>(() => readMedia());
   const [hideUnavailable, setHideUnavailableState] = useState(() => readHideUnavailable());
@@ -467,7 +472,7 @@ export const LibraryView = ({
           action={(
             <Button
               variant="outlined"
-              onClick={() => { library.setQuery(''); dispatch({ type: 'clearAll' }); setHideUnavailable(false); }}
+              onClick={() => { library.setQuery(''); clearFilters(); setHideUnavailable(false); }}
               data-testid="library-no-match-clear"
             >
               {dictionary.library.noMatchClearAction}
@@ -518,7 +523,7 @@ export const LibraryView = ({
               variant="outlined"
               size="small"
               onClick={library.loadMore}
-              disabled={library.isLoadingMore}
+              disabled={library.isLoadingMore || library.isRefreshing}
               data-testid="library-load-more"
             >
               {library.isLoadingMore ? <CircularProgress size={16} /> : dictionary.library.loadMore}
@@ -622,6 +627,9 @@ export const LibraryView = ({
         <FilterBar
           state={filters}
           dispatch={dispatch}
+          dateFieldsRevision={dateFieldsRevision}
+          onResetDateFields={resetDateFields}
+          onClearFilters={clearFilters}
           facets={facetsState.facets}
           chipLabels={chipLabels}
           groupBy={effectiveGroupBy}

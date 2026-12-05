@@ -2,6 +2,7 @@ import {
   CONFIG_DEFAULTS,
   CONFIG_KEYS,
   geminiCostEstimateSchema,
+  rateFrameCountSchema,
   ok,
   type AppConfig,
   type AppError,
@@ -42,6 +43,7 @@ export const summaryDataSchema = z.object({
   tags: z.array(z.string()).default([]),
   analyzedAt: z.string(),
   costEstimate: geminiCostEstimateSchema.optional(),
+  frameCount: rateFrameCountSchema.optional(),
   usage: z.record(z.string(), z.json()).optional(),
 });
 
@@ -209,6 +211,10 @@ export const configValueForKey = (key: ConfigKey, value: string): AppConfig[Conf
       return configValueSchema.shape.whisper_api_model.parse(value);
     case 'frames':
       return configValueSchema.shape.frames.parse(value);
+    case 'frames_mode':
+      return configValueSchema.shape.frames_mode.parse(value);
+    case 'frames_rate':
+      return configValueSchema.shape.frames_rate.parse(value);
     case 'timeout':
       return configValueSchema.shape.timeout.parse(value);
     case 'skip_rename':
@@ -270,6 +276,8 @@ export const emptyStoredConfig = (): Record<ConfigKey, string | null> => ({
   whisper_api_base_url: null,
   whisper_api_model: null,
   frames: null,
+  frames_mode: null,
+  frames_rate: null,
   timeout: null,
   skip_rename: null,
   analyzer_backend: null,
@@ -301,6 +309,8 @@ export const storedDefaults = (): Record<ConfigKey, string> => ({
   whisper_api_base_url: stringifyConfigDefault('whisper_api_base_url'),
   whisper_api_model: stringifyConfigDefault('whisper_api_model'),
   frames: stringifyConfigDefault('frames'),
+  frames_mode: stringifyConfigDefault('frames_mode'),
+  frames_rate: stringifyConfigDefault('frames_rate'),
   timeout: stringifyConfigDefault('timeout'),
   skip_rename: stringifyConfigDefault('skip_rename'),
   analyzer_backend: stringifyConfigDefault('analyzer_backend'),

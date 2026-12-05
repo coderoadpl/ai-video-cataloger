@@ -226,6 +226,8 @@ const configDefaults = {
   whisper_api_base_url: 'https://api.openai.com/v1',
   whisper_api_model: 'whisper-1',
   frames: '3',
+  frames_mode: 'fixed',
+  frames_rate: '{"interval_seconds":30,"min":3,"max":24}',
   timeout: '120',
   skip_rename: 'false',
   analyzer_backend: 'claude',

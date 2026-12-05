@@ -169,6 +169,39 @@ describe('drive discovery', () => {
 });
 
 describe('drive processing', () => {
+  it('resolves rate profiles per folder and forwards drive-wide overrides', async () => {
+    const deps = makeDeps();
+    const fixedPath = '/drive/fixed/clip.mp4';
+    const ratePath = '/drive/rate/clip.mp4';
+    addVideo(deps.fs, fixedPath, 'hash-fixed');
+    addVideo(deps.fs, ratePath, 'hash-rate');
+    deps.media.durations.set(fixedPath, 120);
+    deps.media.durations.set(ratePath, 120);
+    await deps.config.set({ kind: 'home' }, 'frames_rate', '{"interval_seconds":50,"min":1,"max":24}');
+    const scope = { kind: 'folder', folder: '/drive/rate' } as const;
+    await deps.config.set(scope, 'frames_mode', 'rate');
+    await deps.config.set(scope, 'frames_rate', '{"interval_seconds":30,"min":1,"max":24}');
+
+    const options = { runId: 'rate-by-folder' };
+    expect(await processDrive(deps, baseInput, undefined, options))
+      .toMatchObject({ ok: true, value: { filesDone: 2, filesFailed: 0 } });
+    expect(deps.analyzer.inputs.map(({ videoPath, framePaths }) => [videoPath, framePaths.length]))
+      .toEqual([[fixedPath, 3], [ratePath, 4]]);
+
+    const framesRate = { interval_seconds: 20, min: 2, max: 10 };
+    const override = { ...baseInput, framesMode: 'rate', framesRate } as const;
+    expect(await processDrive(deps, override, undefined, { runId: 'rate-override' }))
+      .toMatchObject({ ok: true, value: { filesDone: 2, filesFailed: 0 } });
+    expect(deps.analyzer.inputs.slice(2).map(({ videoPath, framePaths }) => [videoPath, framePaths.length]))
+      .toEqual([[fixedPath, 6], [ratePath, 6]]);
+    expect(await deps.globalCatalog.listVariants('hash-rate')).toMatchObject({ ok: true, value: expect.arrayContaining([
+      expect.objectContaining({ descriptor: expect.objectContaining({ frames_mode: 'rate', frames_rate: framesRate }) }),
+    ]) });
+    expect(await processDrive(deps, override, undefined, { runId: 'rate-dedup' }))
+      .toMatchObject({ ok: true, value: { filesDone: 0, filesSkipped: 2, filesFailed: 0 } });
+    expect(deps.analyzer.inputs).toHaveLength(4);
+  });
+
   it('skips duplicate-marked files when the caller enables the GUI duplicate policy', async () => {
     const deps = makeDeps();
     addVideo(deps.fs, '/library/canonical.mp4', 'hash-shared');

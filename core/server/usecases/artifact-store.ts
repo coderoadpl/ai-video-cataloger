@@ -4,6 +4,7 @@ import {
   appError,
   configDescriptorSchema,
   configId,
+  rateFrameCountSchema,
   ok,
   type AppError,
   type ConfigDescriptor,
@@ -13,12 +14,11 @@ import { z } from 'zod';
 
 import type { FileSystemPort } from '../ports.js';
 import type { ArtifactRoot } from './artifact-root.js';
-import { artifactPaths } from './shared.js';
+import { artifactPaths, parseSummary } from './shared.js';
 
 const safePathSegmentSchema = z.string().min(1).regex(/^[a-zA-Z0-9._:-]+$/);
 const configIdSchema = z.union([z.literal('legacy'), z.string().regex(/^cfg_[0-9a-f]{12}$/)]);
 const fingerprintSchema = safePathSegmentSchema;
-const frameCountSchema = z.number().int().min(1).max(10);
 export const FRAME_FILE_NAME_PATTERN = /^frame-[0-9]{3}\.jpg$/;
 
 const frameExtractionParameters = {
@@ -77,7 +77,7 @@ interface StagedProjectionEntry extends ProjectionEntry {
 const shortHash = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 12);
 
 export const framesKey = (frameCount: number): string => {
-  const count = frameCountSchema.parse(frameCount);
+  const count = rateFrameCountSchema.parse(frameCount);
   return `frm_${shortHash(JSON.stringify({ frames: count, extraction: frameExtractionParameters }))}`;
 };
 
@@ -114,6 +114,7 @@ export const sharedArtifactPaths = (
   root: ArtifactRoot,
   fingerprintInput: string,
   descriptorInput: ConfigDescriptor,
+  rateFrameCount?: number | null,
 ): SharedArtifactPaths => {
   const fingerprint = fingerprintSchema.parse(fingerprintInput);
   const descriptor = configDescriptorSchema.parse(descriptorInput);
@@ -139,10 +140,13 @@ export const sharedArtifactPaths = (
       transcriptJsonPath: fs.join(transcriptDirectory, `${resolvedTranscriptKey}.json`),
     };
   }
-  const resolvedFramesKey = framesKey(frameCountSchema.parse(descriptor.frames));
+  const count = descriptor.frames_mode === 'rate' ? rateFrameCount : descriptor.frames;
+  const resolvedFramesKey = count == null ? null : framesKey(count);
   return {
     framesKey: resolvedFramesKey,
-    framesDirectory: fs.join(root.catalogDirectory, 'artifacts', 'frames', fingerprint, resolvedFramesKey),
+    framesDirectory: resolvedFramesKey === null
+      ? null
+      : fs.join(root.catalogDirectory, 'artifacts', 'frames', fingerprint, resolvedFramesKey),
     transcriptKey: resolvedTranscriptKey,
     transcriptPath: fs.join(transcriptDirectory, `${resolvedTranscriptKey}.txt`),
     transcriptJsonPath: fs.join(transcriptDirectory, `${resolvedTranscriptKey}.json`),
@@ -171,12 +175,13 @@ export const variantArtifactPaths = (
   root: ArtifactRoot,
   fingerprint: string,
   descriptorInput: ConfigDescriptor,
+  rateFrameCount?: number | null,
 ): VariantArtifactPaths => {
   const descriptor = configDescriptorSchema.parse(descriptorInput);
   const resolvedConfigId = configId(descriptor);
   return {
     configId: resolvedConfigId,
-    ...sharedArtifactPaths(fs, root, fingerprint, descriptor),
+    ...sharedArtifactPaths(fs, root, fingerprint, descriptor, rateFrameCount),
     ...variantOutputPaths(fs, root, fingerprint, resolvedConfigId),
   };
 };
@@ -188,7 +193,7 @@ export const reusableFramesArtifact = async (
   const parsed = z.object({
     directory: z.string().min(1),
     expectedKey: safePathSegmentSchema,
-    requestedCount: frameCountSchema,
+    requestedCount: rateFrameCountSchema,
   }).strict().safeParse(input);
   if (!parsed.success) return invalidArtifactInput('frame reuse request', parsed.error.issues);
   if (fs.basename(parsed.data.directory) !== parsed.data.expectedKey) return ok({ reusable: false, framePaths: [] });
@@ -223,6 +228,20 @@ export interface ProjectableVariant {
   descriptor: ConfigDescriptor | null;
 }
 
+export const persistedRateFrameCount = async (
+  fs: FileSystemPort,
+  root: ArtifactRoot,
+  variant: ProjectableVariant,
+): Promise<number | null> => {
+  const profile = variant.descriptor?.frames_rate;
+  if (variant.descriptor?.frames_mode !== 'rate' || profile === undefined) return null;
+  const output = variantOutputPaths(fs, root, variant.fingerprint, variant.configId);
+  const summary = await fs.readTextFile(output.summaryJsonPath);
+  if (!summary.ok) return null;
+  const count = parseSummary(summary.value)?.frameCount;
+  return count !== undefined && count >= profile.min && count <= profile.max ? count : null;
+};
+
 export const variantProjectionSource = async (
   fs: FileSystemPort,
   root: ArtifactRoot,
@@ -244,7 +263,8 @@ export const variantProjectionSource = async (
       debugLogPath: debugLogPath.value,
     });
   }
-  const shared = sharedArtifactPaths(fs, root, variant.fingerprint, variant.descriptor);
+  const count = await persistedRateFrameCount(fs, root, variant);
+  const shared = sharedArtifactPaths(fs, root, variant.fingerprint, variant.descriptor, count);
   const transcriptPath = await optionalFile(fs, shared.transcriptPath);
   if (!transcriptPath.ok) return transcriptPath;
   const transcriptJsonPath = await optionalFile(fs, shared.transcriptJsonPath);

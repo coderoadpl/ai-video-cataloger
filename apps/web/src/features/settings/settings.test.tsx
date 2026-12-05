@@ -1,4 +1,4 @@
-import { type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -6,13 +6,15 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { z } from 'zod';
 
-import type {
-  localAiRequirementsOutputSchema,
-  localAiTierSchema,
-  storedConfigSchema,
+import {
+  configValueSourcesSchema,
+  type localAiRequirementsOutputSchema,
+  type localAiTierSchema,
+  type storedConfigSchema,
 } from '@core/contract/index.js';
 
-import { en } from '../../i18n/dictionary.js';
+import { en, pl } from '../../i18n/dictionary.js';
+import { formatUsd } from '../../lib/format.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { createAppTheme } from '../../theme.js';
@@ -32,6 +34,18 @@ type Tier = z.output<typeof localAiTierSchema>;
 
 const FOLDER = '/videos';
 
+const ReopenableSettings = () => {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Open settings</button>
+      <SettingsModal open={open} folder={FOLDER} onClose={() => setOpen(false)} />
+    </>
+  );
+};
+
+const configWriteBody = z.object({ key: z.enum(['frames_rate', 'frames_mode']), value: z.string() }).strict();
+
 const defaults = {
   whisper_binary_path: '',
   whisper_model: 'base',
@@ -40,6 +54,8 @@ const defaults = {
   whisper_api_base_url: 'https://api.openai.com/v1',
   whisper_api_model: 'whisper-1',
   frames: '3',
+  frames_mode: 'fixed',
+  frames_rate: '{"interval_seconds":30,"min":3,"max":24}',
   timeout: '120',
   skip_rename: 'false',
   analyzer_backend: 'claude',
@@ -79,6 +95,8 @@ const emptyConfig: StoredConfig = {
   whisper_api_base_url: null,
   whisper_api_model: null,
   frames: null,
+  frames_mode: null,
+  frames_rate: null,
   timeout: null,
   skip_rename: null,
   analyzer_backend: null,
@@ -151,6 +169,8 @@ const stubEndpoints = (
     whisper_api_base_url: config.whisper_api_base_url ?? defaults.whisper_api_base_url,
     whisper_api_model: config.whisper_api_model ?? defaults.whisper_api_model,
     frames: config.frames ?? defaults.frames,
+    frames_mode: config.frames_mode ?? defaults.frames_mode,
+    frames_rate: config.frames_rate ?? defaults.frames_rate,
     timeout: config.timeout ?? defaults.timeout,
     skip_rename: config.skip_rename ?? defaults.skip_rename,
     analyzer_backend: config.analyzer_backend ?? defaults.analyzer_backend,
@@ -181,6 +201,8 @@ const stubEndpoints = (
     whisper_api_base_url: config.whisper_api_base_url === null ? 'default' : 'folder',
     whisper_api_model: config.whisper_api_model === null ? 'default' : 'folder',
     frames: config.frames === null ? 'default' : 'folder',
+    frames_mode: config.frames_mode === null ? 'default' : 'folder',
+    frames_rate: config.frames_rate === null ? 'default' : 'folder',
     timeout: config.timeout === null ? 'default' : 'folder',
     skip_rename: config.skip_rename === null ? 'default' : 'folder',
     analyzer_backend: config.analyzer_backend === null ? 'default' : 'folder',
@@ -318,6 +340,8 @@ describe('settings modal', () => {
       whisper_api_base_url: 'default',
       whisper_api_model: 'default',
       frames: 'home',
+      frames_mode: 'default',
+      frames_rate: 'default',
       timeout: 'home',
       skip_rename: 'default',
       analyzer_backend: 'default',
@@ -399,6 +423,151 @@ describe('settings modal', () => {
 
     const whisperLanguageSelect = await screen.findByTestId('whisper-language-select');
     expect(within(whisperLanguageSelect).getByRole('combobox').getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it.each([
+    {
+      language: 'en', group: 'Frame sampling', fixed: 'Fixed count', rate: 'By video duration', count: 'Frame Count',
+      interval: 'Seconds per frame', min: 'Minimum frames', max: 'Maximum frames', error: 'Enter a whole number from 1 to 3600.',
+      helper: 'Frames are spread evenly across the video.',
+    },
+    {
+      language: 'pl', group: 'Dobór klatek', fixed: 'Stała liczba', rate: 'Według długości filmu', count: 'Liczba klatek',
+      interval: 'Sekundy na klatkę', min: 'Minimalna liczba klatek', max: 'Maksymalna liczba klatek',
+      error: 'Wpisz liczbę całkowitą od 1 do 3600.',
+      helper: 'Klatki są pobierane z całego filmu w równych odstępach.',
+    },
+  ])('keeps the fixed slider and validates the rate controls in $language', async (copy) => {
+    stubEndpoints({ ...emptyConfig, frames: '7', ui_language: copy.language });
+    renderThemed(<SettingsModal open folder={FOLDER} onClose={vi.fn()} />);
+
+    const group = await screen.findByRole('group', { name: copy.group });
+    const fixed = within(group).getByRole('button', { name: copy.fixed });
+    const rate = within(group).getByRole('button', { name: copy.rate });
+    expect(fixed.getAttribute('aria-pressed')).toBe('true');
+    const slider = within(screen.getByTestId('frames-slider')).getByRole('slider', { name: copy.count });
+    expect(slider.getAttribute('aria-valuenow')).toBe('7');
+    expect(slider.getAttribute('aria-valuemax')).toBe('10');
+    expect(screen.queryByRole('textbox', { name: copy.interval })).toBeNull();
+    fireEvent.click(rate);
+    fireEvent.click(rate);
+    expect(rate.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('frames-slider')).toBeNull();
+    const interval = screen.getByRole('textbox', { name: copy.interval });
+    expect(interval.getAttribute('value')).toBe('30');
+    expect(screen.getByText(copy.helper)).toBeDefined();
+    const min = screen.getByRole('slider', { name: copy.min });
+    const max = screen.getByRole('slider', { name: copy.max });
+    expect(min.getAttribute('aria-valuemin')).toBe('1');
+    expect(min.getAttribute('aria-valuemax')).toBe('24');
+    expect(max.getAttribute('aria-valuemin')).toBe('3');
+    expect(max.getAttribute('aria-valuemax')).toBe('24');
+    fireEvent.change(max, { target: { value: '12' } });
+    expect(min.getAttribute('aria-valuemax')).toBe('12');
+    fireEvent.change(min, { target: { value: '9' } });
+    expect(max.getAttribute('aria-valuemin')).toBe('9');
+
+    for (const invalid of ['', '0', '3601', '1.5', '1e2']) {
+      fireEvent.change(interval, { target: { value: invalid } });
+      expect(screen.getByText(copy.error)).toBeDefined();
+      expect(interval.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByTestId('settings-save').hasAttribute('disabled')).toBe(true);
+    }
+    fireEvent.change(interval, { target: { value: '3600' } });
+    expect(screen.queryByText(copy.error)).toBeNull();
+    expect(screen.getByTestId('settings-save').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('saves one profile before activating rate, and does not rewrite it when returning to fixed', async () => {
+    let mode = 'fixed';
+    let profile = defaults.frames_rate;
+    const bodies: unknown[] = [];
+    const unlockProfileWrite = vi.fn<() => void>();
+    const profileWrite = new Promise<void>((resolve) => unlockProfileWrite.mockImplementation(resolve));
+    stubEndpoints({ ...emptyConfig, frames: '7' });
+    server.use(http.post('/api/config', async ({ request }) => {
+      const body = configWriteBody.parse(await request.json());
+      bodies.push(body);
+      if (body.key === 'frames_rate') {
+        await profileWrite;
+        profile = body.value;
+      } else {
+        mode = body.value;
+      }
+      stubEndpoints({ ...emptyConfig }, [], {
+        effective: { ...defaults, frames: '7', frames_mode: mode, frames_rate: profile },
+        sources: configValueSourcesSchema.parse(Object.fromEntries(Object.keys(defaults).map((key) => [key, 'home']))),
+      });
+      return HttpResponse.json({ ok: true, data: { ...body, scope: 'home', previousValue: null, ignoredFolderValue: null } });
+    }));
+    renderThemed(<ReopenableSettings />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'By video duration' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Seconds per frame' }), { target: { value: '60' } });
+    fireEvent.change(screen.getByRole('slider', { name: 'Maximum frames' }), { target: { value: '15' } });
+    fireEvent.click(screen.getByTestId('settings-save'));
+    const savedProfile = { key: 'frames_rate', value: '{"interval_seconds":60,"min":3,"max":15}' };
+    await waitFor(() => expect(bodies).toEqual([savedProfile]));
+    unlockProfileWrite();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(bodies).toEqual([savedProfile, { key: 'frames_mode', value: 'rate' }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    expect((await screen.findByRole('textbox', { name: 'Seconds per frame' })).getAttribute('value')).toBe('60');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Seconds per frame' }), { target: { value: '120' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fixed count' }));
+    expect(screen.getByRole('slider', { name: 'Frame Count' }).getAttribute('aria-valuenow')).toBe('7');
+    fireEvent.click(screen.getByTestId('settings-save'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(bodies).toEqual([savedProfile, { key: 'frames_mode', value: 'rate' }, { key: 'frames_mode', value: 'fixed' }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'By video duration' }));
+    expect(screen.getByRole('textbox', { name: 'Seconds per frame' }).getAttribute('value')).toBe('60');
+    expect(screen.getByRole('slider', { name: 'Maximum frames' }).getAttribute('aria-valuenow')).toBe('15');
+  });
+
+  it('does not activate rate when the profile write fails, and discards the draft on cancel', async () => {
+    stubEndpoints({ ...emptyConfig });
+    const bodies: unknown[] = [];
+    server.use(http.post('/api/config', async ({ request }) => {
+      bodies.push(configWriteBody.parse(await request.json()));
+      return HttpResponse.json({ ok: false, error: { code: 'invalid_config_value', message: 'Rejected profile' } }, { status: 400 });
+    }));
+    renderThemed(<ReopenableSettings />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'By video duration' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Seconds per frame' }), { target: { value: '120' } });
+    fireEvent.click(screen.getByTestId('settings-save'));
+    await screen.findByText(/Rejected profile/u);
+    expect(bodies).toEqual([{ key: 'frames_rate', value: '{"interval_seconds":120,"min":3,"max":24}' }]);
+    fireEvent.click(screen.getByTestId('settings-cancel'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    expect((await screen.findByRole('button', { name: 'Fixed count' })).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'By video duration' }));
+    expect(screen.getByRole('textbox', { name: 'Seconds per frame' }).getAttribute('value')).toBe('30');
+  });
+
+  it.each([en, pl])('uses the maximum, not the fixed count or minimum, in the $locale API cost estimate', async (dictionary) => {
+    stubEndpoints({
+      ...emptyConfig,
+      ui_language: dictionary.locale,
+      frames: '2',
+      frames_rate: '{"interval_seconds":60,"min":3,"max":20}',
+      analyzer_provider: JSON.stringify({
+        family: 'api', providerId: 'openai', baseUrl: 'https://api.openai.com/v1', apiKeyRef: 'openai', model: 'vision-model',
+        maxImageDetail: 'auto', pricePerMTokensInput: 100, pricePerMTokensOutput: 0,
+      }),
+    });
+    renderThemed(<SettingsModal open folder={FOLDER} onClose={vi.fn()} />);
+    const toggle = await screen.findByRole('button', { name: dictionary.settingsModal.frameSamplingRate });
+    expect(screen.getByTestId('api-cost-signal').textContent).toBe(dictionary.settingsModal.apiCostEstimate(formatUsd(0.153, dictionary.locale)));
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('api-cost-signal').textContent).toBe(dictionary.settingsModal.apiCostRateEstimate(formatUsd(1.53, dictionary.locale), 20));
+    fireEvent.change(screen.getByRole('slider', { name: dictionary.settingsModal.frameRateMax }), { target: { value: '10' } });
+    expect(screen.getByTestId('api-cost-signal').textContent).toBe(dictionary.settingsModal.apiCostRateEstimate(formatUsd(0.765, dictionary.locale), 10));
   });
 
   it('edits and persists the analyzer timeout', async () => {

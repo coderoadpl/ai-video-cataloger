@@ -238,7 +238,8 @@ export const actions = {
   catalogTreeAbsent: (input: CatalogTreeAbsentInput) => catalogTreeAbsentQuery(apiClient, input),
   search: (input: SearchInput) => searchQuery(apiClient, input),
   libraryCollection: (input: CollectionInput) => libraryCollectionQuery(apiClient, input),
-  libraryCollectionInfinite: (input: CollectionInput) => libraryCollectionInfiniteQuery(apiClient, input),
+  libraryCollectionInfinite: (input: CollectionInput, pageSession?: string) =>
+    libraryCollectionInfiniteQuery(apiClient, input, pageSession),
   libraryFacets: libraryFacetsQuery(apiClient),
   libraryPreview: (input: LibraryPreviewInput) => libraryPreviewQuery(apiClient, input),
   librarySelectionPreview: (input: LibrarySelectionPreviewInput) => librarySelectionPreviewQuery(apiClient, input),

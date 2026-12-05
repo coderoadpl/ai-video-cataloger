@@ -682,7 +682,9 @@ export class InMemoryMedia implements MediaPort {
 
   readonly thumbnailInputs: ThumbnailInput[] = [];
   readonly thumbnailFromFrameInputs: ThumbnailFromFrameInput[] = [];
-  readonly frameInputs: Array<{ videoPath: string; outputDirectory: string; frameCount: number }> = [];
+  readonly frameInputs: Parameters<MediaPort['extractFrames']>[0][] = [];
+  readonly mediaProbeInputs: Parameters<MediaPort['probe']>[0][] = [];
+  readonly probeFailures = new Map<string, AppError>();
   readonly audioInputs: Array<{ videoPath: string; outputPath: string }> = [];
   readonly durations = new Map<string, number | null>();
   readonly locations = new Map<string, { gpsLat: number; gpsLon: number }>();
@@ -696,6 +698,9 @@ export class InMemoryMedia implements MediaPort {
   failFromFrame = false;
 
   probe(input: { videoPath: string }): Promise<Result<MediaProbe, AppError>> {
+    this.mediaProbeInputs.push(input);
+    const failure = this.probeFailures.get(input.videoPath);
+    if (failure !== undefined) return Promise.resolve({ ok: false, error: failure });
     const location = this.locations.get(input.videoPath);
     const dims = this.dimensions.get(input.videoPath);
     return Promise.resolve(ok({
@@ -709,7 +714,7 @@ export class InMemoryMedia implements MediaPort {
     }));
   }
 
-  async extractFrames(input: { videoPath: string; outputDirectory: string; frameCount: number }): Promise<Result<{ framePaths: string[] }, AppError>> {
+  async extractFrames(input: Parameters<MediaPort['extractFrames']>[0]): Promise<Result<{ framePaths: string[] }, AppError>> {
     this.frameInputs.push(input);
     const failure = this.frameFailures.get(input.videoPath);
     if (failure !== undefined && input.frameCount >= (this.frameFailureMinFrameCount.get(input.videoPath) ?? 0)) {

@@ -127,6 +127,15 @@ afterEach(async () => {
 });
 
 describe('content-addressed artifact paths', () => {
+  it('keeps every fixed cache key and accepts rate counts through 24', () => {
+    expect(Array.from({ length: 10 }, (_, index) => framesKey(index + 1))).toEqual([
+      'frm_021eccc74089', 'frm_42ffba422f5a', 'frm_4bd696e25003', 'frm_508d21b17e61', 'frm_e0926ef7d25a',
+      'frm_806f2220a6f4', 'frm_180649c2659e', 'frm_0f87c18c2399', 'frm_0fe6b099ad56', 'frm_f4e744494f59',
+    ]);
+    expect(new Set(Array.from({ length: 24 }, (_, index) => framesKey(index + 1))).size).toBe(24);
+    expect(() => framesKey(25)).toThrow();
+  });
+
   it('shares frame and transcript locations across analyzer-only variants and separates outputs', async () => {
     const folder = await makeTemporaryDirectory();
     const fs = new NodeFileSystemPort({ workingDirectory: folder, homeDirectory: path.join(folder, 'home') });

@@ -1244,6 +1244,19 @@ Sources: `electron/renderer/src/components/main-panel.tsx`, `electron/renderer/s
   recluster, exemplars and the drive faces pass share `faces-write`; no resource
   key change is part of R5.
 
+### Post-parity note — duration-based frame sampling
+
+Fixed sampling keeps the existing `frames` setting, flag parsing, descriptor,
+configuration identity, cache keys, and on-disk layout. Settings can opt into
+`frames_mode=rate` with one `frames_rate` JSON profile (`interval_seconds`,
+`min`, `max`). Both processing commands accept `--frames-mode` and an optional
+complete profile via `--frames-interval-seconds`, `--frames-min`, and
+`--frames-max`; `--frames` still selects fixed sampling. Rate variants add a
+sampling policy to the descriptor instead of `frames` and record their count
+as `frameCount` in the summary and variant listing when available. Gemini
+native and Batch ignore this setting. NDJSON event names and exit codes are
+unchanged. See [ADR-0010](../docs/decisions/0010-analysis-variant-identity-artifacts-and-dedup.md).
+
 ## R5 backlog event corrections
 
 The drive progress step `faces_waiting` is emitted only when the `faces-write`

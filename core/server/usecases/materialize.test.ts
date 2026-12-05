@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   appError,
+  buildConfigDescriptor,
   configDescriptorSchema,
   configId,
   derivedFolderId,
@@ -12,7 +13,7 @@ import {
   type Result,
 } from '@core/domain/index.js';
 
-import { readOnlyArtifactRootById } from './artifact-root.js';
+import { folderArtifactRoot, readOnlyArtifactRootById } from './artifact-root.js';
 import { sharedArtifactPaths, variantOutputPaths } from './artifact-store.js';
 import { materializeCatalog } from './materialize.js';
 import {
@@ -49,6 +50,7 @@ interface SeedOptions {
   finalName?: string | null;
   withSummaryArtifact?: boolean;
   withFrames?: boolean;
+  rateCount?: number;
   fs?: InMemoryFileSystem;
   globalCatalog?: InMemoryGlobalCatalogStore;
 }
@@ -61,10 +63,14 @@ const seedFixture = async (options: SeedOptions = {}): Promise<Fixture> => {
 
   fs.addFile(videoPath, { content: 'video-bytes', hash: fingerprint, size: 2048, mtimeMs });
 
+  const selectedDescriptor = options.rateCount === undefined
+    ? descriptor
+    : buildConfigDescriptor({ frames_mode: 'rate', whisper_mode: 'skip', analyzer_backend: 'local', output_language: 'en' }, 1);
+  const selectedId = configId(selectedDescriptor);
   const withSummary = options.withSummaryArtifact ?? true;
   if (withSummary) {
-    const outputs = variantOutputPaths(fs, mirrorRoot, fingerprint, cfgId);
-    const shared = sharedArtifactPaths(fs, mirrorRoot, fingerprint, descriptor);
+    const outputs = variantOutputPaths(fs, mirrorRoot, fingerprint, selectedId);
+    const shared = sharedArtifactPaths(fs, mirrorRoot, fingerprint, selectedDescriptor, options.rateCount);
     fs.addFile(outputs.summaryJsonPath, {
       content: JSON.stringify({
         schemaVersion: 1,
@@ -73,6 +79,7 @@ const seedFixture = async (options: SeedOptions = {}): Promise<Fixture> => {
         fullAnalysis: 'Full analysis text',
         tags: ['beach'],
         analyzedAt: '2026-01-02T10:00:00.000Z',
+        ...(options.rateCount === undefined ? {} : { frameCount: options.rateCount }),
       }),
     });
     fs.addFile(outputs.summaryPath, { content: 'Summary text' });
@@ -116,8 +123,8 @@ const seedFixture = async (options: SeedOptions = {}): Promise<Fixture> => {
   await globalCatalog.upsertFile(file);
   const variant: CatalogVariant = {
     fingerprint,
-    configId: cfgId,
-    descriptor,
+    configId: selectedId,
+    descriptor: selectedDescriptor,
     finalName: options.finalName === undefined ? null : options.finalName,
     description: 'A walk on the beach',
     transcript: null,
@@ -131,7 +138,7 @@ const seedFixture = async (options: SeedOptions = {}): Promise<Fixture> => {
     resolvedTagLanguage: null,
   };
   await globalCatalog.upsertVariant(variant);
-  await globalCatalog.setSelectedVariant(fingerprint, cfgId);
+  await globalCatalog.setSelectedVariant(fingerprint, selectedId);
 
   return { fs, globalCatalog, originalFolderId, mirrorPath: mirrorRoot.catalogDirectory };
 };
@@ -180,6 +187,25 @@ const events = (progress: JobProgress[]): JobExecutionContext => ({
 });
 
 describe('materializeCatalog', () => {
+  it('promotes both the rate frames and the selected name-based projection', async () => {
+    const { fs, globalCatalog } = await seedFixture({ rateCount: 24 });
+    const result = await materializeCatalog({ fs, globalCatalog }, { root: folder, dryRun: false });
+    expect(result).toMatchObject({ ok: true, value: { filesMaterialized: 1, filesFailed: 0 } });
+    const selected = await globalCatalog.getSelectedConfigId(fingerprint);
+    if (!selected.ok || selected.value === null) throw new Error('Expected selected configuration');
+    const selectedRoot = folderArtifactRoot(fs, folder);
+    const variant = await globalCatalog.getVariant(fingerprint, selected.value);
+    if (!variant.ok || variant.value?.descriptor == null) throw new Error('Expected selected analysis');
+    const shared = sharedArtifactPaths(fs, selectedRoot, fingerprint, variant.value.descriptor, 24);
+    if (shared.framesDirectory === null) throw new Error('Expected rate frame directory');
+    expect(await fs.readTextFile(fs.join(shared.framesDirectory, 'frame-001.jpg'))).toEqual({ ok: true, value: 'jpg-frame' });
+    expect(await fs.readTextFile(fs.join(folder, 'frames', '2026-01-02_beach-walk', 'frame-001.jpg')))
+      .toEqual({ ok: true, value: 'jpg-frame' });
+    const outputs = variantOutputPaths(fs, selectedRoot, fingerprint, variant.value.configId);
+    const summary = await fs.readTextFile(outputs.summaryJsonPath);
+    expect(summary.ok && summary.value !== null && JSON.parse(summary.value)).toHaveProperty('frameCount', 24);
+  });
+
   it.each(['complete', 'failed', 'missing'] as const)('preserves legacy rename artifacts during migration: %s', async (migration) => {
     const failMigration = migration !== 'complete';
     const { fs, globalCatalog } = await seedFixture({ withSummaryArtifact: false, finalName: 'suggested.mp4' });

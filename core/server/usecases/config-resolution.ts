@@ -103,6 +103,8 @@ const defaultSources = (): Record<ConfigKey, ConfigValueSource> => ({
   whisper_api_base_url: 'default',
   whisper_api_model: 'default',
   frames: 'default',
+  frames_mode: 'default',
+  frames_rate: 'default',
   timeout: 'default',
   skip_rename: 'default',
   analyzer_backend: 'default',

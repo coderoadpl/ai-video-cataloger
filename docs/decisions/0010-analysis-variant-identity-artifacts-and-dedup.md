@@ -31,12 +31,21 @@ The strict descriptor includes:
   `reasoningEffort` where applicable;
 - the transcription source: `whisper_mode` and its local model or API endpoint
   and model, or the native Gemini provider and model;
-- `frames` except for `gemini-native`, which extracts no frames;
+- for `api`, `harness`, and `local`, either `frames` (fixed mode, with no
+  mode or rate fields), or `frames_mode: 'rate'` and `frames_rate: {
+  interval_seconds, min, max }` (with no `frames`); `gemini-native` and
+  translation use neither shape;
 - `output_language`;
 - `tag_language`, omitted only when it and `output_language` both resolve to
   the literal `auto` token, so those descriptors keep their historical ids;
 - `promptVersion`, an integer next to each prompt template that is bumped when
   the template changes.
+
+Fixed remains the default. Existing descriptors, canonical JSON, hashes,
+`configId`s, and prompt versions remain unchanged. The inactive fixed count
+or rate profile is excluded. The rate profile defaults to one frame per 30
+seconds, minimum 3 and maximum 24, and neither new configuration key is
+persisted by a read or upgrade.
 
 Secrets and operational settings are excluded. `apiKeyRef` and credential
 values cannot enter identity. `whisper_binary_path` is machine-local. `timeout`,
@@ -71,11 +80,30 @@ shape their bytes:
 .ai-video-cataloger/artifacts/transcripts/{fingerprint}/{transcriptKey}.txt|.json
 ```
 
+The frame cache uses the same key function in both modes: fixed and rate
+sampling share the same artifact when the fingerprint and requested count
+match. After the skip decision, rate sampling probes the source and computes
+`min(max, max(min, ceil(duration / interval_seconds)))` for a positive finite
+duration. A failed rate probe fails the analysis. If the duration cannot be
+determined when frames must be extracted, both modes fail with
+`processing_error` (`Could not determine video duration`). Returning the
+profile minimum for an unusable duration keeps the count calculator total;
+it does not let extraction proceed. The ceiling of 24 bounds the number of
+images per request, not their total bytes: frames are extracted at source
+resolution, so a local model or a size-limited endpoint may need a lower
+maximum. The count follows from the descriptor and source duration but is not
+part of `configId`.
+
 Variant-specific outputs are stored separately:
 
 ```text
 .ai-video-cataloger/variants/{fingerprint}/{configId}/summary.txt|summary.json|debug.log
 ```
+
+Rate variants record the requested count as `frameCount` in `summary.json`.
+Offline consumers use that count, not the current configuration or duration.
+An unreadable count leaves the frame path unknown and prevents deletion of
+potentially shared frames. Fixed summaries stay unchanged.
 
 The established `frames/{base}/`, `transcripts/{base}.txt`, and
 `summaries/{base}.*` paths project the selected variant. Projection uses hard
