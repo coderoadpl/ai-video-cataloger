@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm';
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -112,12 +112,12 @@ import {
   people,
 } from './global-catalog-schema.js';
 import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAutoFlushExit, scheduleAutoFlush } from './auto-flush.js';
+import { closeHomeDatabase, ensureHomeDatabase, type HomeDatabaseConnection } from './home-database.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
 import { countTerm } from './search-score.js';
 import { acquireSnapshotLease } from './sql-js.js';
 import {
-  checkpointSqlite, openHomeDatabase, openMemoryDatabase, openReadOnlyDatabase,
-  removeSqliteSidecars, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue,
+  checkpointSqlite, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue,
 } from './sqlite-client.js';
 import { drizzleSqlite, type SqliteDatabase } from './sqlite-drizzle.js';
 import { normalizeStoredTagNames } from './tag-normalization-migration.js';
@@ -141,10 +141,7 @@ export type { CatalogLockFs };
 type GlobalSchema = typeof globalCatalogSchema;
 type GlobalDrizzle = SqliteDatabase<GlobalSchema>;
 
-type CatalogConnection = { client: SqliteClient; db: GlobalDrizzle } & (
-  | { kind: 'writable' | 'read-only' }
-  | { kind: 'detached'; fileState: string; directory?: string }
-);
+type CatalogConnection = HomeDatabaseConnection<GlobalDrizzle>;
 
 export interface GlobalCatalogAdapterOptions {
   homeDirectory?: string | undefined;
@@ -1866,7 +1863,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
     const state = this.state;
     this.state = null;
     try {
-      closeCatalogConnection(state);
+      closeHomeDatabase(state);
     } finally {
       this.dirtyCount = 0;
       this.retryCheckpointAtMs = null;
@@ -1876,50 +1873,18 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   private ensureOpen(canPersist: boolean): CatalogConnection {
-    const state = this.state;
-    if (state?.kind === 'writable' || (!canPersist && state?.kind === 'read-only')) return state;
-    const fileState = canPersist ? '' : catalogFileState(this.filePath);
-    if (!canPersist && state?.kind === 'detached' && state.fileState === fileState) return state;
-    const connection = canPersist ? this.openWritable() : this.openReader(fileState);
-    try {
-      closeCatalogConnection(state);
-    } catch (cause) {
-      closeCatalogConnection(connection);
-      throw cause;
+    const connection = ensureHomeDatabase(this.state, {
+      filePath: this.filePath,
+      canPersist,
+      connect: (client) => drizzleSqlite(client, { schema: globalCatalogSchema }),
+      needsMigration: catalogNeedsMigration,
+      migrate: (client, directory) => migrateIfNeeded(client, directory === undefined ? '' : path.join(directory, 'backups')),
+    });
+    if (connection !== this.state) {
+      this.state = connection;
+      registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
     }
-    this.state = connection;
-    registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
     return connection;
-  }
-
-  private openWritable(): CatalogConnection {
-    const directory = path.dirname(this.filePath);
-    mkdirSync(directory, { recursive: true });
-    const existed = existsSync(this.filePath);
-    try {
-      const client = openHomeDatabase(this.filePath, (opening) => migrateIfNeeded(opening, path.join(directory, 'backups')));
-      return { kind: 'writable', client, db: drizzleSqlite(client, { schema: globalCatalogSchema }) };
-    } catch (cause) {
-      if (!existed) {
-        removeSqliteSidecars(this.filePath);
-        rmSync(this.filePath, { force: true });
-      }
-      throw cause;
-    }
-  }
-
-  private openReader(fileState: string): CatalogConnection {
-    if (!existsSync(this.filePath)) return openDetachedCatalog(openMemoryDatabase(), fileState);
-    const reader = openReadOnlyDatabase(this.filePath);
-    try {
-      if (!catalogNeedsMigration(reader)) return { kind: 'read-only', client: reader, db: drizzleSqlite(reader, { schema: globalCatalogSchema }) };
-      const detached = copyDetachedCatalog(reader, fileState);
-      reader.close();
-      return detached;
-    } catch (cause) {
-      reader.close();
-      throw cause;
-    }
   }
 }
 
@@ -2093,51 +2058,6 @@ const readSchemaVersion = (client: SqliteClient): number => {
   const value = result[0]?.values[0]?.[0];
   return typeof value === 'number' ? value : 0;
 };
-
-const closeCatalogConnection = (state: CatalogConnection | null): void => {
-  if (state === null) return;
-  try {
-    state.client.close();
-  } finally {
-    if (state.kind === 'detached' && state.directory !== undefined) rmSync(state.directory, { recursive: true, force: true });
-  }
-};
-
-const openDetachedCatalog = (client: SqliteClient, fileState: string, directory?: string): CatalogConnection => {
-  const state: CatalogConnection = {
-    kind: 'detached', client, fileState, db: drizzleSqlite(client, { schema: globalCatalogSchema }),
-    ...(directory === undefined ? {} : { directory }),
-  };
-  try {
-    migrateIfNeeded(client, directory === undefined ? '' : path.join(directory, 'backups'));
-    return state;
-  } catch (cause) {
-    closeCatalogConnection(state);
-    throw cause;
-  }
-};
-
-const copyDetachedCatalog = (reader: SqliteClient, fileState: string): CatalogConnection => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'avc-global-catalog-'));
-  const copy = path.join(directory, dbFileName);
-  try {
-    snapshotSqlite(reader, copy);
-    return openDetachedCatalog(openHomeDatabase(copy), fileState, directory);
-  } catch (cause) {
-    rmSync(directory, { recursive: true, force: true });
-    throw cause;
-  }
-};
-
-const catalogFileState = (databasePath: string): string => [databasePath, `${databasePath}-wal`].map((file) => {
-  try {
-    const { ino, size, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
-    return [ino, size, mtimeNs, ctimeNs].map(String).join(':');
-  } catch (cause) {
-    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return '';
-    throw cause;
-  }
-}).join('|');
 
 const globalCatalogPath = (home: string): string => path.join(home, dbDirectoryName, dbFileName);
 

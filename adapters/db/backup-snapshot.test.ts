@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GLOBAL_CATALOG_SCHEMA_VERSION, type CatalogFolder } from '@core/domain/index.js';
 
 import { SqlJsGlobalCatalogStore } from './global-catalog.js';
+import { PHOTOS_SCHEMA_VERSION } from './photos-schema.js';
 import { SqlJsPhotosStore } from './photos-store.js';
 import { SNAPSHOT_LEASE_TIMEOUT_MS } from './sql-js.js';
 
@@ -120,9 +121,23 @@ describe('backup database snapshots', () => {
       defaultConfigId: null,
     });
 
-    const result = await store.snapshotTo(path.join(home, 'staging', 'photos.db'));
+    const target = path.join(home, 'staging', 'photos.db');
+    const result = await store.snapshotTo(target);
 
-    expect(result).toEqual({ ok: true, value: { sizeBytes: expect.any(Number), schemaVersion: 7 } });
+    expect(result).toEqual({ ok: true, value: { sizeBytes: expect.any(Number), schemaVersion: PHOTOS_SCHEMA_VERSION } });
+    const client = openReadOnlyDatabase(target);
+    try {
+      expect(client.journalMode).toBe('delete');
+      expect(client.exec('SELECT folder_id FROM photo_folders')[0]?.values).toEqual([['path-aaaaaaaa']]);
+      expect(client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0]).toBe('ok');
+    } finally {
+      client.close();
+    }
+    expect(await store.snapshotTo(store.databasePath())).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    const repeated = path.join(home, 'staging', 'repeated-photos.db');
+    expect(await store.snapshotTo(repeated)).toEqual(result);
+    expect(await readFile(repeated)).toEqual(await readFile(target));
+    expect((await store.dispose()).ok).toBe(true);
   });
 });
 

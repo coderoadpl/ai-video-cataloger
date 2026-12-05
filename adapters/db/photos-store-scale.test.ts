@@ -1,48 +1,22 @@
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import initSqlJs, { type SqlValue } from 'sql.js';
-
 import type { PhotoFolderRecord, PhotoRecord, PhotoSightingRecord } from '@core/server/index.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
-interface CapturedStatement {
-  sql: string;
-  params: Record<string, SqlValue> | undefined;
-}
+import { SqlJsPhotosStore } from './photos-store.js';
+import { observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
 
-const captured = vi.hoisted((): { statements: CapturedStatement[] } => ({ statements: [] }));
+const statements: CapturedStatement[] = [];
+const stores: SqlJsPhotosStore[] = [];
 
-vi.mock('sql.js', async () => {
-  const actual = await vi.importActual<{ default: typeof initSqlJs }>('sql.js');
-  return {
-    default: async (config: Parameters<typeof actual.default>[0]) => {
-      const SQL = await actual.default(config);
-      const exec = SQL.Database.prototype.exec;
-      const prepare = SQL.Database.prototype.prepare;
-      SQL.Database.prototype.exec = function patched(
-        this: InstanceType<typeof SQL.Database>,
-        ...args: [string, Record<string, SqlValue> | undefined]
-      ) {
-        captured.statements.push({ sql: args[0], params: args[1] });
-        return exec.apply(this, args);
-      };
-      SQL.Database.prototype.prepare = function patched(
-        this: InstanceType<typeof SQL.Database>,
-        ...args: [string, Record<string, SqlValue> | undefined]
-      ) {
-        captured.statements.push({ sql: args[0], params: args[1] });
-        return prepare.apply(this, args);
-      };
-      return SQL;
-    },
-  };
-});
-
-const { SqlJsPhotosStore } = await import('./photos-store.js');
+const createStore = (home: string): SqlJsPhotosStore => {
+  const store = new SqlJsPhotosStore({ homeDirectory: home });
+  stores.push(store);
+  return store;
+};
 
 const tempRoots: string[] = [];
 
@@ -53,7 +27,9 @@ const tempHome = async (): Promise<string> => {
 };
 
 afterEach(async () => {
-  captured.statements.length = 0;
+  vi.restoreAllMocks();
+  statements.length = 0;
+  for (const store of stores.splice(0).reverse()) await store.dispose();
   while (tempRoots.length > 0) {
     const home = tempRoots.pop();
     if (home !== undefined) await rm(home, { recursive: true, force: true });
@@ -139,21 +115,10 @@ const seed = async (
 };
 
 const lastSelect = (needle: string): CapturedStatement => {
-  const match = [...captured.statements].reverse().find((statement) =>
+  const match = [...statements].reverse().find((statement) =>
     statement.sql.includes(needle) && statement.sql.trimStart().toUpperCase().startsWith('SELECT'));
   if (match === undefined) throw new Error(`no captured SELECT containing ${needle}`);
   return match;
-};
-
-const planLines = async (databasePath: string, statement: CapturedStatement): Promise<string[]> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database(readFileSync(databasePath));
-  try {
-    const result = client.exec(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
-    return (result[0]?.values ?? []).map((row) => String(row[3]));
-  } finally {
-    client.close();
-  }
 };
 
 const millisecondsOf = async (operation: () => Promise<unknown>): Promise<number> => {
@@ -165,12 +130,12 @@ const millisecondsOf = async (operation: () => Promise<unknown>): Promise<number
 describe('photos store at scale', () => {
   it('reads sightings under a root through an index, never a table scan', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     const folder = folderOf('a', '/media/a');
     await seed(store, folder, 40);
     expect((await store.flush()).ok).toBe(true);
 
-    captured.statements.length = 0;
+    observeSqliteQueries(statements);
     const listed = await store.listSightingsUnderRoot('/media/a');
     expect(listed.ok && listed.value).toHaveLength(40);
 
@@ -181,7 +146,7 @@ describe('photos store at scale', () => {
 
   it('keeps a sibling root whose name is a prefix out of scope', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     await seed(store, folderOf('a', '/media/a'), 3);
     await seed(store, folderOf('b', '/media/ab'), 4);
     expect((await store.flush()).ok).toBe(true);
@@ -198,11 +163,11 @@ describe('photos store at scale', () => {
 
   it('orders analysis candidates from the current_path index instead of a temp b-tree', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     await seed(store, folderOf('a', '/media/a'), 20);
     expect((await store.flush()).ok).toBe(true);
 
-    captured.statements.length = 0;
+    observeSqliteQueries(statements);
     const candidates = await store.listAnalysisCandidates('/media/a', 'cfg_000000000001', false);
     expect(candidates.ok && candidates.value.candidates).toHaveLength(20);
 
@@ -213,11 +178,11 @@ describe('photos store at scale', () => {
 
   it('orders proxy candidates from the current_path index instead of a temp b-tree', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     await seed(store, folderOf('a', '/media/a'), 20);
     expect((await store.flush()).ok).toBe(true);
 
-    captured.statements.length = 0;
+    observeSqliteQueries(statements);
     const candidates = await store.listProxyCandidates('/media/a');
     expect(candidates.ok).toBe(true);
 
@@ -228,7 +193,7 @@ describe('photos store at scale', () => {
 
   it('answers scoped reads over a multi-root library within an order of magnitude of the target', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     const scoped = folderOf('a', '/media/a');
     await seed(store, scoped, 1_000);
     await seed(store, folderOf('b', '/media/b'), 1_000);
@@ -254,16 +219,16 @@ describe('photos store at scale', () => {
 
   it('counts photo locations with COUNT instead of materializing visible photos', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     const folder = folderOf('a', '/media/a');
     await seed(store, folder, 12);
     expect((await store.flush()).ok).toBe(true);
 
-    captured.statements.length = 0;
+    observeSqliteQueries(statements);
     const locations = await store.listPhotoLocations();
     expect(locations.ok && locations.value.totalPhotos).toBe(12);
 
-    expect(captured.statements.some((statement) =>
+    expect(statements.some((statement) =>
       statement.sql.trimStart().startsWith('SELECT COUNT(*)')
       && statement.sql.includes('FROM photos')
       && statement.sql.includes('hidden_at IS NULL'))).toBe(true);
@@ -271,7 +236,7 @@ describe('photos store at scale', () => {
 
   it('counts zero-limit relevance collection pages without ranking or hydrating matches', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     const folder = folderOf('a', '/media/a');
     await seed(store, folder, 12);
     expect((await store.upsertAnalysisConfig({
@@ -298,7 +263,7 @@ describe('photos store at scale', () => {
       })).ok).toBe(true);
     }
 
-    captured.statements.length = 0;
+    observeSqliteQueries(statements);
     const page = await store.collectionPage({
       match: 'wakacj*',
       rankingTerms: ['wakacj'],
@@ -316,7 +281,7 @@ describe('photos store at scale', () => {
     });
     expect(page).toMatchObject({ ok: true, value: { total: 12, rows: [] } });
 
-    const matchSql = [...new Set(captured.statements
+    const matchSql = [...new Set(statements
       .filter((statement) => statement.sql.includes('photo_search_documents_fts MATCH'))
       .map((statement) => statement.sql))];
     expect(matchSql).toHaveLength(1);
@@ -325,7 +290,7 @@ describe('photos store at scale', () => {
 
   it('hydrates only the selected photo search page after ranking matches', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     const folder = folderOf('a', '/media/a');
     await seed(store, folder, 18);
     expect((await store.upsertAnalysisConfig({
@@ -352,7 +317,7 @@ describe('photos store at scale', () => {
       })).ok).toBe(true);
     }
 
-    captured.statements.length = 0;
+    observeSqliteQueries(statements);
     const rows = await store.searchPhotos({
       match: 'wakacj*',
       rankingTerms: ['wakacj'],
@@ -362,7 +327,7 @@ describe('photos store at scale', () => {
     });
     expect(rows.ok && rows.value).toHaveLength(5);
 
-    const snippetSql = [...new Set(captured.statements
+    const snippetSql = [...new Set(statements
       .filter((statement) => statement.sql.includes('snippet(photo_search_documents_fts'))
       .map((statement) => statement.sql))];
     expect(snippetSql).toHaveLength(1);
@@ -371,7 +336,7 @@ describe('photos store at scale', () => {
 
   it('orders captured-date collection pages from indexes for each visibility scope', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore(home);
     const folder = folderOf('a', '/media/a');
     await seed(store, folder, 24);
     expect((await store.upsertAnalysisConfig({
@@ -400,8 +365,9 @@ describe('photos store at scale', () => {
     expect((await store.setPhotosHidden([photoOf(1, folder).fingerprint, photoOf(3, folder).fingerprint], 1)).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
+    observeSqliteQueries(statements);
     for (const hidden of ['exclude', 'only', 'include'] as const) {
-      captured.statements.length = 0;
+      statements.length = 0;
       const page = await store.collectionPage({
         match: null,
         rankingTerms: [],

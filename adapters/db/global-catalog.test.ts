@@ -37,6 +37,7 @@ import {
   migrateGlobalCatalogSchemaSqlV11,
   migrateGlobalCatalogSchemaSqlV12,
 } from './global-catalog-schema.js';
+import { failCheckpoints } from './test-support/sqlite-queries.js';
 
 const tempRoots: string[] = [];
 const stores: SqlJsGlobalCatalogStore[] = [];
@@ -53,14 +54,6 @@ const createLegacyCatalog = async (home: string): Promise<SqliteClient> => {
   const databasePath = catalogPath(home);
   await mkdir(path.dirname(databasePath), { recursive: true });
   return new SqliteClient(databasePath, false);
-};
-
-const failCheckpoints = () => {
-  const original = SqliteClient.prototype.exec;
-  return vi.spyOn(SqliteClient.prototype, 'exec').mockImplementation(function (this: SqliteClient, ...args) {
-    if (args[0] === 'PRAGMA wal_checkpoint(TRUNCATE)') throw new Error('Injected checkpoint failure');
-    return original.apply(this, args);
-  });
 };
 
 const NO_SEARCH_FILTERS: CatalogSearchFilters = {

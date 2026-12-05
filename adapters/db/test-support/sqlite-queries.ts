@@ -1,4 +1,3 @@
-import initSqlJs, { type Database } from 'sql.js';
 import { vi } from 'vitest';
 
 import { SqliteClient, openReadOnlyDatabase } from '../sqlite-client.js';
@@ -21,16 +20,11 @@ export const observeSqliteQueries = (statements: CapturedStatement[]): void => {
   });
 };
 
-export const observeLegacyPhotoQueries = async (statements: CapturedStatement[]): Promise<void> => {
-  const { Database: LegacyDatabase } = await initSqlJs();
-  const { exec, prepare } = LegacyDatabase.prototype;
-  vi.spyOn(LegacyDatabase.prototype, 'exec').mockImplementation(function (this: Database, ...args) {
-    statements.push({ sql: args[0], params: args[1] });
+export const failCheckpoints = () => {
+  const exec = SqliteClient.prototype.exec;
+  return vi.spyOn(SqliteClient.prototype, 'exec').mockImplementation(function (this: SqliteClient, ...args) {
+    if (args[0] === 'PRAGMA wal_checkpoint(TRUNCATE)') throw new Error('Injected checkpoint failure');
     return exec.apply(this, args);
-  });
-  vi.spyOn(LegacyDatabase.prototype, 'prepare').mockImplementation(function (this: Database, ...args) {
-    statements.push({ sql: args[0], params: args[1] });
-    return prepare.apply(this, args);
   });
 };
 

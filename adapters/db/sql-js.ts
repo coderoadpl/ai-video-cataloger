@@ -11,14 +11,12 @@ import {
   renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { SqlJsStatic } from 'sql.js';
 import { z } from 'zod';
 
 import {
@@ -87,27 +85,6 @@ export const acquireSnapshotLease = async (lock: HomeLock, signal?: AbortSignal 
       if (!(cause instanceof CatalogAppError) || cause.appError.code !== 'catalog_locked') throw cause;
       if (Date.now() >= deadline) throw cause;
       await sleepUntilRetry(signal);
-    }
-  }
-};
-
-export const verifySnapshotIntegrity = (SQL: SqlJsStatic, targetPath: string, message: string): void => {
-  const client = new SQL.Database(readFileSync(targetPath));
-  try {
-    if (client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0] !== 'ok') {
-      throw new CatalogAppError(appError('backup_integrity_failed', message));
-    }
-  } finally {
-    client.close();
-  }
-};
-
-export const removeSnapshotFile = (targetPath: string): void => {
-  for (const filePath of [targetPath, `${targetPath}.tmp`]) {
-    try {
-      unlinkSync(filePath);
-    } catch (cause) {
-      if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
     }
   }
 };

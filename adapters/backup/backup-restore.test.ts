@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
+import { openReadOnlyDatabase, sqliteSidecarPaths, verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
 import { describe, expect, it } from 'vitest';
 
 import { PHOTOS_SCHEMA_VERSION, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
@@ -73,6 +73,33 @@ describe('backup restore pipeline', () => {
     expect(result).toMatchObject({ ok: true });
     expectRemovedSidecars(fixture.targetHome);
     await expectCatalogCounts(fixture.targetHome, { folders: 1, files: 1 });
+  });
+
+  it('replaces the live photos WAL with the photos snapshot and removes stale sidecars', async () => {
+    const fixture = await createRestoreFixture({ includePhotos: true });
+    const photos = fixture.restoreDeps.photos;
+    const photosPath = photos.databasePath();
+    const localFolder = { ...restorePhotoFolder, displayName: 'current target' };
+    expect(await photos.upsertFolder(localFolder)).toEqual(ok(undefined));
+    expect(photos.durabilityStatus().pendingWrites).toBe(true);
+    const sidecars = sqliteSidecarPaths(photosPath);
+    const dispose = photos.dispose.bind(photos);
+    photos.dispose = async () => {
+      const closed = await dispose();
+      if (closed.ok) await Promise.all(sidecars.map((sidecar) => writeFile(sidecar, 'stale sidecar')));
+      return closed;
+    };
+
+    const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('stale-photo-sidecars'));
+    expect(result).toMatchObject({ ok: true });
+    expect(sidecars.filter(existsSync)).toEqual([]);
+    const client = openReadOnlyDatabase(photosPath);
+    try {
+      expect(client.journalMode).toBe('delete');
+      expect(client.exec('SELECT display_name FROM photo_folders')[0]?.values).toEqual([[restorePhotoFolder.displayName]]);
+    } finally {
+      client.close();
+    }
   });
 
   it('refuses a manifest hash mismatch before touching live files', async () => {
@@ -440,7 +467,16 @@ class FailingBackupState {
   }
 }
 
-const createRestoreFixture = async (): Promise<{
+const restorePhotoFolder = {
+  folderId: 'path-restore-photos',
+  currentPath: '/media/photos',
+  displayName: 'from backup',
+  firstSeenAt: '2026-09-02T12:00:00.000Z',
+  lastSeenAt: '2026-09-02T12:00:00.000Z',
+  defaultConfigId: null,
+};
+
+const createRestoreFixture = async ({ includePhotos = false } = {}): Promise<{
   targetHome: string;
   destination: MemoryBackupDestination;
   remoteId: string;
@@ -486,6 +522,10 @@ const createRestoreFixture = async (): Promise<{
     place: null,
   });
   if (!seededFile.ok) throw new Error(seededFile.error.message);
+  if (includePhotos) {
+    const photoFolder = await source.photos.upsertFolder(restorePhotoFolder);
+    if (!photoFolder.ok) throw new Error(photoFolder.error.message);
+  }
   const destination = new MemoryBackupDestination();
   const state = new BackupStateFile({ homeDirectory: source.home });
   const key = Buffer.alloc(32, 7);
@@ -505,6 +545,7 @@ const createRestoreFixture = async (): Promise<{
     encrypt: encryptBackupEnvelope,
   };
   const backedUp = await runBackup(backupDeps, { tier: 'critical', keepLast: 7, keepWeekly: 8 }, context('seed-backup'));
+  await source.photos.dispose();
   if (!backedUp.ok) throw new Error(backedUp.error.message);
 
   const remote = backedUp.value;

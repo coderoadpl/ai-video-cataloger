@@ -13,11 +13,11 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
 import { z } from 'zod';
 
 import { GLOBAL_CATALOG_SCHEMA_VERSION } from '@core/domain/index.js';
 import { PHOTOS_SCHEMA_VERSION, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { copySqliteDatabase, openReadOnlyDatabase, sqliteSidecarPaths } from '@adapters/db/sqlite-client.js';
 
 import {
   buildPromotionPlan,
@@ -31,11 +31,14 @@ import {
   type PromotionPlan,
 } from './promote-home-plan.js';
 
+const homeDatabaseFiles = new Set([CATALOG_DB_FILE, PHOTOS_DB_FILE]);
+const homeDatabaseSidecars = new Set([CATALOG_DB_FILE, PHOTOS_DB_FILE].flatMap(sqliteSidecarPaths));
+
 const catalogDirOf = (homeDirectory: string): string => path.join(homeDirectory, CATALOG_DIR_NAME);
 
 const catalogEntriesOf = (homeDirectory: string): readonly string[] => {
   const catalogDir = catalogDirOf(homeDirectory);
-  return existsSync(catalogDir) ? readdirSync(catalogDir) : [];
+  return existsSync(catalogDir) ? readdirSync(catalogDir).filter((entry) => !homeDatabaseSidecars.has(entry)) : [];
 };
 
 const fingerprintOf = (filePath: string): string => {
@@ -65,9 +68,8 @@ interface ScratchInspection {
   photos: { exists: boolean; schemaVersion: number; photos: number };
 }
 
-const readSchemaVersionRaw = async (filePath: string): Promise<number> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database(readFileSync(filePath));
+const readSchemaVersionRaw = (filePath: string): number => {
+  const client = openReadOnlyDatabase(filePath);
   try {
     const result = client.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     const value = result[0]?.values[0]?.[0];
@@ -96,8 +98,8 @@ const inspectViaScratchCopy = async (
     let catalog: ScratchInspection['catalog'] = { exists: false, schemaVersion: 0, counts: { folders: 0, files: 0, analyses: 0 } };
     if (catalogExists) {
       const scratchCatalogDb = path.join(scratchCatalogDir, CATALOG_DB_FILE);
-      cpSync(sourceCatalogDb, scratchCatalogDb);
-      const version = await readSchemaVersionRaw(scratchCatalogDb);
+      copySqliteDatabase(sourceCatalogDb, scratchCatalogDb);
+      const version = readSchemaVersionRaw(scratchCatalogDb);
       if (version > supportedGlobalCatalogSchemaVersion) {
         catalog = { exists: true, schemaVersion: version, counts: { folders: 0, files: 0, analyses: 0 } };
       } else {
@@ -113,8 +115,8 @@ const inspectViaScratchCopy = async (
     let photos: ScratchInspection['photos'] = { exists: false, schemaVersion: 0, photos: 0 };
     if (photosExists) {
       const scratchPhotosDb = path.join(scratchCatalogDir, PHOTOS_DB_FILE);
-      cpSync(sourcePhotosDb, scratchPhotosDb);
-      const version = await readSchemaVersionRaw(scratchPhotosDb);
+      copySqliteDatabase(sourcePhotosDb, scratchPhotosDb);
+      const version = readSchemaVersionRaw(scratchPhotosDb);
       if (version > supportedPhotosSchemaVersion) {
         photos = { exists: true, schemaVersion: version, photos: 0 };
       } else {
@@ -189,10 +191,20 @@ const executePlan = (plan: PromotionPlan): void => {
   }
 
   mkdirSync(path.dirname(targetCatalogDir), { recursive: true });
-  cpSync(sourceCatalogDir, targetCatalogDir, { recursive: true });
+  cpSync(sourceCatalogDir, targetCatalogDir, {
+    recursive: true,
+    filter: (entry) => {
+      const relative = path.relative(sourceCatalogDir, entry);
+      return !homeDatabaseFiles.has(relative) && !homeDatabaseSidecars.has(relative);
+    },
+  });
+  copySqliteDatabase(path.join(sourceCatalogDir, CATALOG_DB_FILE), path.join(targetCatalogDir, CATALOG_DB_FILE));
+  if (plan.photosAction === 'keep-source') {
+    copySqliteDatabase(path.join(sourceCatalogDir, PHOTOS_DB_FILE), path.join(targetCatalogDir, PHOTOS_DB_FILE));
+  }
 
   if (carriedPhotosDb !== null) {
-    cpSync(carriedPhotosDb, path.join(targetCatalogDir, PHOTOS_DB_FILE));
+    copySqliteDatabase(carriedPhotosDb, path.join(targetCatalogDir, PHOTOS_DB_FILE));
   }
 
   if (plan.backupDirectory !== null) {

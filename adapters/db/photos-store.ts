@@ -1,21 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import { drizzle, type SQLJsDatabase } from 'drizzle-orm/sql-js';
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import initSqlJs, { type Database, type SqlJsStatic, type SqlValue } from 'sql.js';
 import { z } from 'zod';
 
 import {
@@ -91,10 +77,13 @@ import {
   photosSchemaMeta,
   PHOTOS_SCHEMA_VERSION,
 } from './photos-schema.js';
-import { clearAutoFlush, createAutoFlushState, scheduleAutoFlush } from './auto-flush.js';
+import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAutoFlushExit, scheduleAutoFlush } from './auto-flush.js';
+import { closeHomeDatabase, ensureHomeDatabase, type HomeDatabaseConnection } from './home-database.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
 import { countTerm } from './search-score.js';
-import { acquireSnapshotLease, removeSnapshotFile, verifySnapshotIntegrity } from './sql-js.js';
+import { acquireSnapshotLease } from './sql-js.js';
+import { checkpointSqlite, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue } from './sqlite-client.js';
+import { drizzleSqlite, type SqliteDatabase } from './sqlite-drizzle.js';
 import { normalizeStoredTagNames } from './tag-normalization-migration.js';
 
 const dbDirectoryName = '.ai-video-cataloger';
@@ -106,12 +95,8 @@ const AUTO_FLUSH_INTERVAL_MS = 30_000;
 export const photosDbPath = (home: string): string => path.join(home, dbDirectoryName, dbFileName);
 
 type PhotosSchema = typeof photosSchema;
-type PhotosDrizzle = SQLJsDatabase<PhotosSchema>;
-
-interface FileState {
-  mtimeMs: number;
-  size: number;
-}
+type PhotosDrizzle = SqliteDatabase<PhotosSchema>;
+type PhotosConnection = HomeDatabaseConnection<PhotosDrizzle>;
 
 export interface PhotosAdapterOptions {
   homeDirectory?: string | undefined;
@@ -126,6 +111,7 @@ export interface PhotosAdapterOptions {
 
 export class SqlJsPhotosStore implements PhotosStore {
   private readonly filePath: string;
+  private readonly lockMode: NonNullable<PhotosAdapterOptions['lockMode']>;
   private readonly lock: HomeLock;
   private readonly nowMs: () => number;
   private readonly onPersist: () => void;
@@ -133,25 +119,22 @@ export class SqlJsPhotosStore implements PhotosStore {
   private durabilityErrorCode: AppError['code'] | null = null;
   private lastPersistedAtMs: number;
   private batchDepth = 0;
+  private retryCheckpointAtMs: number | null = null;
   private readonly autoFlushState = createAutoFlushState();
   private readonly flushOnExit = (): void => {
-    if (this.state === null || this.dirtyCount === 0) return;
     try {
-      this.lock.takeWriteLock();
-      this.persist(this.state);
-      this.lock.releaseIfIdle();
+      this.persist(true);
     } catch (cause) {
-      const failed = failure<undefined>(cause);
-      if (!failed.ok) this.markDurabilityFailure(failed.error);
-      this.lock.releaseIfIdle();
+      this.recordCheckpointFailure(cause);
+    } finally {
+      try {
+        this.close();
+      } catch (cause) {
+        this.recordCheckpointFailure(cause);
+      }
     }
   };
-  private state: {
-    SQL: SqlJsStatic;
-    client: Database;
-    db: PhotosDrizzle;
-    fileState: FileState;
-  } | null = null;
+  private state: PhotosConnection | null = null;
 
   constructor(options: PhotosAdapterOptions = {}) {
     const homeDirectory = options.homeDirectory ?? homedir();
@@ -159,11 +142,11 @@ export class SqlJsPhotosStore implements PhotosStore {
     this.nowMs = options.nowMs ?? Date.now;
     this.onPersist = options.onPersist ?? (() => {});
     this.lastPersistedAtMs = this.nowMs();
-    const lockMode = options.lockMode ?? (options.processName === undefined ? 'none' : 'lazy');
+    this.lockMode = options.lockMode ?? (options.processName === undefined ? 'none' : 'lazy');
     this.lock = options.lock ?? new HomeLock({
       homeDirectory,
       processName: options.processName ?? 'cli',
-      lockMode,
+      lockMode: this.lockMode,
       isProcessAlive: options.isProcessAlive,
       lockFs: options.lockFs,
     });
@@ -182,86 +165,69 @@ export class SqlJsPhotosStore implements PhotosStore {
   }
 
   async snapshotTo(targetPath: string, signal?: AbortSignal | undefined): Promise<Result<{ sizeBytes: number; schemaVersion: number }, AppError>> {
-    const wasOpen = this.state !== null;
     let leased = false;
     try {
+      if (path.resolve(targetPath) === path.resolve(this.filePath)) {
+        return { ok: false, error: appError('conflict', 'Cannot snapshot the photos catalog onto itself') };
+      }
+      if (this.batchDepth > 0 || this.state?.client.isTransaction) {
+        return { ok: false, error: appError('conflict', 'Snapshot must run after the photos batch settles') };
+      }
       await acquireSnapshotLease(this.lock, signal);
       leased = true;
-      const flushed = await this.flush();
-      if (!flushed.ok) return flushed;
-      const state = await this.ensureOpen(false);
-      mkdirSync(path.dirname(targetPath), { recursive: true });
-      persistDatabase(targetPath, state.client);
-      verifySnapshotIntegrity(state.SQL, targetPath, 'Photos snapshot failed integrity_check');
-      const sizeBytes = statSync(targetPath).size;
-      if (!wasOpen) {
-        state.client.close();
-        this.state = null;
+      if (this.batchDepth > 0) {
+        return { ok: false, error: appError('conflict', 'Snapshot must run after the photos batch settles') };
       }
-      return ok({ sizeBytes, schemaVersion: PHOTOS_SCHEMA_VERSION });
+      const state = this.ensureOpen(existsSync(this.filePath));
+      const flushed = this.flushCheckpoint({ force: true });
+      if (!flushed.ok) return flushed;
+      mkdirSync(path.dirname(targetPath), { recursive: true });
+      snapshotSqlite(state.client, targetPath);
+      return ok({ sizeBytes: statSync(targetPath).size, schemaVersion: PHOTOS_SCHEMA_VERSION });
     } catch (cause) {
-      removeSnapshotFile(targetPath);
       return failure(cause);
     } finally {
-      if (!wasOpen && this.state !== null) {
-        this.state.client.close();
-        this.state = null;
-        this.dirtyCount = 0;
-      }
       if (leased) {
         this.lock.releaseLease();
-        this.lock.releaseIfIdle();
+        if (this.batchDepth === 0 && this.dirtyCount === 0) this.lock.releaseIfIdle();
       }
     }
   }
 
   async flush(): Promise<Result<void, AppError>> {
-    if (this.state === null || this.dirtyCount === 0) {
-      clearAutoFlush(this.autoFlushState);
-      this.lock.releaseIfIdle();
-      return ok(undefined);
-    }
-    try {
-      this.lock.takeWriteLock();
-      this.persist(this.state);
-      this.lock.releaseIfIdle();
-      return ok(undefined);
-    } catch (cause) {
-      const failed = failure<undefined>(cause);
-      if (!failed.ok) this.markDurabilityFailure(failed.error);
-      this.lastPersistedAtMs = this.nowMs();
-      this.scheduleAutoFlush();
-      return failed;
-    }
+    return this.flushCheckpoint();
   }
 
   async checkpoint(): Promise<Result<void, AppError>> {
-    if (this.state === null || this.dirtyCount === 0) return ok(undefined);
+    if (this.batchDepth > 0 || this.state?.client.isTransaction) return ok(undefined);
+    return this.flushCheckpoint({ releaseLock: false });
+  }
+
+  private flushCheckpoint({ force = false, releaseLock = true } = {}): Result<void, AppError> {
+    if (this.batchDepth > 0 || this.state?.client.isTransaction) {
+      return { ok: false, error: appError('conflict', 'Flush must run after the photos batch settles') };
+    }
     try {
-      this.lock.takeWriteLock();
-      this.persist(this.state);
+      if (this.persist(force) && releaseLock) this.lock.releaseIfIdle();
+      this.scheduleAutoFlush();
       return ok(undefined);
     } catch (cause) {
-      const failed = failure<undefined>(cause);
-      if (!failed.ok) this.markDurabilityFailure(failed.error);
-      this.lastPersistedAtMs = this.nowMs();
+      const error = this.recordCheckpointFailure(cause);
       this.scheduleAutoFlush();
-      return failed;
+      return { ok: false, error };
     }
   }
 
   async dispose(): Promise<Result<void, AppError>> {
-    const flushed = await this.flush();
+    if (this.batchDepth > 0 || this.state?.client.isTransaction) {
+      return { ok: false, error: appError('conflict', 'Dispose must run after the photos batch settles') };
+    }
+    const flushed = this.flushCheckpoint({ force: true, releaseLock: false });
     try {
-      if (this.state !== null) this.state.client.close();
-      this.state = null;
-      this.dirtyCount = 0;
-      clearAutoFlush(this.autoFlushState);
-      this.lock.releaseIfIdle();
+      this.close();
       return flushed;
     } catch (cause) {
-      if (!flushed.ok) return flushed;
-      return failure(cause);
+      return flushed.ok ? failure(cause) : flushed;
     }
   }
 
@@ -271,14 +237,17 @@ export class SqlJsPhotosStore implements PhotosStore {
     } catch (cause) {
       return failure(cause);
     }
+    clearAutoFlushTimer(this.autoFlushState);
     this.batchDepth += 1;
     try {
-      const result = await operation();
-      return result;
+      return await operation();
+    } catch (cause) {
+      return failure(cause);
     } finally {
       this.batchDepth -= 1;
-      if (this.batchDepth === 0 && this.state !== null && this.dirtyCount > 0) {
-        this.recordPersistAttempt(this.state);
+      if (this.batchDepth === 0 && this.dirtyCount > 0) {
+        if (this.checkpointRetryDue()) this.flushCheckpoint({ releaseLock: false });
+        else this.scheduleAutoFlush();
       }
     }
   }
@@ -387,7 +356,7 @@ export class SqlJsPhotosStore implements PhotosStore {
 
   async deletePhoto(fingerprint: string): Promise<Result<void, AppError>> {
     return this.write((db, client) => {
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         client.run('DELETE FROM photo_face_index_state WHERE fingerprint = ?', [fingerprint]);
         client.run('DELETE FROM photo_file_tags WHERE fingerprint = ?', [fingerprint]);
         client.run('DELETE FROM photo_analyses WHERE fingerprint = ?', [fingerprint]);
@@ -880,7 +849,7 @@ export class SqlJsPhotosStore implements PhotosStore {
       return { ok: false, error: appError('validation', parsedResolution.error.message) };
     }
     return this.write((db, client) => {
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         db.insert(photoAnalyses)
           .values({
             fingerprint: input.fingerprint,
@@ -1220,7 +1189,7 @@ export class SqlJsPhotosStore implements PhotosStore {
           throw new CatalogAppError(appError('variant_not_found', `Analysis variant not found: ${fingerprint}/${configId}`));
         }
       }
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         db.update(photos).set({ selectedConfigId: configId }).where(eq(photos.fingerprint, fingerprint)).run();
         syncPhotoSearchDocument(db, client, fingerprint);
       });
@@ -1229,7 +1198,7 @@ export class SqlJsPhotosStore implements PhotosStore {
 
   async deletePhotoVariant(fingerprint: string, configId: string): Promise<Result<void, AppError>> {
     return this.write((db, client) => {
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         const photoRow = db.select().from(photos).where(eq(photos.fingerprint, fingerprint)).get();
         db.delete(photoFileTags)
           .where(and(eq(photoFileTags.fingerprint, fingerprint), eq(photoFileTags.configId, configId)))
@@ -1250,7 +1219,7 @@ export class SqlJsPhotosStore implements PhotosStore {
 
   async setPhotoFolderDefaultVariant(folderId: string, configId: string | null): Promise<Result<void, AppError>> {
     return this.write((db, client) => {
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         db.update(photoFolders).set({ defaultConfigId: configId }).where(eq(photoFolders.folderId, folderId)).run();
         const ownedNonExplicit = db.select().from(photos)
           .where(and(eq(photos.folderId, folderId), isNull(photos.selectedConfigId)))
@@ -1266,7 +1235,7 @@ export class SqlJsPhotosStore implements PhotosStore {
       const unique = [...new Set(fingerprints)];
       let changed = 0;
       let unchanged = 0;
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         for (const fingerprint of unique) {
           const current = client.exec('SELECT hidden_at FROM photos WHERE fingerprint = ?', [fingerprint])[0]?.values[0]?.[0];
           if (current === undefined) {
@@ -1319,7 +1288,7 @@ export class SqlJsPhotosStore implements PhotosStore {
   async relocateRoot(input: RootRelocationInput): Promise<Result<PhotosRootRelocationResult, AppError>> {
     return this.write((_db, client) => {
       let result: PhotosRootRelocationResult = { folders: 0, photos: 0, paths: 0, runs: 0 };
-      runPhotosTransaction(client, () => {
+      withSqliteTransaction(client, () => {
         const plan = photoPathRelocationPlan(client, input.fromRoot, input.toRoot);
         for (const folder of input.folders) {
           client.run(
@@ -1347,71 +1316,75 @@ export class SqlJsPhotosStore implements PhotosStore {
     });
   }
 
-  private async read<T>(operation: (db: PhotosDrizzle, client: Database) => T): Promise<Result<T, AppError>> {
+  private async read<T>(operation: (db: PhotosDrizzle, client: SqliteClient) => T): Promise<Result<T, AppError>> {
     try {
-      const state = await this.ensureOpen(false);
+      const state = this.ensureOpen(this.lockMode === 'none' || this.lock.holdsWriteLock);
       return ok(operation(state.db, state.client));
     } catch (cause) {
       return failure(cause);
     }
   }
 
-  private async write<T>(operation: (db: PhotosDrizzle, client: Database) => T): Promise<Result<T, AppError>> {
+  private async write<T>(operation: (db: PhotosDrizzle, client: SqliteClient) => T): Promise<Result<T, AppError>> {
     try {
       this.lock.takeWriteLock();
-      const state = await this.ensureOpen(true);
-      const value = operation(state.db, state.client);
-      this.dirtyCount += 1;
-      if (this.batchDepth === 0 && this.shouldAutoFlush()) {
-        this.recordPersistAttempt(state);
-      } else if (this.batchDepth === 0) this.scheduleAutoFlush();
+      const { db, client } = this.ensureOpen(true);
+      const nested = client.isTransaction;
+      const value = withSqliteTransaction(client, () => operation(db, client));
+      if (!nested) {
+        this.dirtyCount += 1;
+        if (this.batchDepth === 0 && this.shouldAutoFlush()) this.flushCheckpoint({ releaseLock: false });
+        else this.scheduleAutoFlush();
+      }
       return ok(value);
     } catch (cause) {
-      if (!(cause instanceof CatalogAppError)) {
-        clearAutoFlush(this.autoFlushState);
-        this.state = null;
-        this.dirtyCount = 0;
-      }
       return failure(cause);
     }
   }
 
-  private persist(state: NonNullable<SqlJsPhotosStore['state']>): void {
-    clearAutoFlush(this.autoFlushState);
-    persistDatabase(this.filePath, state.client);
-    this.onPersist();
-    state.fileState = fileStateOf(this.filePath);
+  private persist(force = false): boolean {
+    clearAutoFlushTimer(this.autoFlushState);
+    if (this.state?.kind !== 'writable' || (!force && this.dirtyCount === 0)) return true;
+    const { client } = this.state;
+    if (this.batchDepth > 0 || client.isTransaction) return false;
+    if (this.dirtyCount > 0) this.lock.takeWriteLock();
+    if (checkpointSqlite(client) === 'busy') {
+      this.retryCheckpointAtMs = this.nowMs() + AUTO_FLUSH_INTERVAL_MS;
+      return false;
+    }
+    const hadWrites = this.dirtyCount > 0;
     this.dirtyCount = 0;
     this.durabilityErrorCode = null;
+    this.retryCheckpointAtMs = null;
     this.lastPersistedAtMs = this.nowMs();
+    if (hadWrites) this.onPersist();
+    return true;
   }
 
-  private recordPersistAttempt(state: NonNullable<SqlJsPhotosStore['state']>): void {
-    try {
-      this.persist(state);
-    } catch (cause) {
-      const failed = failure<undefined>(cause);
-      if (!failed.ok) this.markDurabilityFailure(failed.error);
-      this.lastPersistedAtMs = this.nowMs();
-      this.scheduleAutoFlush();
-    }
-  }
-
-  private markDurabilityFailure(error: AppError): void {
+  private recordCheckpointFailure(cause: unknown): AppError {
+    const error = photosError(cause);
     this.durabilityErrorCode = error.code;
+    this.retryCheckpointAtMs = this.nowMs() + AUTO_FLUSH_INTERVAL_MS;
+    return error;
+  }
+
+  private checkpointRetryDue(): boolean {
+    return this.retryCheckpointAtMs === null || this.nowMs() >= this.retryCheckpointAtMs;
   }
 
   private shouldAutoFlush(): boolean {
+    if (this.retryCheckpointAtMs !== null) return this.checkpointRetryDue();
     if (this.dirtyCount >= AUTO_FLUSH_MAX_MUTATION_COUNT) return true;
     return this.dirtyCount >= AUTO_FLUSH_MIN_MUTATION_COUNT
       && this.nowMs() - this.lastPersistedAtMs >= AUTO_FLUSH_INTERVAL_MS;
   }
 
   private scheduleAutoFlush(): void {
-    if (this.dirtyCount === 0) return;
+    if (this.batchDepth > 0 || this.dirtyCount === 0) return;
+    const due = this.retryCheckpointAtMs ?? this.lastPersistedAtMs + AUTO_FLUSH_INTERVAL_MS;
     scheduleAutoFlush(
       this.autoFlushState,
-      Math.max(0, AUTO_FLUSH_INTERVAL_MS - (this.nowMs() - this.lastPersistedAtMs)),
+      Math.max(0, due - this.nowMs()),
       () => {
         void this.flush().then((result) => {
           if (!result.ok) console.error(`Photos store auto-flush failed: ${result.error.code}`, result.error.message);
@@ -1421,86 +1394,36 @@ export class SqlJsPhotosStore implements PhotosStore {
     );
   }
 
-  private async ensureOpen(canPersist: boolean): Promise<NonNullable<SqlJsPhotosStore['state']>> {
-    if (this.state !== null && (this.dirtyCount > 0 || sameFileState(this.state.fileState, fileStateOf(this.filePath)))) {
-      return this.state;
+  private close(): void {
+    const state = this.state;
+    this.state = null;
+    try {
+      closeHomeDatabase(state);
+    } finally {
+      this.dirtyCount = 0;
+      this.retryCheckpointAtMs = null;
+      clearAutoFlush(this.autoFlushState);
+      this.lock.releaseIfIdle();
     }
-    mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const SQL = this.state?.SQL ?? await initSqlJs(sqlJsWasmConfig());
-    const client = existsSync(this.filePath) ? new SQL.Database(readFileSync(this.filePath)) : new SQL.Database();
-    const created = !existsSync(this.filePath);
-    const migrated = migrate(client);
-    const db = drizzle(client, { schema: photosSchema });
-    const backfilled = ensurePhotoSearchDocuments(db, client);
-    if (canPersist && (created || migrated || backfilled)) {
-      persistDatabase(this.filePath, client);
-    } else if (!created && (migrated || backfilled)) {
-      this.dirtyCount = 1;
+  }
+
+  private ensureOpen(canPersist: boolean): PhotosConnection {
+    const connection = ensureHomeDatabase(this.state, {
+      filePath: this.filePath,
+      canPersist,
+      connect: connectPhotos,
+      needsMigration: photosNeedMigration,
+      migrate: migrateIfNeeded,
+    });
+    if (connection !== this.state) {
+      this.state = connection;
+      registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
     }
-    this.state?.client.close();
-    this.state = {
-      SQL,
-      client,
-      db,
-      fileState: fileStateOf(this.filePath),
-    };
-    return this.state;
+    return connection;
   }
 }
 
-const migrate = (client: Database): boolean => {
-  client.run('CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER PRIMARY KEY)');
-  const currentVersion = readSchemaVersion(client);
-  if (currentVersion > PHOTOS_SCHEMA_VERSION) {
-    throw new CatalogAppError(appError(
-      'snapshot_incompatible',
-      `Photos schema version ${String(currentVersion)} is newer than the supported version ${String(PHOTOS_SCHEMA_VERSION)}`,
-    ));
-  }
-  let migrated = false;
-  if (currentVersion < 1) {
-    for (const statement of createPhotosSchemaSqlV1) {
-      if (statement.startsWith('CREATE TABLE schema_meta')) continue;
-      client.run(statement);
-    }
-    migrated = true;
-  }
-  if (currentVersion < 2) {
-    for (const statement of createPhotosSchemaSqlV2) client.run(statement);
-    migrated = true;
-  }
-  if (currentVersion < 3) {
-    for (const statement of createPhotosSchemaSqlV3) runPhotosMigrationStatement(client, statement);
-    migrated = true;
-  }
-  if (currentVersion < 4) {
-    for (const statement of createPhotosSchemaSqlV4) client.run(statement);
-    migrated = true;
-  }
-  if (currentVersion < 5) {
-    runPhotosTransaction(client, () => {
-      normalizeStoredTagNames(client, { tags: 'photo_tags', fileTags: 'photo_file_tags', tagAliases: 'photo_tag_aliases' });
-      rebuildPhotoSearchIndex(drizzle(client, { schema: photosSchema }), client);
-    });
-    migrated = true;
-  }
-  if (currentVersion < 6) {
-    client.run('DELETE FROM photo_face_index_state');
-    migrated = true;
-  }
-  if (currentVersion < 7) {
-    for (const statement of createPhotosSchemaSqlV7) runPhotosMigrationStatement(client, statement);
-    migrated = true;
-  }
-  if (currentVersion < PHOTOS_SCHEMA_VERSION) {
-    client.run('DELETE FROM schema_meta');
-    const db = drizzle(client, { schema: photosSchema });
-    db.insert(photosSchemaMeta).values({ version: PHOTOS_SCHEMA_VERSION }).run();
-    migrated = true;
-  }
-  if (ensurePhotoCollectionIndexes(client)) migrated = true;
-  return migrated;
-};
+const connectPhotos = (client: SqliteClient): PhotosDrizzle => drizzleSqlite(client, { schema: photosSchema });
 
 const PHOTO_COLLECTION_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_photos_collection_hidden_captured_desc ON photos(hidden_at, (captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
@@ -1509,19 +1432,56 @@ const PHOTO_COLLECTION_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_photos_collection_all_captured_desc ON photos((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
 ] as const;
 
-const ensurePhotoCollectionIndexes = (client: Database): boolean => {
+const missingPhotoCollectionIndexes = (client: SqliteClient): string[] => {
   const existing = new Set((client.exec("SELECT name FROM sqlite_master WHERE type = 'index'")[0]?.values ?? [])
     .map((row) => stringValue(row[0])));
-  let changed = false;
-  for (const statement of PHOTO_COLLECTION_INDEXES) {
-    const name = statement.split(' ')[5] ?? '';
-    if (!existing.has(name)) changed = true;
-    client.run(statement);
-  }
-  return changed;
+  return PHOTO_COLLECTION_INDEXES.filter((statement) => !existing.has(statement.split(' ')[5] ?? ''));
 };
 
-const runPhotosMigrationStatement = (client: Database, statement: string): void => {
+const photosNeedMigration = (client: SqliteClient, version = readSchemaVersion(client)): boolean =>
+  version < PHOTOS_SCHEMA_VERSION || missingPhotoCollectionIndexes(client).length > 0 || missingPhotoSearchDocuments(client, true).length > 0;
+
+const migrateIfNeeded = (client: SqliteClient): void => {
+  const version = readSchemaVersion(client);
+  if (!photosNeedMigration(client, version)) return;
+  withSqliteTransaction(client, () => migrate(client, version));
+};
+
+const migrate = (client: SqliteClient, currentVersion: number): void => {
+  client.run('CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER PRIMARY KEY)');
+  const db = connectPhotos(client);
+  if (currentVersion < 1) {
+    for (const statement of createPhotosSchemaSqlV1) {
+      if (statement.startsWith('CREATE TABLE schema_meta')) continue;
+      client.run(statement);
+    }
+  }
+  if (currentVersion < 2) {
+    for (const statement of createPhotosSchemaSqlV2) client.run(statement);
+  }
+  if (currentVersion < 3) {
+    for (const statement of createPhotosSchemaSqlV3) runPhotosMigrationStatement(client, statement);
+  }
+  if (currentVersion < 4) {
+    for (const statement of createPhotosSchemaSqlV4) client.run(statement);
+  }
+  if (currentVersion < 5) {
+    normalizeStoredTagNames(client, { tags: 'photo_tags', fileTags: 'photo_file_tags', tagAliases: 'photo_tag_aliases' });
+    rebuildPhotoSearchIndex(db, client);
+  }
+  if (currentVersion < 6) client.run('DELETE FROM photo_face_index_state');
+  if (currentVersion < 7) {
+    for (const statement of createPhotosSchemaSqlV7) runPhotosMigrationStatement(client, statement);
+  }
+  if (currentVersion < PHOTOS_SCHEMA_VERSION) {
+    client.run('DELETE FROM schema_meta');
+    db.insert(photosSchemaMeta).values({ version: PHOTOS_SCHEMA_VERSION }).run();
+  }
+  for (const statement of missingPhotoCollectionIndexes(client)) client.run(statement);
+  for (const fingerprint of missingPhotoSearchDocuments(client)) syncPhotoSearchDocument(db, client, fingerprint);
+};
+
+const runPhotosMigrationStatement = (client: SqliteClient, statement: string): void => {
   try {
     client.run(statement);
   } catch (cause) {
@@ -1530,10 +1490,17 @@ const runPhotosMigrationStatement = (client: Database, statement: string): void 
   }
 };
 
-const readSchemaVersion = (client: Database): number => {
-  const result = client.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
-  const value = result[0]?.values[0]?.[0];
-  return typeof value === 'number' ? value : 0;
+const readSchemaVersion = (client: SqliteClient): number => {
+  if (client.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'").length === 0) return 0;
+  const version = client.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1')[0]?.values[0]?.[0];
+  const currentVersion = typeof version === 'number' ? version : 0;
+  if (currentVersion > PHOTOS_SCHEMA_VERSION) {
+    throw new CatalogAppError(appError(
+      'snapshot_incompatible',
+      `Photos schema version ${String(currentVersion)} is newer than the supported version ${String(PHOTOS_SCHEMA_VERSION)}`,
+    ));
+  }
+  return currentVersion;
 };
 
 interface PhotoPathRelocation {
@@ -1542,7 +1509,7 @@ interface PhotoPathRelocation {
   toPath: string;
 }
 
-const relocatedPhotoPaths = (rows: readonly SqlValue[][], fromRoot: string, toRoot: string): PhotoPathRelocation[] =>
+const relocatedPhotoPaths = (rows: readonly SqliteValue[][], fromRoot: string, toRoot: string): PhotoPathRelocation[] =>
   rows.flatMap((row) => {
     const fromPath = stringValue(row[1]);
     const toPath = rebasePath(fromPath, fromRoot, toRoot);
@@ -1551,7 +1518,7 @@ const relocatedPhotoPaths = (rows: readonly SqlValue[][], fromRoot: string, toRo
 
 const sightingKey = (fingerprint: string, currentPath: string): string => `${fingerprint}\u0000${currentPath}`;
 
-const photoPathRelocationPlan = (client: Database, fromRoot: string, toRoot: string): {
+const photoPathRelocationPlan = (client: SqliteClient, fromRoot: string, toRoot: string): {
   photos: PhotoPathRelocation[];
   paths: PhotoPathRelocation[];
   pathCollisions: string[];
@@ -1578,88 +1545,26 @@ const photoPathRelocationPlan = (client: Database, fromRoot: string, toRoot: str
   };
 };
 
-const photoRunRelocations = (client: Database, fromRoot: string, toRoot: string): { runId: string; root: string }[] =>
+const photoRunRelocations = (client: SqliteClient, fromRoot: string, toRoot: string): { runId: string; root: string }[] =>
   (client.exec('SELECT run_id, root FROM photo_runs')[0]?.values ?? []).flatMap((row) => {
     const root = rebasePath(stringValue(row[1]), fromRoot, toRoot);
     return root === null ? [] : [{ runId: stringValue(row[0]), root }];
   });
 
-const runPhotosTransaction = (client: Database, operation: () => void): void => {
-  client.run('BEGIN IMMEDIATE TRANSACTION');
-  try {
-    operation();
-    client.run('COMMIT');
-  } catch (cause) {
-    client.run('ROLLBACK');
-    throw cause;
-  }
-};
-
-const persistDatabase = (databasePath: string, client: Database): void => {
-  const tempPath = `${databasePath}.tmp`;
-  const descriptor = openSync(tempPath, 'w');
-  try {
-    writeFileSync(descriptor, client.export());
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-  renameSync(tempPath, databasePath);
-};
-
-const fileStateOf = (databasePath: string): FileState => {
-  try {
-    const stats = statSync(databasePath);
-    return { mtimeMs: stats.mtimeMs, size: stats.size };
-  } catch {
-    return { mtimeMs: 0, size: 0 };
-  }
-};
-
-const sameFileState = (left: FileState, right: FileState): boolean =>
-  left.mtimeMs === right.mtimeMs && left.size === right.size;
-
-const sqlJsWasmConfig = (): { locateFile: (file: string) => string } | undefined => {
-  const wasmPath = findSqlJsWasmPath();
-  return wasmPath === null ? undefined : { locateFile: () => wasmPath };
-};
-
-const findSqlJsWasmPath = (): string | null => {
-  const bundled = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sql-wasm.wasm');
-  if (existsSync(bundled)) return bundled;
-  const resourcesPath = process.resourcesPath;
-  if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
-    const packaged = [
-      path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
-      path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'sql.js', 'sql-wasm.wasm'),
-    ].find((candidate) => existsSync(candidate));
-    if (packaged !== undefined) return packaged;
-  }
-  try {
-    const require = createRequire(import.meta.url);
-    const moduleDirectory = path.dirname(require.resolve('sql.js'));
-    const candidates = [
-      path.join(moduleDirectory, 'sql-wasm.wasm'),
-      path.join(moduleDirectory, 'dist', 'sql-wasm.wasm'),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? null;
-  } catch {
-    return null;
-  }
-};
-
-const failure = <T>(cause: unknown): Result<T, AppError> => {
-  if (cause instanceof CatalogAppError) return { ok: false, error: cause.appError };
+const photosError = (cause: unknown): AppError => {
+  if (cause instanceof CatalogAppError) return cause.appError;
   const message = cause instanceof Error ? cause.message : 'Photos store operation failed';
-  return { ok: false, error: appError('internal', message, cause) };
+  return appError('internal', message, cause);
 };
+
+const failure = <T>(cause: unknown): Result<T, AppError> => ({ ok: false, error: photosError(cause) });
 
 const isUnderRoot = (candidate: string, root: string): boolean =>
   candidate === root || candidate.startsWith(`${root}/`);
 
 interface RootScope {
   where: string;
-  params: Record<string, SqlValue>;
+  params: Record<string, SqliteValue>;
 }
 
 const scopeForRoot = (root: string | null): RootScope => {
@@ -1673,15 +1578,15 @@ const scopeForRoot = (root: string | null): RootScope => {
   };
 };
 
-const stringValue = (value: SqlValue | undefined): string => (typeof value === 'string' ? value : '');
+const stringValue = (value: SqliteValue | undefined): string => (typeof value === 'string' ? value : '');
 
-const nullableStringValue = (value: SqlValue | undefined): string | null =>
+const nullableStringValue = (value: SqliteValue | undefined): string | null =>
   typeof value === 'string' ? value : null;
 
-const nullableNumberValue = (value: SqlValue | undefined): number | null =>
+const nullableNumberValue = (value: SqliteValue | undefined): number | null =>
   typeof value === 'number' ? value : null;
 
-const numberValue = (value: SqlValue | undefined): number => (typeof value === 'number' ? value : 0);
+const numberValue = (value: SqliteValue | undefined): number => (typeof value === 'number' ? value : 0);
 
 const rowToFolder = (row: typeof photoFolders.$inferSelect): PhotoFolderRecord => ({
   folderId: row.folderId,
@@ -1726,9 +1631,9 @@ const PHOTO_LIST_ITEM_COLUMNS = `fingerprint, file_name, current_path, ext, capt
 const appErrorCodeSchema = z.enum(ERROR_CODES);
 
 const photoAnalysisErrorFromValues = (
-  code: SqlValue | undefined,
-  message: SqlValue | undefined,
-  createdAt: SqlValue | undefined,
+  code: SqliteValue | undefined,
+  message: SqliteValue | undefined,
+  createdAt: SqliteValue | undefined,
 ): PhotoAnalysisError | null => {
   if (code === null || code === undefined) return null;
   return {
@@ -1738,7 +1643,7 @@ const photoAnalysisErrorFromValues = (
   };
 };
 
-const rowToPhotoListItem = (row: readonly SqlValue[]): PhotoListItem => ({
+const rowToPhotoListItem = (row: readonly SqliteValue[]): PhotoListItem => ({
   fingerprint: stringValue(row[0]),
   fileName: stringValue(row[1]),
   currentPath: canonicalPath(stringValue(row[2])),
@@ -1790,7 +1695,7 @@ const photoRowToPlace = (row: {
   };
 };
 
-const photoGeoBackfillCandidateFromValues = (row: SqlValue[]): PhotoGeoBackfillCandidate => ({
+const photoGeoBackfillCandidateFromValues = (row: SqliteValue[]): PhotoGeoBackfillCandidate => ({
   fingerprint: stringValue(row[0]),
   fileName: stringValue(row[1]),
   currentPath: canonicalPath(stringValue(row[2])),
@@ -1802,7 +1707,7 @@ const photoGeoBackfillCandidateFromValues = (row: SqlValue[]): PhotoGeoBackfillC
   placeName: nullableStringValue(row[8]),
 });
 
-const photoLocationRowFromValues = (row: SqlValue[]): PhotoLocationRow | null => {
+const photoLocationRowFromValues = (row: SqliteValue[]): PhotoLocationRow | null => {
   const lat = nullableNumberValue(row[2]);
   const lon = nullableNumberValue(row[3]);
   if (lat === null || lon === null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
@@ -2050,20 +1955,20 @@ const setPhotoVariantTags = (
   }
 };
 
-const photoSearchDocumentId = (client: Database, fingerprint: string): number | null => {
+const photoSearchDocumentId = (client: SqliteClient, fingerprint: string): number | null => {
   const result = client.exec('SELECT docid FROM photo_search_documents WHERE fingerprint = ?', [fingerprint]);
   const value = result[0]?.values[0]?.[0];
   return typeof value === 'number' ? value : null;
 };
 
-const deletePhotoSearchDocument = (client: Database, fingerprint: string): void => {
+const deletePhotoSearchDocument = (client: SqliteClient, fingerprint: string): void => {
   const docid = photoSearchDocumentId(client, fingerprint);
   if (docid === null) return;
   client.run('DELETE FROM photo_search_documents_fts WHERE docid = $docid', { $docid: docid });
   client.run('DELETE FROM photo_search_documents WHERE docid = $docid', { $docid: docid });
 };
 
-const syncPhotoSearchDocument = (db: PhotosDrizzle, client: Database, fingerprint: string): void => {
+const syncPhotoSearchDocument = (db: PhotosDrizzle, client: SqliteClient, fingerprint: string): void => {
   const photoRow = db.select().from(photos).where(eq(photos.fingerprint, fingerprint)).get();
   if (photoRow === undefined) {
     deletePhotoSearchDocument(client, fingerprint);
@@ -2114,16 +2019,11 @@ const syncPhotoSearchDocument = (db: PhotosDrizzle, client: Database, fingerprin
   );
 };
 
-const ensurePhotoSearchDocuments = (db: PhotosDrizzle, client: Database): boolean => {
-  const missing = client.exec(
-    'SELECT fingerprint FROM photos WHERE fingerprint NOT IN (SELECT fingerprint FROM photo_search_documents)',
-  );
-  const fingerprints = (missing[0]?.values ?? []).map((row) => stringValue(row[0]));
-  for (const fingerprint of fingerprints) syncPhotoSearchDocument(db, client, fingerprint);
-  return fingerprints.length > 0;
-};
+const missingPhotoSearchDocuments = (client: SqliteClient, probe = false): string[] =>
+  (client.exec(`SELECT fingerprint FROM photos WHERE fingerprint NOT IN (SELECT fingerprint FROM photo_search_documents)${probe ? ' LIMIT 1' : ''}`)[0]?.values ?? [])
+    .map((row) => stringValue(row[0]));
 
-const rebuildPhotoSearchIndex = (db: PhotosDrizzle, client: Database): void => {
+const rebuildPhotoSearchIndex = (db: PhotosDrizzle, client: SqliteClient): void => {
   client.run('DELETE FROM photo_search_documents_fts');
   client.run('DELETE FROM photo_search_documents');
   for (const row of db.select({ fingerprint: photos.fingerprint }).from(photos).all()) {
@@ -2148,7 +2048,7 @@ const PHOTO_COLLECTION_COLUMNS_MATCHED = PHOTO_COLLECTION_ROW_COLUMNS.replace(
 const PHOTO_COLLECTION_COLUMNS_UNMATCHED = PHOTO_COLLECTION_ROW_COLUMNS.replace('__SNIPPET__', `''`);
 
 const photoSearchRowFromValues = (
-  row: SqlValue[],
+  row: SqliteValue[],
   rankingTerms: readonly string[],
 ): { row: PhotoSearchRow; score: number } => {
   const description = nullableStringValue(row[5]);
@@ -2306,11 +2206,11 @@ const insertRankedMatch = (
 };
 
 const collectRankedFingerprints = (input: {
-  client: Database;
+  client: SqliteClient;
   sql: string;
-  params: Record<string, SqlValue>;
+  params: Record<string, SqliteValue>;
   maxRows: number;
-  rank: (row: SqlValue[]) => RankedMatch;
+  rank: (row: SqliteValue[]) => RankedMatch;
   compare: (left: RankedMatch, right: RankedMatch) => number;
 }): { total: number; fingerprints: string[] } => {
   const statement = input.client.prepare(input.sql, input.params);

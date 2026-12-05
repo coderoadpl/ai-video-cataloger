@@ -8,13 +8,14 @@ import type { CatalogSearchFilters } from '@core/server/ports.js';
 
 import { SqlJsGlobalCatalogStore } from './global-catalog.js';
 import { SqlJsPhotosStore } from './photos-store.js';
-import { observeLegacyPhotoQueries, observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
+import { observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
 
 const captured: { statements: CapturedStatement[] } = { statements: [] };
 
 beforeEach(() => observeSqliteQueries(captured.statements));
 
 const tempRoots: string[] = [];
+const stores: (SqlJsGlobalCatalogStore | SqlJsPhotosStore)[] = [];
 
 const tempHome = async (): Promise<string> => {
   const home = await mkdtemp(path.join(tmpdir(), 'avc-faces-plan-'));
@@ -25,6 +26,7 @@ const tempHome = async (): Promise<string> => {
 afterEach(async () => {
   vi.restoreAllMocks();
   captured.statements.length = 0;
+  for (const store of stores.splice(0).reverse()) await store.dispose();
   while (tempRoots.length > 0) {
     const home = tempRoots.pop();
     if (home !== undefined) await rm(home, { recursive: true, force: true });
@@ -107,6 +109,7 @@ describe('face-filtered read paths', () => {
   it('answers a person-filtered catalog search through the covering person and fingerprint index', async () => {
     const home = await tempHome();
     const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    stores.push(store);
     await store.upsertFolder(folder);
     await store.upsertPerson(person);
     await store.withBatch(async () => {
@@ -140,6 +143,7 @@ describe('face-filtered read paths', () => {
   it('binds a person fingerprint allow list as one parameter instead of one per file', async () => {
     const home = await tempHome();
     const photos = new SqlJsPhotosStore({ homeDirectory: home });
+    stores.push(photos);
     expect((await photos.upsertFolder({
       folderId: 'path-plan',
       currentPath: '/media/plan',
@@ -151,7 +155,6 @@ describe('face-filtered read paths', () => {
 
     captured.statements.length = 0;
     const fingerprints = Array.from({ length: 300 }, (_unused, index) => `ph_${String(index).padStart(14, '0')}`);
-    await observeLegacyPhotoQueries(captured.statements);
     const page = await photos.collectionPage({
       match: null,
       rankingTerms: [],

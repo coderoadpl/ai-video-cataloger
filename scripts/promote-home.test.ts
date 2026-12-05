@@ -15,6 +15,7 @@ import {
   InMemoryPhotosStore,
 } from '../test/server/usecases/test-fakes.js';
 import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../adapters/db/index.js';
+import { openReadOnlyDatabase } from '../adapters/db/sqlite-client.js';
 import { NodeFileSystemPort } from '../adapters/fs/index.js';
 
 import { run } from './promote-home.js';
@@ -117,6 +118,35 @@ describe('promote-home run()', () => {
       readFileSync(path.join(targetCatalogDir, 'promoted-from.json'), 'utf8'),
     );
     expect(marker.sourceHomeDirectory).toBe(source);
+  });
+
+  it.each(['source', 'target'])('preserves committed photos in the %s WAL when promoting', async (owner) => {
+    const source = scratchDir();
+    const target = scratchDir();
+    await seedCatalog(source);
+    const photos = new SqlJsPhotosStore({ homeDirectory: owner === 'source' ? source : target });
+    try {
+      expect((await photos.upsertFolder({
+        folderId: 'path-photos',
+        currentPath: '/photos',
+        displayName: 'photos in WAL',
+        firstSeenAt: '2026-08-01T00:00:00.000Z',
+        lastSeenAt: '2026-08-01T00:00:00.000Z',
+        defaultConfigId: null,
+      })).ok).toBe(true);
+      expect(photos.durabilityStatus().pendingWrites).toBe(true);
+
+      const result = await run(['--source', source, '--target', target, '--yes']);
+      expect(result.code).toBe(0);
+      const client = openReadOnlyDatabase(path.join(target, '.ai-video-cataloger', 'photos.db'));
+      try {
+        expect(client.exec('SELECT display_name FROM photo_folders')[0]?.values).toEqual([['photos in WAL']]);
+      } finally {
+        client.close();
+      }
+    } finally {
+      await photos.dispose();
+    }
   });
 
   it('keeps the target-only home state the source does not provide, including the carried photos.db artifacts', async () => {

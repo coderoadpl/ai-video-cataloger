@@ -1,8 +1,7 @@
 import * as fs from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import initSqlJs, { type SqlValue } from 'sql.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FACE_ENGINE_VERSION } from '@core/domain/index.js';
@@ -26,10 +25,19 @@ import {
 } from '../../test/server/usecases/test-fakes.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
-import { SqlJsPhotosStore } from './photos-store.js';
+import { SqlJsPhotosStore, type PhotosAdapterOptions } from './photos-store.js';
 import { PHOTOS_SCHEMA_VERSION } from './photos-schema.js';
+import { SqliteClient, openReadOnlyDatabase } from './sqlite-client.js';
+import { failCheckpoints } from './test-support/sqlite-queries.js';
 
 const tempRoots: string[] = [];
+const stores: SqlJsPhotosStore[] = [];
+
+const createStore = (options: PhotosAdapterOptions): SqlJsPhotosStore => {
+  const store = new SqlJsPhotosStore(options);
+  stores.push(store);
+  return store;
+};
 
 const tempHome = async (): Promise<string> => {
   const root = await mkdtemp(path.join(tmpdir(), 'avc-photos-'));
@@ -37,18 +45,17 @@ const tempHome = async (): Promise<string> => {
   return root;
 };
 
-const fingerprintListParam = (params: Record<string, SqlValue> | SqlValue[] | null | undefined): SqlValue | undefined => {
-  if (params === null || params === undefined || Array.isArray(params)) return undefined;
-  return params.$fingerprintList;
-};
+const fingerprintListParam = (params: Parameters<SqliteClient['exec']>[1]): unknown =>
+  params != null && '$fingerprintList' in params ? params.$fingerprintList : undefined;
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  for (const store of stores.splice(0).reverse()) await store.dispose();
   while (tempRoots.length > 0) {
     const root = tempRoots.pop();
     if (root !== undefined) await rm(root, { recursive: true, force: true });
   }
-  vi.restoreAllMocks();
 });
 
 const folder: PhotoFolderRecord = {
@@ -131,12 +138,11 @@ const run = (overrides: Partial<PhotoRunRecord> = {}): PhotoRunRecord => ({
 describe('SqlJsPhotosStore', () => {
   it('declares every index required for query planning at 50k rows', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.upsertFolder(folder)).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(fs.readFileSync(store.databasePath()));
+    const client = openReadOnlyDatabase(store.databasePath());
     const rows = client.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_photo%' ORDER BY name")[0]?.values ?? [];
     client.close();
 
@@ -156,30 +162,101 @@ describe('SqlJsPhotosStore', () => {
     ]);
   });
 
+  it('reads a missing database without the write lock and switches to the live database on its first write', async () => {
+    const home = await tempHome();
+    const reader = createStore({ homeDirectory: home, processName: 'cli', isProcessAlive: () => true });
+    const lockPath = path.join(path.dirname(reader.databasePath()), 'catalog.lock');
+    await mkdir(path.dirname(lockPath), { recursive: true });
+    fs.writeFileSync(lockPath, JSON.stringify({
+      pid: process.pid + 1,
+      processName: 'gui',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      hostname: hostname(),
+    }));
+
+    expect(await reader.getFolder(folder.folderId)).toEqual({ ok: true, value: null });
+    expect(await reader.upsertFolder(folder)).toMatchObject({ ok: false, error: { code: 'catalog_locked' } });
+    expect(fs.readdirSync(path.dirname(lockPath))).toEqual(['catalog.lock']);
+    await rm(lockPath);
+
+    const writer = createStore({ homeDirectory: home, processName: 'gui' });
+    expect((await writer.upsertFolder(folder)).ok).toBe(true);
+    expect(await reader.getFolder(folder.folderId)).toEqual({ ok: true, value: folder });
+    expect((await writer.flush()).ok).toBe(true);
+    expect((await reader.upsertPhoto(photo())).ok).toBe(true);
+    expect(await writer.getPhoto(photo().fingerprint)).toEqual({ ok: true, value: photo() });
+  });
+
+  it('serves a privately migrated view and rolls back all migration steps if opening for a write fails', async () => {
+    const home = await tempHome();
+    const writer = createStore({ homeDirectory: home, processName: 'gui' });
+    expect((await writer.upsertFolder(folder)).ok).toBe(true);
+    expect((await writer.upsertPhoto(photo())).ok).toBe(true);
+    expect((await writer.dispose()).ok).toBe(true);
+    const dbPath = writer.databasePath();
+    const legacy = new SqliteClient(dbPath, false);
+    try {
+      legacy.run('DROP INDEX idx_photos_current_path; DROP INDEX idx_photos_proxy_state_path; UPDATE schema_meta SET version = 1');
+    } finally {
+      legacy.close();
+    }
+
+    const reader = createStore({ homeDirectory: home, processName: 'cli' });
+    expect(await reader.getPhoto(photo().fingerprint)).toEqual({ ok: true, value: photo() });
+    const expectLegacySchema = (): void => {
+      const client = openReadOnlyDatabase(dbPath);
+      try {
+        expect(client.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[1]]);
+        expect(client.exec("SELECT name FROM sqlite_master WHERE name = 'idx_photos_current_path'")).toEqual([]);
+      } finally {
+        client.close();
+      }
+    };
+    expectLegacySchema();
+
+    const run = SqliteClient.prototype.run;
+    const migrationFault = vi.spyOn(SqliteClient.prototype, 'run').mockImplementation(function (this: SqliteClient, ...args) {
+      if (args[0] === 'DELETE FROM schema_meta') throw new Error('Injected late migration failure');
+      return run.apply(this, args);
+    });
+    try {
+      expect(await reader.upsertSighting(sighting())).toMatchObject({ ok: false, error: { code: 'internal' } });
+      expectLegacySchema();
+    } finally {
+      migrationFault.mockRestore();
+    }
+    expect((await reader.upsertSighting(sighting())).ok).toBe(true);
+    expect((await reader.dispose()).ok).toBe(true);
+    const migrated = openReadOnlyDatabase(dbPath);
+    try {
+      expect(migrated.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[PHOTOS_SCHEMA_VERSION]]);
+    } finally {
+      migrated.close();
+    }
+  });
+
   it('migrates a version 1 database to the current schema without touching its rows', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.upsertFolder(folder)).ok).toBe(true);
     expect((await store.upsertPhoto(photo())).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const downgraded = new SQL.Database(fs.readFileSync(store.databasePath()));
+    const downgraded = new SqliteClient(store.databasePath(), false);
     downgraded.run('DROP INDEX idx_photos_current_path');
     downgraded.run('DROP INDEX idx_photos_proxy_state_path');
     downgraded.run('CREATE INDEX idx_photos_proxy_state ON photos(proxy_state)');
     downgraded.run('DELETE FROM schema_meta');
     downgraded.run('INSERT INTO schema_meta (version) VALUES (1)');
-    fs.writeFileSync(store.databasePath(), Buffer.from(downgraded.export()));
     downgraded.close();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const migratedPhoto = await reopened.getPhoto(photo().fingerprint);
     expect(migratedPhoto.ok && migratedPhoto.value?.currentPath).toBe(photo().currentPath);
     expect((await reopened.upsertSighting(sighting())).ok).toBe(true);
     expect((await reopened.flush()).ok).toBe(true);
 
-    const client = new SQL.Database(fs.readFileSync(reopened.databasePath()));
+    const client = openReadOnlyDatabase(reopened.databasePath());
     const indexes = client.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_photos%' ORDER BY name")[0]?.values ?? [];
     const version = client.exec('SELECT version FROM schema_meta')[0]?.values[0]?.[0];
     client.close();
@@ -199,15 +276,14 @@ describe('SqlJsPhotosStore', () => {
 
   it('migrates recoverable non-ASCII photo tags and dedupes collisions without losing file links', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
     await store.recordPhotoAnalysis(analysisInput({ tags: ['jezowak'] }));
     await store.flush();
 
-    const SQL = await initSqlJs();
-    const seeded = new SQL.Database(fs.readFileSync(store.databasePath()));
+    const seeded = new SqliteClient(store.databasePath(), false);
     seeded.run("INSERT INTO photo_tags (name) VALUES ('jeżowak'), ('gałęzie')");
     seeded.run(`INSERT INTO photo_file_tags (fingerprint, config_id, tag_id)
       SELECT ?, config_id, (SELECT tag_id FROM photo_tags WHERE name = 'jeżowak')
@@ -217,10 +293,9 @@ describe('SqlJsPhotosStore', () => {
       FROM photo_file_tags WHERE fingerprint = ? LIMIT 1`, [photo().fingerprint, photo().fingerprint]);
     seeded.run("INSERT INTO photo_tag_aliases (alias, tag_id) VALUES ('urchin', (SELECT tag_id FROM photo_tags WHERE name = 'jeżowak'))");
     seeded.run('UPDATE schema_meta SET version = 4');
-    fs.writeFileSync(store.databasePath(), Buffer.from(seeded.export()));
     seeded.close();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const config = await reopened.upsertAnalysisConfig({
       configId: 'cfg_aaaaaaaaaaaa',
       descriptorJson: '{}',
@@ -230,7 +305,7 @@ describe('SqlJsPhotosStore', () => {
     expect(config.ok ? '' : config.error.message).toBe('');
     await reopened.flush();
 
-    const migrated = new SQL.Database(fs.readFileSync(reopened.databasePath()));
+    const migrated = openReadOnlyDatabase(reopened.databasePath());
     const tags = migrated.exec('SELECT name FROM photo_tags ORDER BY name')[0]?.values ?? [];
     const links = migrated.exec('SELECT COUNT(*) FROM photo_file_tags WHERE fingerprint = ?', [photo().fingerprint])[0]?.values[0]?.[0];
     const aliasTarget = migrated.exec(`SELECT t.name FROM photo_tag_aliases a JOIN photo_tags t ON t.tag_id = a.tag_id WHERE a.alias = 'urchin'`)[0]?.values[0]?.[0];
@@ -247,7 +322,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('clears imported completion state in v6 so a completed photo becomes a candidate again', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ proxyState: 'done', proxyWidth: 1280, proxyHeight: 720 }));
     await store.upsertSighting(sighting());
@@ -255,13 +330,11 @@ describe('SqlJsPhotosStore', () => {
     await store.flush();
     await store.dispose();
 
-    const SQL = await initSqlJs();
-    const seeded = new SQL.Database(fs.readFileSync(store.databasePath()));
+    const seeded = new SqliteClient(store.databasePath(), false);
     seeded.run('UPDATE schema_meta SET version = 5');
-    fs.writeFileSync(store.databasePath(), Buffer.from(seeded.export()));
     seeded.close();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const candidates = await reopened.listPhotoFaceIndexCandidates(folder.currentPath);
     expect(candidates.ok).toBe(true);
     if (!candidates.ok) throw new Error(candidates.error.message);
@@ -275,7 +348,7 @@ describe('SqlJsPhotosStore', () => {
     });
     await reopened.flush();
 
-    const migrated = new SQL.Database(fs.readFileSync(reopened.databasePath()));
+    const migrated = openReadOnlyDatabase(reopened.databasePath());
     const stateRows = migrated.exec('SELECT * FROM photo_face_index_state')[0]?.values ?? [];
     const version = migrated.exec('SELECT version FROM schema_meta')[0]?.values[0]?.[0];
     migrated.close();
@@ -283,19 +356,23 @@ describe('SqlJsPhotosStore', () => {
     expect(version).toBe(PHOTOS_SCHEMA_VERSION);
   });
 
-  it('checkpoint persists mid-batch work without ending the batch', async () => {
+  it('exposes committed mid-batch work through WAL without checkpointing inside the batch', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.upsertFolder(folder)).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
     const batched = await store.withBatch(async () => {
       const inserted = await store.upsertPhoto(photo());
       if (!inserted.ok) return inserted;
+      const walPath = `${store.databasePath()}-wal`;
+      const walSize = fs.statSync(walPath).size;
+      expect(walSize).toBeGreaterThan(0);
       const checkpointed = await store.checkpoint();
       if (!checkpointed.ok) return checkpointed;
+      expect(fs.statSync(walPath).size).toBe(walSize);
 
-      const observer = new SqlJsPhotosStore({ homeDirectory: home });
+      const observer = createStore({ homeDirectory: home, processName: 'cli' });
       const seen = await observer.getPhoto(photo().fingerprint);
       expect(seen.ok && seen.value?.fingerprint).toBe(photo().fingerprint);
 
@@ -305,21 +382,21 @@ describe('SqlJsPhotosStore', () => {
     });
 
     expect(batched.ok).toBe(true);
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const both = await reopened.listPhotosPage({ root: null, offset: 0, limit: 10 });
     expect(both.ok && both.value.total).toBe(2);
   });
 
   it('round-trips folders, photos and sightings', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
 
     expect((await store.upsertFolder(folder)).ok).toBe(true);
     expect((await store.upsertPhoto(photo())).ok).toBe(true);
     expect((await store.upsertSighting(sighting())).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const gotFolder = await reopened.getFolder(folder.folderId);
     const gotPhoto = await reopened.getPhoto(photo().fingerprint);
     const gotSighting = await reopened.getSightingByPath('/media/photos/a.jpg');
@@ -337,35 +414,104 @@ describe('SqlJsPhotosStore', () => {
     expect(afterDelete.ok && afterDelete.value).toEqual([]);
   });
 
-  it('persists exactly once per withBatch regardless of the number of writes inside it', async () => {
+  it('keeps the main photos file in place during nested batches and checkpoints once at the end', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
-    await store.upsertFolder(folder);
-    await store.flush();
-    const mtimesBeforeBatch: number[] = [];
+    const onPersist = vi.fn();
+    const store = createStore({ homeDirectory: home, onPersist });
+    expect((await store.upsertFolder(folder)).ok).toBe(true);
+    expect((await store.flush()).ok).toBe(true);
+    onPersist.mockClear();
+    const mainFile = (): { ino: number; size: number } => {
+      const { ino, size } = fs.statSync(store.databasePath());
+      return { ino, size };
+    };
+    const beforeBatch = mainFile();
 
     const result = await store.withBatch(async () => {
       const first = await store.upsertFolder(folder);
-      mtimesBeforeBatch.push(fs.statSync(store.databasePath()).mtimeMs);
       if (!first.ok) return first;
-      const second = await store.upsertPhoto(photo());
-      mtimesBeforeBatch.push(fs.statSync(store.databasePath()).mtimeMs);
+      expect(mainFile()).toEqual(beforeBatch);
+      const second = await store.withBatch(() => store.upsertPhoto(photo()));
       if (!second.ok) return second;
+      expect(mainFile()).toEqual(beforeBatch);
       const third = await store.upsertSighting(sighting());
-      mtimesBeforeBatch.push(fs.statSync(store.databasePath()).mtimeMs);
+      expect(mainFile()).toEqual(beforeBatch);
+      expect(onPersist).not.toHaveBeenCalled();
       return third;
     });
 
-    const mtimeAfterBatch = fs.statSync(store.databasePath()).mtimeMs;
     expect(result.ok).toBe(true);
-    expect(new Set(mtimesBeforeBatch).size).toBe(1);
-    expect(mtimeAfterBatch).not.toBe(mtimesBeforeBatch[0]);
+    expect(onPersist).toHaveBeenCalledTimes(1);
+    expect(mainFile().ino).toBe(beforeBatch.ino);
+    expect(fs.statSync(`${store.databasePath()}-wal`).size).toBe(0);
+    expect((await store.dispose()).ok).toBe(true);
+    expect(fs.readdirSync(path.dirname(store.databasePath()))).toEqual(['photos.db']);
+    const reopened = createStore({ homeDirectory: home, processName: 'cli' });
+    expect(await reopened.getPhoto(photo().fingerprint)).toMatchObject({ ok: true, value: photo() });
+    expect(await reopened.listSightings(photo().fingerprint)).toMatchObject({ ok: true, value: [sighting()] });
+  });
+
+  it('rolls back only the failing write even when it ends a batch', async () => {
+    const home = await tempHome();
+    const store = createStore({ homeDirectory: home });
+    expect((await store.upsertFolder(folder)).ok).toBe(true);
+    const blockedPhoto = photo({ fingerprint: 'ph_blocked', currentPath: '/media/photos/blocked.jpg' });
+    const client = new SqliteClient(store.databasePath(), false);
+    try {
+      client.run(`CREATE TRIGGER reject_photo_index BEFORE INSERT ON photo_search_documents
+        WHEN NEW.fingerprint = 'ph_blocked' BEGIN SELECT RAISE(FAIL, 'Injected photo index failure'); END`);
+    } finally {
+      client.close();
+    }
+
+    const result = await store.withBatch(async () => {
+      const inserted = await store.upsertPhoto(photo());
+      if (!inserted.ok) return inserted;
+      return store.upsertPhoto(blockedPhoto);
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'internal', message: expect.stringContaining('Injected photo index failure') } });
+    expect((await store.dispose()).ok).toBe(true);
+    const reopened = createStore({ homeDirectory: home });
+    expect(await reopened.getPhoto(photo().fingerprint)).toEqual({ ok: true, value: photo() });
+    expect(await reopened.getPhoto(blockedPhoto.fingerprint)).toEqual({ ok: true, value: null });
+    expect((await reopened.upsertSighting(sighting())).ok).toBe(true);
+  });
+
+  it('retries a busy checkpoint at the next cadence without marking durability degraded', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const onPersist = vi.fn();
+    const store = createStore({ homeDirectory: await tempHome(), onPersist });
+    expect((await store.upsertFolder(folder)).ok).toBe(true);
+    const reader = openReadOnlyDatabase(store.databasePath());
+    const exec = SqliteClient.prototype.exec;
+    const checkpoints = vi.spyOn(SqliteClient.prototype, 'exec').mockImplementation(function (this: SqliteClient, ...args) {
+      if (args[0] === 'PRAGMA wal_checkpoint(TRUNCATE)') this.run('PRAGMA busy_timeout = 0');
+      return exec.apply(this, args);
+    });
+    try {
+      reader.run('BEGIN');
+      reader.exec('SELECT * FROM photo_folders');
+      expect((await store.upsertPhoto(photo())).ok).toBe(true);
+      expect((await store.flush()).ok).toBe(true);
+      expect(store.durabilityStatus()).toEqual({ degraded: false, pendingWrites: true, lastErrorCode: null });
+      expect(onPersist).not.toHaveBeenCalled();
+      reader.run('ROLLBACK');
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(onPersist).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onPersist).toHaveBeenCalledOnce();
+      expect(store.durabilityStatus()).toEqual({ degraded: false, pendingWrites: false, lastErrorCode: null });
+    } finally {
+      checkpoints.mockRestore();
+      reader.close();
+    }
   });
 
   it('does not auto-flush from mutation count alone during rapid writes', async () => {
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsPhotosStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
 
@@ -375,17 +521,20 @@ describe('SqlJsPhotosStore', () => {
     }
 
     expect(persistCount).toBe(0);
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const walPath = `${store.databasePath()}-wal`;
+    expect(fs.statSync(walPath).size).toBeGreaterThan(0);
+    const reopened = createStore({ homeDirectory: home, processName: 'cli' });
     const counts = await reopened.counts(null);
-    expect(counts.ok && counts.value.paths).toBe(0);
+    expect(counts.ok && counts.value.paths).toBe(26);
     expect((await store.flush()).ok).toBe(true);
+    expect(fs.statSync(walPath).size).toBe(0);
   });
 
   it('auto-flushes after enough writes and elapsed time', async () => {
     const home = await tempHome();
     let nowMs = 1_000;
     let persistCount = 0;
-    const store = new SqlJsPhotosStore({ homeDirectory: home, nowMs: () => nowMs, onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => nowMs, onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     for (let index = 0; index < 23; index += 1) {
@@ -397,7 +546,7 @@ describe('SqlJsPhotosStore', () => {
     expect(result.ok).toBe(true);
 
     expect(persistCount).toBe(1);
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts(null);
     expect(counts.ok && counts.value.paths).toBe(24);
   });
@@ -407,7 +556,7 @@ describe('SqlJsPhotosStore', () => {
     vi.setSystemTime(1_000);
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsPhotosStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     for (let index = 0; index < 23; index += 1) {
@@ -419,24 +568,24 @@ describe('SqlJsPhotosStore', () => {
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(persistCount).toBe(1);
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts(null);
     expect(counts.ok && counts.value.paths).toBe(23);
   });
 
-  it('keeps dirty photo writes after a timer flush persist failure and retries them', async () => {
+  it('keeps committed photo writes after a failed timer checkpoint and retries it', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsPhotosStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     for (let index = 0; index < 23; index += 1) {
       await store.upsertSighting(sighting({ currentPath: `/media/photos/retry-${String(index)}.jpg` }));
     }
-    await mkdir(`${store.databasePath()}.tmp`);
+    const blockedCheckpoint = failCheckpoints();
 
     await vi.advanceTimersByTimeAsync(30_000);
 
@@ -448,10 +597,10 @@ describe('SqlJsPhotosStore', () => {
     });
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('internal'), expect.any(String));
 
-    await rm(`${store.databasePath()}.tmp`, { recursive: true, force: true });
+    blockedCheckpoint.mockRestore();
     expect(await store.flush()).toEqual({ ok: true, value: undefined });
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts(null);
     expect(counts.ok && counts.value.paths).toBe(23);
     expect(store.durabilityStatus()).toEqual({
@@ -461,26 +610,26 @@ describe('SqlJsPhotosStore', () => {
     });
   });
 
-  it('keeps holding the catalog lock while a failed photos flush leaves dirty writes in memory', async () => {
+  it('keeps holding the catalog lock while a failed photos checkpoint leaves committed writes pending in the WAL', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home, processName: 'cli', nowMs: () => Date.now() });
+    const store = createStore({ homeDirectory: home, processName: 'cli', nowMs: () => Date.now() });
     const lockPath = path.join(home, '.ai-video-cataloger', 'catalog.lock');
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     for (let index = 0; index < 23; index += 1) {
       await store.upsertSighting(sighting({ currentPath: `/media/photos/lock-${String(index)}.jpg` }));
     }
-    await mkdir(`${store.databasePath()}.tmp`);
+    const blockedCheckpoint = failCheckpoints();
 
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(store.durabilityStatus().pendingWrites).toBe(true);
     expect(fs.existsSync(lockPath)).toBe(true);
 
-    await rm(`${store.databasePath()}.tmp`, { recursive: true, force: true });
+    blockedCheckpoint.mockRestore();
     expect(await store.flush()).toEqual({ ok: true, value: undefined });
 
     expect(fs.existsSync(lockPath)).toBe(false);
@@ -491,7 +640,7 @@ describe('SqlJsPhotosStore', () => {
     const unrefSpy = vi.spyOn(Object.getPrototypeOf(probeTimer), 'unref');
     clearTimeout(probeTimer);
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
 
     await store.upsertFolder(folder);
 
@@ -502,21 +651,21 @@ describe('SqlJsPhotosStore', () => {
   it('explicit flush persists writes below the auto-flush threshold', async () => {
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsPhotosStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertSighting(sighting());
     expect((await store.flush()).ok).toBe(true);
     expect(persistCount).toBe(1);
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts(null);
     expect(counts.ok && counts.value.paths).toBe(1);
   });
 
   it('deletes a photo and every dependent row in order', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertSighting(sighting());
@@ -533,7 +682,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('counts photos, paths and duplicates, scoped to a root with a sibling-prefix guard', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertSighting(sighting());
@@ -572,7 +721,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('counts proxied and proxy-failed photos', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ proxyState: 'done' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/b.jpg', proxyState: 'failed' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000003', currentPath: '/media/photos/c.jpg', proxyState: 'pending' }));
@@ -595,7 +744,7 @@ describe('SqlJsPhotosStore', () => {
     };
 
     it('lists every proxied photo under the root as a candidate and counts it in scope', async () => {
-      const store = new SqlJsPhotosStore({ homeDirectory: await tempHome() });
+      const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
       await store.upsertPhoto(photo({
         fingerprint: 'ph_0000000000000003',
@@ -622,7 +771,7 @@ describe('SqlJsPhotosStore', () => {
     });
 
     it('scopes candidates to the root without matching a sibling prefix', async () => {
-      const store = new SqlJsPhotosStore({ homeDirectory: await tempHome() });
+      const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
       await store.upsertPhoto(photo({
         fingerprint: 'ph_0000000000000009',
@@ -637,7 +786,7 @@ describe('SqlJsPhotosStore', () => {
     });
 
     it('drops a photo completed at the current engine version and keeps a stale one', async () => {
-      const store = new SqlJsPhotosStore({ homeDirectory: await tempHome() });
+      const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
       expect((await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION)).ok).toBe(true);
       expect((await store.completePhotoFaceIndex('ph_0000000000000002', FACE_ENGINE_VERSION - 1)).ok).toBe(true);
@@ -661,21 +810,20 @@ describe('SqlJsPhotosStore', () => {
     });
 
     it('re-completing a photo overwrites its engine version instead of inserting a second row', async () => {
-      const store = new SqlJsPhotosStore({ homeDirectory: await tempHome() });
+      const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
       await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION - 1);
       await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION);
       expect((await store.flush()).ok).toBe(true);
 
-      const SQL = await initSqlJs();
-      const client = new SQL.Database(fs.readFileSync(store.databasePath()));
+      const client = openReadOnlyDatabase(store.databasePath());
       const rows = client.exec('SELECT fingerprint, engine_version FROM photo_face_index_state')[0]?.values ?? [];
       client.close();
       expect(rows).toEqual([['ph_0000000000000001', FACE_ENGINE_VERSION]]);
     });
 
     it('forgets the face index state when the photo row is deleted', async () => {
-      const store = new SqlJsPhotosStore({ homeDirectory: await tempHome() });
+      const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
       await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION);
       expect((await store.deletePhoto('ph_0000000000000001')).ok).toBe(true);
@@ -687,7 +835,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listProxyCandidates reports every present photo with its artifact state, and excludes missing photos', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ proxyState: 'done', thumbState: 'done' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/b.jpg', proxyState: 'pending' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000003', currentPath: '/media/photos/c.jpg', proxyState: 'pending', missingAt: 999 }));
@@ -706,7 +854,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listProxyCandidates picks the newest sighting under the root when the owner path lies elsewhere', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ currentPath: '/elsewhere/a.jpg' }));
     await store.upsertSighting(sighting({ currentPath: '/media/photos/a.jpg', lastSeenAt: '2026-01-02T00:00:00.000Z' }));
 
@@ -724,7 +872,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('setProxyOutcome round-trips proxy and thumb state', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo());
 
     const updated = await store.setProxyOutcome({
@@ -742,7 +890,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listRoots reports the most recent run per root with scoped counts', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ currentPath: '/media/photos/a.jpg' }));
     await store.startPhotoRun(run({ root: '/media/photos', startedAt: '2026-01-01T00:00:00.000Z' }));
     await store.startPhotoRun(run({ runId: 'photo-run-2', root: '/media/photos', startedAt: '2026-01-02T00:00:00.000Z' }));
@@ -755,7 +903,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('removes a forgotten scan root from real-store reveal authorization', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const memoryFs = new InMemoryFileSystem('/media');
     const deps: PhotosDeps = {
       photos: store,
@@ -783,7 +931,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listPhotosPage orders by captured_at DESC with a fingerprint tiebreak and applies stable offsets', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', currentPath: '/media/photos/a.jpg', capturedAt: '2026-01-01T00:00:00.000Z' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/b.jpg', capturedAt: '2026-01-02T00:00:00.000Z' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000003', currentPath: '/media/photos/c.jpg', capturedAt: '2026-01-02T00:00:00.000Z' }));
@@ -798,7 +946,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listPhotosPage root scoping admits /a/b/x.jpg and excludes the sibling-prefix folder /a/bc/x.jpg', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', currentPath: '/a/b/x.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/a/bc/x.jpg' }));
 
@@ -808,7 +956,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listFolderTree aggregates photo and analysed counts per exact folder directory', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const tripFolder: PhotoFolderRecord = { ...folder, folderId: 'path-bbbbbbbb', currentPath: '/media/photos/trip', displayName: 'trip' };
     await store.upsertFolder(folder);
     await store.upsertFolder(tripFolder);
@@ -825,7 +973,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listFolderTree and listPhotosInFolder count distinct fingerprints from sightings rather than paths', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const ownerFolder: PhotoFolderRecord = { ...folder, folderId: 'path-bbbbbbbb', currentPath: '/elsewhere', displayName: 'elsewhere' };
     await store.upsertFolder(folder);
     await store.upsertFolder(ownerFolder);
@@ -847,7 +995,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('keeps cross-folder membership coherent between the tree and collection identity totals', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const ownerFolder: PhotoFolderRecord = { ...folder, folderId: 'path-bbbbbbbb', currentPath: '/media/owner', displayName: 'owner' };
     await store.upsertFolder(folder);
     await store.upsertFolder(ownerFolder);
@@ -883,7 +1031,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listFolderTree omits a photo_folders row with no photos', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const emptyFolder: PhotoFolderRecord = { ...folder, folderId: 'path-cccccccc', currentPath: '/media/empty', displayName: 'empty' };
     await store.upsertFolder(folder);
     await store.upsertFolder(emptyFolder);
@@ -897,7 +1045,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listPhotosInFolder returns only photos whose folder_id matches exactly, newest captured first', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const tripFolder: PhotoFolderRecord = { ...folder, folderId: 'path-bbbbbbbb', currentPath: '/media/photos/trip', displayName: 'trip' };
     await store.upsertFolder(folder);
     await store.upsertFolder(tripFolder);
@@ -913,14 +1061,14 @@ describe('SqlJsPhotosStore', () => {
 
   it('listPhotosInFolder returns an empty list for an unknown folder id', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const items = await store.listPhotosInFolder('path-ffffffff');
     expect(items.ok && items.value).toEqual([]);
   });
 
   it('listPhotosPage includes a duplicate sighted under the root but owned elsewhere, with the sightings count', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ currentPath: '/elsewhere/a.jpg' }));
     await store.upsertSighting(sighting({ currentPath: '/elsewhere/a.jpg' }));
     await store.upsertSighting(sighting({ currentPath: '/media/photos/a.jpg' }));
@@ -933,7 +1081,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listPhotosPage reports analysed and exifReadAt per item', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({
       fingerprint: 'ph_0000000000000001',
       currentPath: '/media/photos/a.jpg',
@@ -968,7 +1116,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('persists the latest analysis failure across reopen and clears it when the same variant succeeds', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ proxyState: 'done' }));
     await store.upsertSighting(sighting());
@@ -983,7 +1131,7 @@ describe('SqlJsPhotosStore', () => {
     expect(failed.ok).toBe(true);
     await store.flush();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const failedPage = await reopened.listPhotosPage({ root: null, offset: 0, limit: 10 });
     expect(failedPage.ok && failedPage.value.items[0]?.analysed).toBe(false);
     expect(failedPage.ok && failedPage.value.items[0]?.analysisError).toEqual({
@@ -1013,7 +1161,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('getPhotoDetail returns the photo and its sightings ordered by last-seen then path', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo());
     await store.upsertSighting(sighting({ currentPath: '/media/photos/a.jpg', lastSeenAt: '2026-01-01T00:00:00.000Z' }));
     await store.upsertSighting(sighting({ currentPath: '/media/photos/newer.jpg', lastSeenAt: '2026-01-02T00:00:00.000Z' }));
@@ -1030,7 +1178,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('keeps a missing photo visible in its owner root scope after its last sighting is gone', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPhoto(photo({ currentPath: '/media/photos/a.jpg', missingAt: 1234 }));
 
     const scoped = await store.counts('/media/photos');
@@ -1040,7 +1188,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('starts and updates a photo run', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.startPhotoRun(run())).ok).toBe(true);
     expect((await store.updatePhotoRun(run({ filesDone: 1, finishedAt: '2026-01-01T00:01:00.000Z' }))).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
@@ -1048,16 +1196,14 @@ describe('SqlJsPhotosStore', () => {
 
   it('refuses a photos database from a newer schema version', async () => {
     const home = await tempHome();
-    const SQL = await initSqlJs();
-    const client = new SQL.Database();
-    client.run('CREATE TABLE schema_meta (version INTEGER PRIMARY KEY)');
-    client.run('INSERT INTO schema_meta (version) VALUES (999)');
     const databasePath = path.join(home, '.ai-video-cataloger', 'photos.db');
     fs.mkdirSync(path.dirname(databasePath), { recursive: true });
-    fs.writeFileSync(databasePath, Buffer.from(client.export()));
+    const client = new SqliteClient(databasePath, false);
+    client.run('CREATE TABLE schema_meta (version INTEGER PRIMARY KEY)');
+    client.run('INSERT INTO schema_meta (version) VALUES (999)');
     client.close();
 
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const result = await store.getFolder(folder.folderId);
 
     expect(result.ok).toBe(false);
@@ -1066,7 +1212,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listAnalysisCandidates excludes proxy-pending and missing photos, includes a sighting owned elsewhere, and honours force (P7)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ proxyState: 'done' }));
     await store.upsertSighting(sighting());
@@ -1119,7 +1265,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('recordPhotoAnalysis writes the row, resolves tags, syncs the fts search document, and counts.analysed reflects it (P7)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ proxyState: 'done' }));
     await store.upsertSighting(sighting());
@@ -1152,8 +1298,7 @@ describe('SqlJsPhotosStore', () => {
     const counts = await store.counts(null);
     expect(counts.ok && counts.value.analysed).toBe(1);
 
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(fs.readFileSync(path.join(home, '.ai-video-cataloger', 'photos.db')));
+    const client = openReadOnlyDatabase(store.databasePath());
     const analysisRow = client.exec('SELECT description, scene, quality, batch_size FROM photo_analyses WHERE fingerprint = ? AND config_id = ?', [photo().fingerprint, 'cfg_test']);
     expect(analysisRow[0]?.values[0]).toEqual(['a red bicycle leaning against a brick wall', 'urban', 'good', 1]);
     const tagRows = client.exec(
@@ -1187,7 +1332,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('adds nullable resolved-language columns and treats migrated analyses as satisfied', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ proxyState: 'done' }));
     await store.upsertSighting(sighting());
@@ -1195,15 +1340,13 @@ describe('SqlJsPhotosStore', () => {
     await store.recordPhotoAnalysis(analysisInput({ resolvedOutputLanguage: 'en', resolvedTagLanguage: 'en' }));
     await store.flush();
 
-    const SQL = await initSqlJs();
-    const downgraded = new SQL.Database(fs.readFileSync(store.databasePath()));
+    const downgraded = new SqliteClient(store.databasePath(), false);
     downgraded.run('ALTER TABLE photo_analyses DROP COLUMN resolved_output_language');
     downgraded.run('ALTER TABLE photo_analyses DROP COLUMN resolved_tag_language');
     downgraded.run('UPDATE schema_meta SET version = 2');
-    fs.writeFileSync(store.databasePath(), Buffer.from(downgraded.export()));
     downgraded.close();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const candidates = await reopened.listAnalysisCandidates('/media/photos', 'cfg_aaaaaaaaaaaa', false, {
       outputLanguage: 'pl', tagLanguage: 'pl', outputAuto: true, tagAuto: true,
     });
@@ -1212,7 +1355,7 @@ describe('SqlJsPhotosStore', () => {
     await reopened.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-02T00:00:00.000Z' });
     await reopened.flush();
 
-    const migrated = new SQL.Database(fs.readFileSync(reopened.databasePath()));
+    const migrated = openReadOnlyDatabase(reopened.databasePath());
     const row = migrated.exec('SELECT resolved_output_language, resolved_tag_language FROM photo_analyses')[0]?.values[0];
     const version = migrated.exec('SELECT version FROM schema_meta')[0]?.values[0]?.[0];
     migrated.close();
@@ -1222,7 +1365,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('searchPhotos finds an un-analysed photo by file name only, and matches an analysed photo by description and tag terms, with a mark-carrying snippet and place matches (P1)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/vacation-shot.jpg', fileName: 'vacation-shot.jpg' }));
     await store.upsertPhoto(photo({ placeName: 'Krakow', placeRegion: 'Malopolska', placeCountry: 'Poland' }));
@@ -1248,7 +1391,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('excludes hidden photos from default search, collection pages, and map locations', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({
       fingerprint: 'ph_0000000000000001',
@@ -1295,7 +1438,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage browses newest-first with nulls-last, pushes total via COUNT(*), and applies limit/offset', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', capturedAt: '2026-01-03T00:00:00.000Z', fileName: 'c.jpg', currentPath: '/media/photos/c.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', capturedAt: null, fileName: 'a.jpg', currentPath: '/media/photos/a.jpg' }));
@@ -1319,9 +1462,8 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage restricts browse rows to a fingerprint allow list of any size', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
-    const SQL = await initSqlJs();
-    const exec = vi.spyOn(SQL.Database.prototype, 'exec');
+    const store = createStore({ homeDirectory: home });
+    const exec = vi.spyOn(SqliteClient.prototype, 'exec');
     await store.upsertFolder(folder);
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
     const fingerprints = Array.from({ length: 160 }, (_unused, index) => `ph_${String(index).padStart(14, '0')}`);
@@ -1368,7 +1510,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage serves every keyset anchor the exact tail of the ordered page', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
     const seeded = [
@@ -1431,7 +1573,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage excludes a scanned-but-never-analyzed photo from browse and match mode, keeping totals honest', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', fileName: 'vacation-unanalyzed.jpg', currentPath: '/media/photos/vacation-unanalyzed.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', fileName: 'vacation-analyzed.jpg', currentPath: '/media/photos/vacation-analyzed.jpg' }));
@@ -1453,7 +1595,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage filters browse rows by an AND of tag OR-groups', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', fileName: 'a.jpg', currentPath: '/media/photos/a.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', fileName: 'b.jpg', currentPath: '/media/photos/b.jpg' }));
@@ -1473,7 +1615,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage drops photos flagged missing when excludeMissing is set, in browse and match mode', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', fileName: 'vacation-here.jpg', currentPath: '/media/photos/vacation-here.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', fileName: 'vacation-gone.jpg', currentPath: '/media/photos/vacation-gone.jpg', missingAt: 1767225600000 }));
@@ -1496,7 +1638,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage filters browse rows by capturedAt from/to bounds', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', capturedAt: '2026-01-01T00:00:00.000Z', fileName: 'a.jpg', currentPath: '/media/photos/a.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', capturedAt: '2026-06-01T00:00:00.000Z', fileName: 'b.jpg', currentPath: '/media/photos/b.jpg' }));
@@ -1512,7 +1654,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage constrains photos to their owning folder', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const otherFolder: PhotoFolderRecord = {
       ...folder,
       folderId: 'path-bbbbbbbb',
@@ -1552,7 +1694,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage in match mode reuses the FTS search and pushes total/limit/offset over the matched set', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', fileName: 'vacation-a.jpg', currentPath: '/media/photos/vacation-a.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', fileName: 'vacation-b.jpg', currentPath: '/media/photos/vacation-b.jpg' }));
@@ -1569,7 +1711,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('collectionPage in match mode honors an explicit non-relevance sort instead of always ranking by FTS score', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({
       fingerprint: 'ph_0000000000000001',
@@ -1600,22 +1742,20 @@ describe('SqlJsPhotosStore', () => {
 
   it('expandPhotoTagTerms resolves a tag term through photo_tag_aliases (P1)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'harness · claude-code · en', now: '2026-01-01T00:00:00.000Z' });
     await store.recordPhotoAnalysis(analysisInput());
     await store.flush();
 
-    const SQL = await initSqlJs();
     const dbPath = path.join(home, '.ai-video-cataloger', 'photos.db');
-    const client = new SQL.Database(fs.readFileSync(dbPath));
+    const client = new SqliteClient(dbPath, false);
     const tagId = client.exec('SELECT tag_id FROM photo_tags WHERE name = ?', ['bicycle'])[0]?.values[0]?.[0] ?? null;
     client.run('INSERT INTO photo_tag_aliases (alias, tag_id) VALUES (?, ?)', ['bike', tagId]);
-    fs.writeFileSync(dbPath, Buffer.from(client.export()));
     client.close();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const expanded = await reopened.expandPhotoTagTerms(['bike']);
     expect(expanded.ok).toBe(true);
     if (expanded.ok) expect(expanded.value).toEqual([{ term: 'bike', equivalents: ['bicycle'] }]);
@@ -1623,7 +1763,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('offset/limit apply after ordering with a fingerprint tiebreak (P1)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     for (const suffix of ['1', '2', '3']) {
       await store.upsertPhoto(photo({
@@ -1640,7 +1780,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('ranks a file-name hit above a description-only hit before the limit is applied (P1)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001', currentPath: '/media/photos/notes.jpg', fileName: 'notes.jpg' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/harbour.jpg', fileName: 'harbour.jpg' }));
@@ -1656,7 +1796,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('search re-materializes on selection changes: resolved variant wins, select/delete/folder-default keep the index following the resolved analysis (P2)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
@@ -1684,7 +1824,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('setPhotoFolderDefaultVariant re-materializes only the non-explicit owned photos (P2)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000001' }));
     await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/explicit.jpg', fileName: 'explicit.jpg' }));
@@ -1708,7 +1848,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('listPhotoVariants orders newest-first with a configId tiebreak, and flags selected/explicit (P5)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
@@ -1729,7 +1869,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('setSelectedPhotoVariant rejects an unknown variant and null clears the explicit choice (P5)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
@@ -1752,7 +1892,7 @@ describe('SqlJsPhotosStore', () => {
 
   it('deletePhotoVariant of the last variant leaves the photo row with no selection (P5)', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo());
     await store.upsertAnalysisConfig({ configId: 'cfg_aaaaaaaaaaaa', descriptorJson: '{}', label: 'A', now: '2026-01-01T00:00:00.000Z' });
@@ -1772,20 +1912,18 @@ describe('SqlJsPhotosStore', () => {
 
   it('ensurePhotoSearchDocuments backfills missing search documents for a pre-3b database on open (P3)', async () => {
     const home = await tempHome();
-    const firstOpen = new SqlJsPhotosStore({ homeDirectory: home });
+    const firstOpen = createStore({ homeDirectory: home });
     await firstOpen.upsertFolder(folder);
     await firstOpen.upsertPhoto(photo());
     await firstOpen.flush();
 
     const dbPath = path.join(home, '.ai-video-cataloger', 'photos.db');
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(fs.readFileSync(dbPath));
+    const client = new SqliteClient(dbPath, false);
     client.run('DELETE FROM photo_search_documents_fts');
     client.run('DELETE FROM photo_search_documents');
-    fs.writeFileSync(dbPath, Buffer.from(client.export()));
     client.close();
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const found = await reopened.searchPhotos({ match: 'a*', rankingTerms: ['a'], limit: 50, offset: 0 });
     expect(found.ok).toBe(true);
     if (found.ok) expect(found.value.map((row) => row.fingerprint)).toEqual([photo().fingerprint]);
@@ -1794,7 +1932,7 @@ describe('SqlJsPhotosStore', () => {
   describe('photo GPS backfill', () => {
     it('listPhotoGeoBackfillCandidates scopes by canonical root prefix and carries GPS/place columns', async () => {
       const home = await tempHome();
-      const store = new SqlJsPhotosStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       await store.upsertFolder(folder);
       await store.upsertFolder({ ...folder, folderId: 'path-bbbbbbbb', currentPath: '/media/other' });
       await store.upsertPhoto(photo({ gpsLat: 1, gpsLon: 2, gpsSource: 'camera', placeName: 'Krakow' }));
@@ -1818,7 +1956,7 @@ describe('SqlJsPhotosStore', () => {
 
     it('applyPhotoGeoBackfill: timeline never overwrites camera GPS (skipped_precedence)', async () => {
       const home = await tempHome();
-      const store = new SqlJsPhotosStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       await store.upsertFolder(folder);
       await store.upsertPhoto(photo({ gpsLat: 1, gpsLon: 1, gpsSource: 'camera' }));
 
@@ -1834,7 +1972,7 @@ describe('SqlJsPhotosStore', () => {
 
     it('applyPhotoGeoBackfill: timeline write onto an empty cell is written, identical re-apply is unchanged', async () => {
       const home = await tempHome();
-      const store = new SqlJsPhotosStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       await store.upsertFolder(folder);
       await store.upsertPhoto(photo());
 
@@ -1848,7 +1986,7 @@ describe('SqlJsPhotosStore', () => {
 
     it('applyPhotoGeoBackfill: manual GPS is never overwritten by a timeline write', async () => {
       const home = await tempHome();
-      const store = new SqlJsPhotosStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       await store.upsertFolder(folder);
       await store.upsertPhoto(photo({ gpsLat: 9, gpsLon: 9, gpsSource: 'manual' }));
 
@@ -1864,7 +2002,7 @@ describe('SqlJsPhotosStore', () => {
 
     it('applyPhotoGeoBackfill: a place-only apply on a camera-GPS row is written and lands in FTS (headline probe)', async () => {
       const home = await tempHome();
-      const store = new SqlJsPhotosStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       await store.upsertFolder(folder);
       await store.upsertPhoto(photo({ gpsLat: 1, gpsLon: 1, gpsSource: 'camera' }));
 
@@ -1881,7 +2019,7 @@ describe('SqlJsPhotosStore', () => {
 
     it('listPhotoLocations returns only located rows, owner-folder joined, ordered by fingerprint', async () => {
       const home = await tempHome();
-      const store = new SqlJsPhotosStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       await store.upsertFolder(folder);
       await store.upsertPhoto(photo({ gpsLat: 1, gpsLon: 2 }));
       await store.upsertPhoto(photo({ fingerprint: 'ph_0000000000000002', currentPath: '/media/photos/b.jpg', fileName: 'b.jpg' }));

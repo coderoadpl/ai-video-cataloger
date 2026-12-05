@@ -8,13 +8,14 @@ import type { CatalogSearchFilters } from '@core/server/ports.js';
 
 import { SqlJsGlobalCatalogStore } from './global-catalog.js';
 import { SqlJsPhotosStore } from './photos-store.js';
-import { observeLegacyPhotoQueries, observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
+import { observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
 
 const captured: { statements: CapturedStatement[] } = { statements: [] };
 
 beforeEach(() => observeSqliteQueries(captured.statements));
 
 const tempRoots: string[] = [];
+const stores: (SqlJsGlobalCatalogStore | SqlJsPhotosStore)[] = [];
 
 const tempHome = async (): Promise<string> => {
   const home = await mkdtemp(path.join(tmpdir(), 'avc-library-plan-'));
@@ -25,6 +26,7 @@ const tempHome = async (): Promise<string> => {
 afterEach(async () => {
   vi.restoreAllMocks();
   captured.statements.length = 0;
+  for (const store of stores.splice(0).reverse()) await store.dispose();
   while (tempRoots.length > 0) {
     const home = tempRoots.pop();
     if (home !== undefined) await rm(home, { recursive: true, force: true });
@@ -86,6 +88,7 @@ describe('full-text collection queries', () => {
   it('drives the catalog match from the full-text index, never once per catalogued file', async () => {
     const home = await tempHome();
     const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    stores.push(store);
     await store.upsertFolder(folder);
     await store.withBatch(async () => {
       for (let index = 0; index < 30; index += 1) {
@@ -126,6 +129,7 @@ describe('full-text collection queries', () => {
   it('drives the photo match from the full-text index, never once per catalogued photo', async () => {
     const home = await tempHome();
     const store = new SqlJsPhotosStore({ homeDirectory: home });
+    stores.push(store);
     expect((await store.upsertFolder({
       folderId: 'path-plan0001',
       currentPath: '/media/plan',
@@ -205,7 +209,6 @@ describe('full-text collection queries', () => {
     expect((await store.flush()).ok).toBe(true);
 
     captured.statements.length = 0;
-    await observeLegacyPhotoQueries(captured.statements);
     const page = await store.collectionPage({
       match: 'wakacj*',
       rankingTerms: ['wakacj'],
@@ -235,6 +238,7 @@ describe('full-text collection queries', () => {
   it('counts video locations with COUNT instead of materializing visible files', async () => {
     const home = await tempHome();
     const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    stores.push(store);
     await store.upsertFolder(folder);
     await store.withBatch(async () => {
       for (let index = 0; index < 12; index += 1) {
@@ -258,6 +262,7 @@ describe('full-text collection queries', () => {
   it('counts zero-limit relevance video searches without ranking or hydrating matches', async () => {
     const home = await tempHome();
     const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    stores.push(store);
     await store.upsertFolder(folder);
     await store.withBatch(async () => {
       for (let index = 0; index < 12; index += 1) {
@@ -299,6 +304,7 @@ describe('full-text collection queries', () => {
   it('orders captured-date video pages from indexes for each visibility scope', async () => {
     const home = await tempHome();
     const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    stores.push(store);
     await store.upsertFolder(folder);
     await store.withBatch(async () => {
       for (let index = 0; index < 24; index += 1) {
