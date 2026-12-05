@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import initSqlJs from 'sql.js';
+import { SqliteClient } from './sqlite-client.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { derivedFolderId, type AppError, type Result } from '@core/domain/index.js';
@@ -72,12 +72,13 @@ const photo = (fingerprint: string, folderId: string, currentPath: string): Phot
   selectedConfigId: null,
 });
 
-const rewriteStoredPaths = async (databasePath: string, statements: readonly [string, (string | number)[]][]): Promise<void> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database(await readFile(databasePath));
-  for (const [statement, params] of statements) client.run(statement, params);
-  await writeFile(databasePath, client.export());
-  client.close();
+const rewriteStoredPaths = (databasePath: string, statements: readonly [string, (string | number)[]][]): void => {
+  const client = new SqliteClient(databasePath, false);
+  try {
+    for (const [statement, params] of statements) client.run(statement, params);
+  } finally {
+    client.close();
+  }
 };
 
 afterEach(async () => {
@@ -243,7 +244,7 @@ describe('SqlJsPhotosStore root relocation', () => {
       filesSkipped: 0, filesFailed: 0, lastActivityAt: now, batchJson: null,
     }));
     value(await seeded.dispose());
-    await rewriteStoredPaths(seeded.databasePath(), [
+    rewriteStoredPaths(seeded.databasePath(), [
       ['UPDATE photo_folders SET current_path = ?', [`${NFD_ROOT}/trip`]],
       ['UPDATE photos SET current_path = ?', [`${NFD_ROOT}/trip/IMG_0001.jpg`]],
       ['UPDATE photo_paths SET current_path = ?', [`${NFD_ROOT}/trip/IMG_0001.jpg`]],
@@ -283,7 +284,7 @@ describe('SqlJsPhotosStore root relocation', () => {
       lastSeenAt: now,
     }));
     value(await seeded.dispose());
-    await rewriteStoredPaths(seeded.databasePath(), [
+    rewriteStoredPaths(seeded.databasePath(), [
       ['UPDATE photo_paths SET current_path = ? WHERE current_path = ?', [`${NEW_ROOT}/Å/IMG_0001.jpg`.normalize('NFD'), `${NEW_ROOT}/Å/IMG_0001.jpg`]],
     ]);
     const store = new SqlJsPhotosStore({ homeDirectory: home });

@@ -29,7 +29,7 @@ const loadSqlite = (): typeof sqlite => {
   }
 };
 
-type SqliteValue = null | number | string | Buffer;
+export type SqliteValue = null | number | string | Buffer;
 type SqliteParams = readonly unknown[] | Readonly<Record<string, unknown>> | null;
 type SqliteResult = { columns: string[]; values: SqliteValue[][] };
 type BoundParams = { positional: sqlite.SQLInputValue[] } | { named: Record<string, sqlite.SQLInputValue> };
@@ -45,7 +45,9 @@ const sqliteBindValue = z.custom<NativeValue | bigint | boolean>(
 
 const bindValue = (value: unknown): sqlite.SQLInputValue => {
   const parsed = sqliteBindValue.parse(value);
-  return typeof parsed === 'boolean' ? Number(parsed) : parsed;
+  if (typeof parsed === 'boolean') return parsed ? 1n : 0n;
+  // FTS4 rejects a REAL binding for docid even when the value is integral.
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) ? BigInt(parsed) : parsed;
 };
 
 const isPositional = (params: Exclude<SqliteParams, null>): params is readonly unknown[] => Array.isArray(params);
@@ -248,8 +250,9 @@ const sqlitePrimaryErrorCode = (error: unknown): number | undefined => {
 
 const isBusyCode = (code: number | undefined): boolean => code === sqliteBusy || code === sqliteLocked;
 
-export const openHomeDatabase = (path: string): SqliteClient => openConfigured(path, (client) => {
+export const openHomeDatabase = (path: string, beforeJournalChange?: (client: SqliteClient) => void): SqliteClient => openConfigured(path, (client) => {
   client.run('PRAGMA busy_timeout = 2000');
+  beforeJournalChange?.(client);
   try {
     client.run('PRAGMA journal_mode = WAL');
   } catch (error) {

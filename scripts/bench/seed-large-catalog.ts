@@ -202,7 +202,8 @@ export const seedLargeCatalog = async (input: {
   if (!seededFaces.ok) throw new Error(`seed faces failed: ${seededFaces.error.code}: ${seededFaces.error.message}`);
   const flushedCatalog = await catalog.flush();
   if (!flushedCatalog.ok) throw new Error(`catalog flush failed: ${flushedCatalog.error.message}`);
-  await catalog.dispose();
+  const closedCatalog = await catalog.dispose();
+  if (!closedCatalog.ok) throw new Error(`catalog close failed: ${closedCatalog.error.message}`);
 
   const photos = new SqlJsPhotosStore({ homeDirectory: input.home });
   const photoFolder: PhotoFolderRecord = {

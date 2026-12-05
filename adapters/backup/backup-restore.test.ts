@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
+import { verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
 import { describe, expect, it } from 'vitest';
 
 import { PHOTOS_SCHEMA_VERSION, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
@@ -58,6 +58,21 @@ describe('backup restore pipeline', () => {
       lastRestoreAt: '2026-09-02T13:00:00.000Z',
     }));
     expect(existsSync(path.join(fixture.targetHome, '.ai-video-cataloger', 'backup-staging', 'restore-job'))).toBe(false);
+  });
+
+  it('removes stale SQLite sidecars before replacing a live database', async () => {
+    const fixture = await createRestoreFixture();
+    const catalog = fixture.restoreDeps.globalCatalog;
+    const dispose = catalog.dispose.bind(catalog);
+    catalog.dispose = async () => {
+      const closed = await dispose();
+      if (closed.ok) await plantStaleSidecars(fixture.targetHome);
+      return closed;
+    };
+    const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('stale-sidecars'));
+    expect(result).toMatchObject({ ok: true });
+    expectRemovedSidecars(fixture.targetHome);
+    await expectCatalogCounts(fixture.targetHome, { folders: 1, files: 1 });
   });
 
   it('refuses a manifest hash mismatch before touching live files', async () => {
@@ -168,12 +183,14 @@ describe('backup restore pipeline', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'restore_incomplete' } });
     const marker = path.join(fixture.targetHome, '.ai-video-cataloger', 'restore-incomplete.json');
     expect(existsSync(marker)).toBe(true);
+    await plantStaleSidecars(fixture.targetHome);
     expect(await performRestoreStartupRecovery({
       fs: fixture.fs,
       homeDirectory: fixture.targetHome,
       isOwnerAlive: () => false,
     })).toEqual(ok({ pendingOwner: null }));
     expect(existsSync(marker)).toBe(false);
+    expectRemovedSidecars(fixture.targetHome);
     expect(readFileSync(path.join(fixture.targetHome, '.ai-video-cataloger', 'config.json'), 'utf8')).toContain('current-target');
     await expectCatalogCounts(fixture.targetHome, { folders: 0, files: 0 });
   });
@@ -631,6 +648,17 @@ const expectCatalogCounts = async (
   await store.dispose();
 };
 
+const catalogSidecarPaths = (home: string): string[] => ['-wal', '-shm', '-journal']
+  .map((suffix) => path.join(home, '.ai-video-cataloger', `catalog.db${suffix}`));
+
+const plantStaleSidecars = async (home: string): Promise<void> => {
+  await Promise.all(catalogSidecarPaths(home).map((sidecar) => writeFile(sidecar, 'stale sidecar')));
+};
+
+const expectRemovedSidecars = (home: string): void => {
+  expect(catalogSidecarPaths(home).filter(existsSync)).toEqual([]);
+};
+
 const sqliteIntegrity = async (databasePath: string): Promise<boolean> => {
   const result = await sqliteIntegrityResult(databasePath, 'catalog.db');
   return result.ok;
@@ -638,15 +666,8 @@ const sqliteIntegrity = async (databasePath: string): Promise<boolean> => {
 
 const sqliteIntegrityResult = async (databasePath: string, archivePath: string): Promise<Result<void, AppError>> => {
   try {
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(readFileSync(databasePath));
-    try {
-      return client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0] === 'ok'
-        ? ok(undefined)
-        : { ok: false, error: appError('backup_integrity_failed', `Backup database failed integrity_check: ${archivePath}`) };
-    } finally {
-      client.close();
-    }
+    verifySqliteIntegrity(databasePath);
+    return ok(undefined);
   } catch {
     return { ok: false, error: appError('backup_integrity_failed', `Backup database failed integrity_check: ${archivePath}`) };
   }

@@ -1,22 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm';
-import { drizzle, type SQLJsDatabase } from 'drizzle-orm/sql-js';
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import initSqlJs, { type Database, type SqlJsStatic, type SqlValue } from 'sql.js';
 import { z } from 'zod';
 
 import {
@@ -125,10 +111,15 @@ import {
   tags,
   people,
 } from './global-catalog-schema.js';
-import { clearAutoFlush, createAutoFlushState, scheduleAutoFlush } from './auto-flush.js';
+import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAutoFlushExit, scheduleAutoFlush } from './auto-flush.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
 import { countTerm } from './search-score.js';
-import { acquireSnapshotLease, removeSnapshotFile, verifySnapshotIntegrity } from './sql-js.js';
+import { acquireSnapshotLease } from './sql-js.js';
+import {
+  checkpointSqlite, openHomeDatabase, openMemoryDatabase, openReadOnlyDatabase,
+  removeSqliteSidecars, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue,
+} from './sqlite-client.js';
+import { drizzleSqlite, type SqliteDatabase } from './sqlite-drizzle.js';
 import { normalizeStoredTagNames } from './tag-normalization-migration.js';
 
 const dbDirectoryName = '.ai-video-cataloger';
@@ -148,12 +139,12 @@ const analyzedFileLocationsSchema = z.array(analyzedFileLocationSchema);
 export type { CatalogLockFs };
 
 type GlobalSchema = typeof globalCatalogSchema;
-type GlobalDrizzle = SQLJsDatabase<GlobalSchema>;
+type GlobalDrizzle = SqliteDatabase<GlobalSchema>;
 
-interface FileState {
-  mtimeMs: number;
-  size: number;
-}
+type CatalogConnection = { client: SqliteClient; db: GlobalDrizzle } & (
+  | { kind: 'writable' | 'read-only' }
+  | { kind: 'detached'; fileState: string; directory?: string }
+);
 
 export interface GlobalCatalogAdapterOptions {
   homeDirectory?: string | undefined;
@@ -175,30 +166,28 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   private dirtyCount = 0;
   private durabilityErrorCode: AppError['code'] | null = null;
   private lastPersistedAtMs: number;
-  private batchDepth = 0;
+  private batchOpen = false;
+  private batchChanged = false;
+  private retryCheckpointAtMs: number | null = null;
   private readonly operationContext = new AsyncLocalStorage<symbol>();
   private activeOperation: symbol | undefined;
   private operationTail: Promise<void> = Promise.resolve();
   private readonly autoFlushState = createAutoFlushState();
   private readonly flushOnExit = (): void => {
-    if (this.batchDepth > 0 || this.state === null || this.dirtyCount === 0) return;
     try {
-      this.lock.takeWriteLock();
-      this.persist(this.state);
-      this.lock.releaseIfIdle();
+      this.checkpoint(true);
     } catch (cause) {
-      const failed = failure<undefined>(cause);
-      if (!failed.ok) this.markDurabilityFailure(failed.error);
-      this.lock.releaseIfIdle();
+      this.recordCheckpointFailure(cause);
+    } finally {
+      try {
+        this.close();
+      } catch (cause) {
+        this.recordCheckpointFailure(cause);
+      }
     }
   };
   private readonly pendingSearchDocuments = new Set<string>();
-  private state: {
-    SQL: SqlJsStatic;
-    client: Database;
-    db: GlobalDrizzle;
-    fileState: FileState;
-  } | null = null;
+  private state: CatalogConnection | null = null;
 
   constructor(options: GlobalCatalogAdapterOptions = {}) {
     const homeDirectory = options.homeDirectory ?? homedir();
@@ -237,63 +226,50 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
 
   async snapshotTo(targetPath: string, signal?: AbortSignal | undefined): Promise<Result<{ sizeBytes: number; schemaVersion: number }, AppError>> {
     return this.serial(async () => {
-      const wasOpen = this.state !== null;
       let leased = false;
       try {
+        if (path.resolve(targetPath) === path.resolve(this.filePath)) {
+          return { ok: false, error: appError('conflict', 'Cannot snapshot the catalog onto itself') };
+        }
+        if (this.batchOpen || this.state?.client.isTransaction) {
+          return { ok: false, error: appError('conflict', 'Snapshot must run after the catalog batch settles') };
+        }
         await acquireSnapshotLease(this.lock, signal);
         leased = true;
-        const flushed = await this.flush();
+        const state = this.ensureOpen(existsSync(this.filePath));
+        const flushed = this.flushCheckpoint({ force: true });
         if (!flushed.ok) return flushed;
-        const state = await this.ensureOpen(false);
         mkdirSync(path.dirname(targetPath), { recursive: true });
-        persistDatabase(targetPath, state.client);
-        verifySnapshotIntegrity(state.SQL, targetPath, 'Global catalog snapshot failed integrity_check');
-        const sizeBytes = statSync(targetPath).size;
-        if (!wasOpen) {
-          state.client.close();
-          this.state = null;
-        }
-        return ok({ sizeBytes, schemaVersion: GLOBAL_CATALOG_SCHEMA_VERSION });
+        snapshotSqlite(state.client, targetPath);
+        return ok({ sizeBytes: statSync(targetPath).size, schemaVersion: GLOBAL_CATALOG_SCHEMA_VERSION });
       } catch (cause) {
-        removeSnapshotFile(targetPath);
         return failure(cause);
       } finally {
-        if (!wasOpen && this.state !== null) {
-          this.state.client.close();
-          this.state = null;
-          this.dirtyCount = 0;
-        }
         if (leased) {
           this.lock.releaseLease();
-          this.lock.releaseIfIdle();
+          if (this.dirtyCount === 0) this.lock.releaseIfIdle();
         }
       }
     });
   }
 
   async flush(): Promise<Result<void, AppError>> {
-    return this.serial(async () => {
-      if (this.batchDepth > 0 && this.operationContext.getStore() === this.activeOperation) {
-        return { ok: false, error: appError('conflict', 'Flush must run after the catalog batch settles') };
-      }
-      if (this.state === null || this.dirtyCount === 0) {
-        clearAutoFlush(this.autoFlushState);
-        this.lock.releaseIfIdle();
-        return ok(undefined);
-      }
-      try {
-        this.lock.takeWriteLock();
-        this.persist(this.state);
-        this.lock.releaseIfIdle();
-        return ok(undefined);
-      } catch (cause) {
-        const failed = failure<undefined>(cause);
-        if (!failed.ok) this.markDurabilityFailure(failed.error);
-        this.lastPersistedAtMs = this.nowMs();
-        this.scheduleAutoFlush();
-        return failed;
-      }
-    });
+    return this.serial(async () => this.flushCheckpoint());
+  }
+
+  private flushCheckpoint({ force = false, releaseLock = true } = {}): Result<void, AppError> {
+    if (this.batchOpen || this.state?.client.isTransaction) {
+      return { ok: false, error: appError('conflict', 'Flush must run after the catalog batch settles') };
+    }
+    try {
+      if (this.checkpoint(force) && releaseLock) this.lock.releaseIfIdle();
+      this.scheduleAutoFlush();
+      return ok(undefined);
+    } catch (cause) {
+      const error = this.recordCheckpointFailure(cause);
+      this.scheduleAutoFlush();
+      return { ok: false, error };
+    }
   }
 
   async acquireLease(): Promise<Result<void, AppError>> {
@@ -312,56 +288,47 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
 
   async dispose(): Promise<Result<void, AppError>> {
     return this.serial(async () => {
-      const flushed = await this.flush();
+      if (this.batchOpen || this.state?.client.isTransaction) {
+        return { ok: false, error: appError('conflict', 'Dispose must run after the catalog batch settles') };
+      }
+      const flushed = this.flushCheckpoint({ force: true, releaseLock: false });
       try {
-        if (this.state !== null) this.state.client.close();
-        this.state = null;
-        this.dirtyCount = 0;
-        clearAutoFlush(this.autoFlushState);
-        this.lock.releaseIfIdle();
+        this.close();
         return flushed;
       } catch (cause) {
-        if (!flushed.ok) return flushed;
-        return failure(cause);
+        return flushed.ok ? failure(cause) : flushed;
       }
     });
   }
 
   async withBatch<T>(operation: () => Promise<Result<T, AppError>>): Promise<Result<T, AppError>> {
     return this.serial(async () => {
-      if (this.batchDepth > 0) return operation();
-      let dirtyCountBefore = this.dirtyCount;
+      if (this.batchOpen) return operation();
       try {
-        clearAutoFlush(this.autoFlushState);
+        clearAutoFlushTimer(this.autoFlushState);
         this.lock.takeWriteLock();
-        const state = await this.ensureOpen(true);
-        dirtyCountBefore = this.dirtyCount;
-        state.client.run('BEGIN TRANSACTION');
-        this.batchDepth = 1;
+        const { client, db } = this.ensureOpen(true);
+        client.run('BEGIN IMMEDIATE');
+        this.batchOpen = true;
         const result = await operation();
         if (!result.ok) {
-          state.client.run('ROLLBACK');
-          this.dirtyCount = dirtyCountBefore;
+          if (client.isTransaction) client.run('ROLLBACK');
           return result;
         }
-        for (const fingerprint of this.pendingSearchDocuments) syncSearchDocument(state.db, state.client, fingerprint);
-        state.client.run('COMMIT');
-        this.batchDepth = 0;
-        if (this.dirtyCount > 0) this.recordPersistAttempt(state);
+        for (const fingerprint of this.pendingSearchDocuments) syncSearchDocument(db, client, fingerprint);
+        client.run('COMMIT');
+        if (this.batchChanged) this.dirtyCount += 1;
+        this.batchOpen = false;
+        if (this.dirtyCount > 0 && this.checkpointRetryDue()) this.flushCheckpoint({ releaseLock: false });
         return result;
       } catch (cause) {
-        if (this.batchDepth > 0 && this.state !== null) {
-          try {
-            this.state.client.run('ROLLBACK');
-          } catch (rollbackCause) {
-            return failure(rollbackCause);
-          }
-          this.dirtyCount = dirtyCountBefore;
-        }
+        const client = this.state?.client;
+        if (this.batchOpen && client?.isTransaction) client.run('ROLLBACK');
         return failure(cause);
       } finally {
         this.pendingSearchDocuments.clear();
-        this.batchDepth = 0;
+        this.batchOpen = false;
+        this.batchChanged = false;
         this.scheduleAutoFlush();
       }
     });
@@ -568,7 +535,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
     if (variant.descriptor !== null && configId(variant.descriptor) !== variant.configId) {
       return { ok: false, error: appError('validation', 'Variant configId does not match its descriptor') };
     }
-    return this.write((db, client) => {
+    return this.write((db) => {
       upsertAnalysisConfig(db, variant);
       const resolutionFields = parsedResolution === null ? {} : {
         resolvedOutputLanguage: parsedResolution.data.outputLanguage,
@@ -596,8 +563,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
         })
         .run();
       setVariantTags(db, variant.fingerprint, variant.configId, variant.tags);
-      this.syncSearchDocument(db, client, variant.fingerprint);
-    });
+    }, variant.fingerprint);
   }
 
   async getVariantLanguageResolution(fingerprint: string, configIdValue: string) {
@@ -623,39 +589,32 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       }
       const selected = selectedAnalysisRow(db, fingerprint);
       const survivor = rows.filter((row) => row.configId !== configIdValue).sort(compareVariantIdentity)[0];
-      runCatalogTransaction(client, () => {
-        db.delete(fileTags)
-          .where(and(eq(fileTags.fingerprint, fingerprint), eq(fileTags.configId, configIdValue)))
-          .run();
-        db.delete(analyses)
-          .where(and(eq(analyses.fingerprint, fingerprint), eq(analyses.configId, configIdValue)))
-          .run();
-        if (selected?.configId === configIdValue && survivor !== undefined) {
-          db.update(files).set({ selectedConfigId: survivor.configId }).where(eq(files.fingerprint, fingerprint)).run();
-        }
-        syncSearchDocument(db, client, fingerprint);
-      });
+      db.delete(fileTags)
+        .where(and(eq(fileTags.fingerprint, fingerprint), eq(fileTags.configId, configIdValue)))
+        .run();
+      db.delete(analyses)
+        .where(and(eq(analyses.fingerprint, fingerprint), eq(analyses.configId, configIdValue)))
+        .run();
+      if (selected?.configId === configIdValue && survivor !== undefined) {
+        db.update(files).set({ selectedConfigId: survivor.configId }).where(eq(files.fingerprint, fingerprint)).run();
+      }
+      syncSearchDocument(db, client, fingerprint);
     });
   }
 
   async clearAnalysisVariants(fingerprint: string): Promise<Result<void, AppError>> {
     return this.write((db, client) => {
-      runCatalogTransaction(client, () => {
-        db.delete(fileTags).where(eq(fileTags.fingerprint, fingerprint)).run();
-        db.delete(analyses).where(eq(analyses.fingerprint, fingerprint)).run();
-        db.update(files).set({ selectedConfigId: null }).where(eq(files.fingerprint, fingerprint)).run();
-        syncSearchDocument(db, client, fingerprint);
-      });
+      db.delete(fileTags).where(eq(fileTags.fingerprint, fingerprint)).run();
+      db.delete(analyses).where(eq(analyses.fingerprint, fingerprint)).run();
+      db.update(files).set({ selectedConfigId: null }).where(eq(files.fingerprint, fingerprint)).run();
+      syncSearchDocument(db, client, fingerprint);
     });
   }
 
   async setSelectedVariant(fingerprint: string, configIdValue: string | null): Promise<Result<void, AppError>> {
-    return this.write((db, client) => {
-      this.runTransaction(client, () => {
-        db.update(files).set({ selectedConfigId: configIdValue }).where(eq(files.fingerprint, fingerprint)).run();
-        this.syncSearchDocument(db, client, fingerprint);
-      });
-    });
+    return this.write((db) => {
+      db.update(files).set({ selectedConfigId: configIdValue }).where(eq(files.fingerprint, fingerprint)).run();
+    }, fingerprint);
   }
 
   async getSelectedConfigId(fingerprint: string): Promise<Result<string | null, AppError>> {
@@ -672,11 +631,9 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
 
   async setFolderDefaultVariant(folderId: string, configIdValue: string | null): Promise<Result<void, AppError>> {
     return this.write((db, client) => {
-      runCatalogTransaction(client, () => {
-        db.update(folders).set({ defaultConfigId: configIdValue }).where(eq(folders.folderId, folderId)).run();
-        const fileRows = db.select().from(files).where(eq(files.folderId, folderId)).all();
-        for (const fileRow of fileRows) syncSearchDocument(db, client, fileRow.fingerprint);
-      });
+      db.update(folders).set({ defaultConfigId: configIdValue }).where(eq(folders.folderId, folderId)).run();
+      const fileRows = db.select().from(files).where(eq(files.folderId, folderId)).all();
+      for (const fileRow of fileRows) syncSearchDocument(db, client, fileRow.fingerprint);
     });
   }
 
@@ -684,7 +641,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
     if (fingerprints.length === 0) return ok([]);
     return this.read((_db, client) => {
       const unique = [...new Set(fingerprints)];
-      const parameters: Record<string, SqlValue> = {};
+      const parameters: Record<string, SqliteValue> = {};
       const placeholders = unique.map((fingerprint, index) => {
         const name = `$fingerprint${String(index)}`;
         parameters[name] = fingerprint;
@@ -1031,22 +988,20 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       const unique = [...new Set(fingerprints)];
       let changed = 0;
       let unchanged = 0;
-      runCatalogTransaction(client, () => {
-        for (const fingerprint of unique) {
-          const current = client.exec('SELECT hidden_at FROM files WHERE fingerprint = ?', [fingerprint])[0]?.values[0]?.[0];
-          if (current === undefined) {
-            unchanged += 1;
-            continue;
-          }
-          const currentValue = typeof current === 'number' ? current : null;
-          if ((hiddenAt === null && currentValue === null) || (hiddenAt !== null && currentValue !== null)) {
-            unchanged += 1;
-            continue;
-          }
-          client.run('UPDATE files SET hidden_at = ? WHERE fingerprint = ?', [hiddenAt, fingerprint]);
-          changed += 1;
+      for (const fingerprint of unique) {
+        const current = client.exec('SELECT hidden_at FROM files WHERE fingerprint = ?', [fingerprint])[0]?.values[0]?.[0];
+        if (current === undefined) {
+          unchanged += 1;
+          continue;
         }
-      });
+        const currentValue = typeof current === 'number' ? current : null;
+        if ((hiddenAt === null && currentValue === null) || (hiddenAt !== null && currentValue !== null)) {
+          unchanged += 1;
+          continue;
+        }
+        client.run('UPDATE files SET hidden_at = ? WHERE fingerprint = ?', [hiddenAt, fingerprint]);
+        changed += 1;
+      }
       return { changed, unchanged };
     });
   }
@@ -1216,7 +1171,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   ): Promise<Result<string[], AppError>> {
     if (input.personIds.length === 0) return ok([]);
     return this.read((_db, client) => {
-      const params: Record<string, SqlValue> = { $media: input.media };
+      const params: Record<string, SqliteValue> = { $media: input.media };
       const placeholders = [...new Set(input.personIds)].map((personId, index) => {
         const name = `$person${String(index)}`;
         params[name] = personId;
@@ -1374,7 +1329,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   async relocateRoot(input: RootRelocationInput): Promise<Result<CatalogRootRelocationResult, AppError>> {
-    return this.write((_db, client) => this.runTransaction(client, () => {
+    return this.write((_db, client) => {
       const plan = catalogRootRelocationPlan(client, input);
       for (const folder of input.folders) {
         client.run(
@@ -1393,11 +1348,11 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
         );
       }
       return { folders: input.folders.length, ...plan.stats };
-    }));
+    });
   }
 
   async forgetEntry(fingerprint: string): Promise<Result<ForgetEntryResult, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const fileRow = db.select().from(files).where(eq(files.fingerprint, fingerprint)).get();
       if (fileRow === undefined) return { fingerprint, deleted: false, folderId: null, cropPaths: [] };
       const observationRows = db.select().from(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).all();
@@ -1412,7 +1367,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       db.delete(files).where(eq(files.fingerprint, fingerprint)).run();
       recomputeAffectedPersons(db, affectedPersonIds);
       return { fingerprint, deleted: true, folderId: fileRow.folderId, cropPaths };
-    }));
+    });
   }
 
   async startDriveRun(run: DriveRunRecord): Promise<Result<void, AppError>> {
@@ -1505,7 +1460,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   async deleteFaceObservationsForFile(fingerprint: string): Promise<Result<{ cropPaths: string[] }, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const observationRows = db.select().from(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).all();
       const cropPaths = observationRows.map((row) => row.cropPath).filter((value): value is string => typeof value === 'string' && value.length > 0);
       const affectedPersonIds = affectedPersonIdsOf(observationRows);
@@ -1514,7 +1469,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       recomputeAffectedPersons(db, affectedPersonIds);
       syncSearchDocument(db, client, fingerprint);
       return { cropPaths };
-    }));
+    });
   }
 
   async listUnassignedFaceObservations(): Promise<Result<FaceObservation[], AppError>> {
@@ -1593,7 +1548,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   async recordPeoplePairDecision(decision: PeoplePairDecision): Promise<Result<void, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db) => {
       const row = normalizePeoplePairDecision(decision);
       const a = db.select().from(faceObservations).where(eq(faceObservations.obsId, row.obsAId)).get();
       const b = db.select().from(faceObservations).where(eq(faceObservations.obsId, row.obsBId)).get();
@@ -1603,7 +1558,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       db.insert(peoplePairDecisions).values(row).onConflictDoUpdate({
         target: [peoplePairDecisions.obsAId, peoplePairDecisions.obsBId], set: row,
       }).run();
-    }));
+    });
   }
 
   async deletePeoplePairDecision(obsAId: string, obsBId: string): Promise<Result<void, AppError>> {
@@ -1677,18 +1632,18 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   async assignFaceObservation(obsId: string, personId: string | null): Promise<Result<void, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const observation = db.select().from(faceObservations).where(eq(faceObservations.obsId, obsId)).get();
       if (observation === undefined) throw new CatalogAppError(appError('not_found', `Face observation not found: ${obsId}`));
       db.update(faceObservations).set({ personId }).where(eq(faceObservations.obsId, obsId)).run();
       db.update(peoplePairDecisions).set({ personAId: personId }).where(eq(peoplePairDecisions.obsAId, obsId)).run();
       db.update(peoplePairDecisions).set({ personBId: personId }).where(eq(peoplePairDecisions.obsBId, obsId)).run();
       syncSearchDocument(db, client, observation.fingerprint);
-    }));
+    });
   }
 
   async mergePeople(input: { fromPersonId: string; toPersonId: string }): Promise<Result<{ fromPersonId: string; toPersonId: string; movedObservations: number; decisionsInvalidated: number; affectedFingerprints: string[] }, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const from = db.select().from(people).where(eq(people.personId, input.fromPersonId)).get();
       const to = db.select().from(people).where(eq(people.personId, input.toPersonId)).get();
       if (from === undefined || to === undefined) throw new CatalogAppError(appError('not_found', 'Person not found'));
@@ -1725,11 +1680,11 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
         decisionsInvalidated,
         affectedFingerprints,
       };
-    }));
+    });
   }
 
   async forgetPerson(personId: string): Promise<Result<{ personId: string; deleted: boolean; cropPaths: string[]; affectedFingerprints: string[] }, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const existing = db.select().from(people).where(eq(people.personId, personId)).get();
       if (existing === undefined) return { personId, deleted: false, cropPaths: pendingCropPaths(client, personId), affectedFingerprints: [] };
       const rows = db.select().from(faceObservations).where(eq(faceObservations.personId, personId)).all();
@@ -1741,11 +1696,11 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       db.delete(people).where(eq(people.personId, personId)).run();
       for (const fingerprint of affectedFingerprints) syncSearchDocument(db, client, fingerprint);
       return { personId, deleted: true, cropPaths: pendingCropPaths(client, personId), affectedFingerprints };
-    }));
+    });
   }
 
   async purgeFaces(): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const observationRows = db.select().from(faceObservations).all();
       const peopleRows = db.select().from(people).all();
       const affectedFingerprints = uniqueFingerprints(observationRows);
@@ -1757,7 +1712,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
       db.delete(people).run();
       for (const fingerprint of affectedFingerprints) syncSearchDocument(db, client, fingerprint);
       return { peopleDeleted: peopleRows.length, observationsDeleted: observationRows.length, cropPaths: pendingCropPaths(client) };
-    }));
+    });
   }
 
   async completeFaceCropCleanup(cropPath: string): Promise<Result<void, AppError>> {
@@ -1789,7 +1744,7 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
     observationsReassigned: number;
     affectedFingerprints: string[];
   }, AppError>> {
-    return this.write((db, client) => this.runTransaction(client, () => {
+    return this.write((db, client) => {
       const beforeObservations = new Map(
         db.select().from(faceObservations).all().map((row) => [row.obsId, row.personId]),
       );
@@ -1823,90 +1778,81 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
         observationsReassigned,
         affectedFingerprints: [...affected],
       };
-    }));
-  }
-
-  private async read<T>(operation: (db: GlobalDrizzle, client: Database) => T): Promise<Result<T, AppError>> {
-    return this.serial(async () => {
-      try {
-        const state = await this.ensureOpen(this.lockMode === 'none');
-        return ok(operation(state.db, state.client));
-      } catch (cause) {
-        return failure(cause);
-      }
     });
   }
 
-  private async write<T>(operation: (db: GlobalDrizzle, client: Database) => T): Promise<Result<T, AppError>> {
+  private async read<T>(operation: (db: GlobalDrizzle, client: SqliteClient) => T): Promise<Result<T, AppError>> {
     return this.serial(async () => {
-      try {
-        this.lock.takeWriteLock();
-        const state = await this.ensureOpen(true);
-        const value = operation(state.db, state.client);
+      const state = this.ensureOpen(this.lockMode === 'none' || this.lock.holdsWriteLock);
+      return ok(operation(state.db, state.client));
+    });
+  }
+
+  private async write<T>(operation: (db: GlobalDrizzle, client: SqliteClient) => T, reindex?: string): Promise<Result<T, AppError>> {
+    return this.serial(async () => {
+      this.lock.takeWriteLock();
+      const { db, client } = this.ensureOpen(true);
+      const nested = client.isTransaction;
+      const value = withSqliteTransaction(client, () => {
+        const result = operation(db, client);
+        if (reindex !== undefined && !nested) syncSearchDocument(db, client, reindex);
+        return result;
+      });
+      if (nested) {
+        if (reindex !== undefined) this.pendingSearchDocuments.add(reindex);
+        this.batchChanged = true;
+      } else {
         this.dirtyCount += 1;
-        if (this.batchDepth === 0 && this.shouldAutoFlush()) {
-          this.recordPersistAttempt(state);
-        } else if (this.batchDepth === 0) this.scheduleAutoFlush();
-        return ok(value);
-      } catch (cause) {
-        if (!(cause instanceof CatalogAppError)) {
-          clearAutoFlush(this.autoFlushState);
-          this.state = null;
-          this.dirtyCount = 0;
-        }
-        return failure(cause);
+        if (this.shouldAutoFlush()) this.flushCheckpoint({ releaseLock: false });
+        else this.scheduleAutoFlush();
       }
+      return ok(value);
     });
   }
 
-  private syncSearchDocument(db: GlobalDrizzle, client: Database, fingerprint: string): void {
-    if (this.batchDepth > 0) {
-      this.pendingSearchDocuments.add(fingerprint);
-      return;
+  private checkpoint(force = false): boolean {
+    clearAutoFlushTimer(this.autoFlushState);
+    if (this.state?.kind !== 'writable' || (!force && this.dirtyCount === 0)) return true;
+    const { client } = this.state;
+    if (this.batchOpen || client.isTransaction) return false;
+    if (this.dirtyCount > 0) this.lock.takeWriteLock();
+    if (checkpointSqlite(client) === 'busy') {
+      this.retryCheckpointAtMs = this.nowMs() + AUTO_FLUSH_INTERVAL_MS;
+      return false;
     }
-    syncSearchDocument(db, client, fingerprint);
-  }
-
-  private runTransaction<T>(client: Database, operation: () => T): T {
-    return this.batchDepth > 0 ? operation() : runCatalogTransaction(client, operation);
-  }
-
-  private persist(state: NonNullable<SqlJsGlobalCatalogStore['state']>): void {
-    clearAutoFlush(this.autoFlushState);
-    persistDatabase(this.filePath, state.client);
-    this.onPersist();
-    state.fileState = fileStateOf(this.filePath);
+    const hadWrites = this.dirtyCount > 0;
     this.dirtyCount = 0;
     this.durabilityErrorCode = null;
+    this.retryCheckpointAtMs = null;
     this.lastPersistedAtMs = this.nowMs();
+    if (hadWrites) this.onPersist();
+    return true;
   }
 
-  private recordPersistAttempt(state: NonNullable<SqlJsGlobalCatalogStore['state']>): void {
-    try {
-      this.persist(state);
-    } catch (cause) {
-      const failed = failure<undefined>(cause);
-      if (!failed.ok) this.markDurabilityFailure(failed.error);
-      this.lastPersistedAtMs = this.nowMs();
-      this.scheduleAutoFlush();
-    }
-  }
-
-  private markDurabilityFailure(error: AppError): void {
+  private recordCheckpointFailure(cause: unknown): AppError {
+    const error = catalogError(cause);
     this.durabilityErrorCode = error.code;
+    this.retryCheckpointAtMs = this.nowMs() + AUTO_FLUSH_INTERVAL_MS;
+    return error;
+  }
+
+  private checkpointRetryDue(): boolean {
+    return this.retryCheckpointAtMs === null || this.nowMs() >= this.retryCheckpointAtMs;
   }
 
   private shouldAutoFlush(): boolean {
+    if (this.retryCheckpointAtMs !== null) return this.checkpointRetryDue();
     if (this.dirtyCount >= AUTO_FLUSH_MAX_MUTATION_COUNT) return true;
     return this.dirtyCount >= AUTO_FLUSH_MIN_MUTATION_COUNT
       && this.nowMs() - this.lastPersistedAtMs >= AUTO_FLUSH_INTERVAL_MS;
   }
 
   private scheduleAutoFlush(): void {
-    if (this.batchDepth > 0 || this.dirtyCount === 0) return;
+    if (this.batchOpen || this.dirtyCount === 0) return;
+    const due = this.retryCheckpointAtMs ?? this.lastPersistedAtMs + AUTO_FLUSH_INTERVAL_MS;
     scheduleAutoFlush(
       this.autoFlushState,
-      Math.max(0, AUTO_FLUSH_INTERVAL_MS - (this.nowMs() - this.lastPersistedAtMs)),
+      Math.max(0, due - this.nowMs()),
       () => {
         void this.flush().then((result) => {
           if (!result.ok) console.error(`Global catalog auto-flush failed: ${result.error.code}`, result.error.message);
@@ -1916,28 +1862,64 @@ export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
     );
   }
 
-  private async ensureOpen(canPersist: boolean): Promise<NonNullable<SqlJsGlobalCatalogStore['state']>> {
-    if (this.state !== null && (this.dirtyCount > 0 || sameFileState(this.state.fileState, fileStateOf(this.filePath)))) {
-      return this.state;
+  private close(): void {
+    const state = this.state;
+    this.state = null;
+    try {
+      closeCatalogConnection(state);
+    } finally {
+      this.dirtyCount = 0;
+      this.retryCheckpointAtMs = null;
+      clearAutoFlush(this.autoFlushState);
+      this.lock.releaseIfIdle();
     }
-    mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const SQL = this.state?.SQL ?? await initSqlJs(sqlJsWasmConfig());
-    const client = existsSync(this.filePath) ? new SQL.Database(readFileSync(this.filePath)) : new SQL.Database();
-    const created = !existsSync(this.filePath);
-    const migrated = migrate(client, path.join(path.dirname(this.filePath), 'backups'));
-    if (canPersist && (created || migrated)) {
-      persistDatabase(this.filePath, client);
-    } else if (!created && migrated) {
-      this.dirtyCount = 1;
+  }
+
+  private ensureOpen(canPersist: boolean): CatalogConnection {
+    const state = this.state;
+    if (state?.kind === 'writable' || (!canPersist && state?.kind === 'read-only')) return state;
+    const fileState = canPersist ? '' : catalogFileState(this.filePath);
+    if (!canPersist && state?.kind === 'detached' && state.fileState === fileState) return state;
+    const connection = canPersist ? this.openWritable() : this.openReader(fileState);
+    try {
+      closeCatalogConnection(state);
+    } catch (cause) {
+      closeCatalogConnection(connection);
+      throw cause;
     }
-    this.state?.client.close();
-    this.state = {
-      SQL,
-      client,
-      db: drizzle(client, { schema: globalCatalogSchema }),
-      fileState: fileStateOf(this.filePath),
-    };
-    return this.state;
+    this.state = connection;
+    registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
+    return connection;
+  }
+
+  private openWritable(): CatalogConnection {
+    const directory = path.dirname(this.filePath);
+    mkdirSync(directory, { recursive: true });
+    const existed = existsSync(this.filePath);
+    try {
+      const client = openHomeDatabase(this.filePath, (opening) => migrateIfNeeded(opening, path.join(directory, 'backups')));
+      return { kind: 'writable', client, db: drizzleSqlite(client, { schema: globalCatalogSchema }) };
+    } catch (cause) {
+      if (!existed) {
+        removeSqliteSidecars(this.filePath);
+        rmSync(this.filePath, { force: true });
+      }
+      throw cause;
+    }
+  }
+
+  private openReader(fileState: string): CatalogConnection {
+    if (!existsSync(this.filePath)) return openDetachedCatalog(openMemoryDatabase(), fileState);
+    const reader = openReadOnlyDatabase(this.filePath);
+    try {
+      if (!catalogNeedsMigration(reader)) return { kind: 'read-only', client: reader, db: drizzleSqlite(reader, { schema: globalCatalogSchema }) };
+      const detached = copyDetachedCatalog(reader, fileState);
+      reader.close();
+      return detached;
+    } catch (cause) {
+      reader.close();
+      throw cause;
+    }
   }
 }
 
@@ -1954,110 +1936,101 @@ const photoObservationMigrationRowSchema = z.object({
   media: z.literal('photo'),
 });
 
-const migrate = (client: Database, backupDirectory: string): boolean => {
-  client.run('CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER PRIMARY KEY)');
-  const currentVersion = readSchemaVersion(client);
+const catalogMigrationVersion = (client: SqliteClient): number => {
+  const currentVersion = hasCatalogTable(client, 'schema_meta') ? readSchemaVersion(client) : 0;
   if (currentVersion > GLOBAL_CATALOG_SCHEMA_VERSION) {
     throw new CatalogAppError(appError(
       'snapshot_incompatible',
       `Global catalog schema version ${String(currentVersion)} is newer than the supported version ${String(GLOBAL_CATALOG_SCHEMA_VERSION)}`,
     ));
   }
-  let migrated = false;
+  return currentVersion;
+};
+
+const hasCatalogTable = (client: SqliteClient, name: string): boolean =>
+  client.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [name]).length > 0;
+
+const catalogNeedsMigration = (client: SqliteClient, version = catalogMigrationVersion(client)): boolean =>
+  version < GLOBAL_CATALOG_SCHEMA_VERSION || !hasCatalogTable(client, 'people_pair_decisions')
+  || missingCatalogCollectionIndexes(client).length > 0;
+
+const migrateIfNeeded = (client: SqliteClient, backupDirectory: string): void => {
+  if (!catalogNeedsMigration(client)) return;
+  withSqliteTransaction(client, () => migrate(client, backupDirectory, catalogMigrationVersion(client)));
+};
+
+const migrate = (client: SqliteClient, backupDirectory: string, currentVersion: number): void => {
+  client.run('CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER PRIMARY KEY)');
   if (currentVersion < 1) {
     for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
-    migrated = true;
   }
   if (currentVersion < 2) {
     for (const statement of migrateGlobalCatalogSchemaSqlV2) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 3) {
     for (const statement of migrateGlobalCatalogSchemaSqlV3) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 4) {
     for (const statement of migrateGlobalCatalogSchemaSqlV4) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 5) {
     for (const statement of migrateGlobalCatalogSchemaSqlV5) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 6) {
     for (const statement of migrateGlobalCatalogSchemaSqlV6) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 7) {
     for (const statement of migrateGlobalCatalogSchemaSqlV7) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 8) {
     for (const statement of migrateGlobalCatalogSchemaSqlV8) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 9) {
     runV9Migration(client);
-    migrated = true;
   }
   if (currentVersion < 10) {
     for (const statement of migrateGlobalCatalogSchemaSqlV10) runMigrationStatement(client, statement);
-    rebuildSearchIndex(drizzle(client, { schema: globalCatalogSchema }), client);
-    migrated = true;
+    rebuildSearchIndex(drizzleSqlite(client, { schema: globalCatalogSchema }), client);
   }
   if (currentVersion < 11) {
     for (const statement of migrateGlobalCatalogSchemaSqlV11) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 12) {
     for (const statement of migrateGlobalCatalogSchemaSqlV12) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 13) {
     for (const statement of migrateGlobalCatalogSchemaSqlV13) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 14) {
     for (const statement of migrateGlobalCatalogSchemaSqlV14) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 15) {
-    runCatalogTransaction(client, () => {
-      normalizeStoredTagNames(client, { tags: 'tags', fileTags: 'file_tags', tagAliases: 'tag_aliases' });
-      rebuildSearchIndex(drizzle(client, { schema: globalCatalogSchema }), client);
-    });
-    migrated = true;
+    normalizeStoredTagNames(client, { tags: 'tags', fileTags: 'file_tags', tagAliases: 'tag_aliases' });
+    rebuildSearchIndex(drizzleSqlite(client, { schema: globalCatalogSchema }), client);
   }
   if (currentVersion < 16) {
     backupAndDeleteImportedPhotoObservations(client, backupDirectory);
-    migrated = true;
   }
   if (currentVersion < 17) {
     for (const statement of migrateGlobalCatalogSchemaSqlV17) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 18) {
     for (const statement of migrateGlobalCatalogSchemaSqlV18) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < 19) {
     client.run('CREATE INDEX IF NOT EXISTS idx_face_observations_person_fingerprint ON face_observations(person_id, fingerprint)');
     client.run('CREATE TABLE IF NOT EXISTS grid_thumbnail_state (output_path TEXT PRIMARY KEY, generation_version INTEGER NOT NULL, source_path TEXT NOT NULL, source_kind TEXT NOT NULL, is_primary INTEGER NOT NULL)');
     client.run('CREATE TABLE IF NOT EXISTS pending_face_crop_cleanup (crop_path TEXT PRIMARY KEY, person_id TEXT)');
-    migrated = true;
   }
-  if (currentVersion < 19 || client.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'people_pair_decisions'").length === 0) {
+  if (currentVersion < 19 || !hasCatalogTable(client, 'people_pair_decisions')) {
     for (const statement of migrateGlobalCatalogSchemaSqlV19) runMigrationStatement(client, statement);
-    migrated = true;
   }
   if (currentVersion < GLOBAL_CATALOG_SCHEMA_VERSION) {
     client.run('DELETE FROM schema_meta');
-    const db = drizzle(client, { schema: globalCatalogSchema });
+    const db = drizzleSqlite(client, { schema: globalCatalogSchema });
     db.insert(schemaMeta).values({ version: GLOBAL_CATALOG_SCHEMA_VERSION }).run();
-    migrated = true;
   }
-  if (ensureCatalogCollectionIndexes(client)) migrated = true;
-  return migrated;
+  for (const statement of missingCatalogCollectionIndexes(client)) client.run(statement);
 };
 
 const CATALOG_COLLECTION_INDEXES = [
@@ -2067,20 +2040,14 @@ const CATALOG_COLLECTION_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_files_collection_all_captured_desc ON files((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
 ] as const;
 
-const ensureCatalogCollectionIndexes = (client: Database): boolean => {
+const missingCatalogCollectionIndexes = (client: SqliteClient): string[] => {
   const existing = new Set((client.exec("SELECT name FROM sqlite_master WHERE type = 'index'")[0]?.values ?? [])
     .map((row) => stringValue(row[0])));
-  let changed = false;
-  for (const statement of CATALOG_COLLECTION_INDEXES) {
-    const name = statement.split(' ')[5] ?? '';
-    if (!existing.has(name)) changed = true;
-    client.run(statement);
-  }
-  return changed;
+  return CATALOG_COLLECTION_INDEXES.filter((statement) => !existing.has(statement.split(' ')[5] ?? ''));
 };
 
-const backupAndDeleteImportedPhotoObservations = (client: Database, backupDirectory: string): void => {
-  const db = drizzle(client, { schema: globalCatalogSchema });
+const backupAndDeleteImportedPhotoObservations = (client: SqliteClient, backupDirectory: string): void => {
+  const db = drizzleSqlite(client, { schema: globalCatalogSchema });
   const rows = photoObservationMigrationRowSchema.array().parse(
     db.select().from(faceObservations).where(eq(faceObservations.media, 'photo')).all(),
   );
@@ -2104,24 +2071,15 @@ const backupAndDeleteImportedPhotoObservations = (client: Database, backupDirect
     closeSync(descriptor);
   }
   renameSync(tempPath, backupPath);
-  runCatalogTransaction(client, () => {
-    db.delete(faceObservations).where(eq(faceObservations.media, 'photo')).run();
-  });
+  db.delete(faceObservations).where(eq(faceObservations.media, 'photo')).run();
 };
 
-const runV9Migration = (client: Database): void => {
-  client.run('BEGIN IMMEDIATE TRANSACTION');
-  try {
-    client.run('PRAGMA defer_foreign_keys = ON');
-    for (const statement of migrateGlobalCatalogSchemaSqlV9) client.run(statement);
-    client.run('COMMIT');
-  } catch (cause) {
-    client.run('ROLLBACK');
-    throw cause;
-  }
+const runV9Migration = (client: SqliteClient): void => {
+  client.run('PRAGMA defer_foreign_keys = ON');
+  for (const statement of migrateGlobalCatalogSchemaSqlV9) client.run(statement);
 };
 
-const runMigrationStatement = (client: Database, statement: string): void => {
+const runMigrationStatement = (client: SqliteClient, statement: string): void => {
   try {
     client.run(statement);
   } catch (cause) {
@@ -2130,35 +2088,56 @@ const runMigrationStatement = (client: Database, statement: string): void => {
   }
 };
 
-const readSchemaVersion = (client: Database): number => {
+const readSchemaVersion = (client: SqliteClient): number => {
   const result = client.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
   const value = result[0]?.values[0]?.[0];
   return typeof value === 'number' ? value : 0;
 };
 
-const persistDatabase = (databasePath: string, client: Database): void => {
-  const tempPath = `${databasePath}.tmp`;
-  const descriptor = openSync(tempPath, 'w');
+const closeCatalogConnection = (state: CatalogConnection | null): void => {
+  if (state === null) return;
   try {
-    writeFileSync(descriptor, client.export());
-    fsyncSync(descriptor);
+    state.client.close();
   } finally {
-    closeSync(descriptor);
+    if (state.kind === 'detached' && state.directory !== undefined) rmSync(state.directory, { recursive: true, force: true });
   }
-  renameSync(tempPath, databasePath);
 };
 
-const fileStateOf = (databasePath: string): FileState => {
+const openDetachedCatalog = (client: SqliteClient, fileState: string, directory?: string): CatalogConnection => {
+  const state: CatalogConnection = {
+    kind: 'detached', client, fileState, db: drizzleSqlite(client, { schema: globalCatalogSchema }),
+    ...(directory === undefined ? {} : { directory }),
+  };
   try {
-    const stats = statSync(databasePath);
-    return { mtimeMs: stats.mtimeMs, size: stats.size };
-  } catch {
-    return { mtimeMs: 0, size: 0 };
+    migrateIfNeeded(client, directory === undefined ? '' : path.join(directory, 'backups'));
+    return state;
+  } catch (cause) {
+    closeCatalogConnection(state);
+    throw cause;
   }
 };
 
-const sameFileState = (left: FileState, right: FileState): boolean =>
-  left.mtimeMs === right.mtimeMs && left.size === right.size;
+const copyDetachedCatalog = (reader: SqliteClient, fileState: string): CatalogConnection => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'avc-global-catalog-'));
+  const copy = path.join(directory, dbFileName);
+  try {
+    snapshotSqlite(reader, copy);
+    return openDetachedCatalog(openHomeDatabase(copy), fileState, directory);
+  } catch (cause) {
+    rmSync(directory, { recursive: true, force: true });
+    throw cause;
+  }
+};
+
+const catalogFileState = (databasePath: string): string => [databasePath, `${databasePath}-wal`].map((file) => {
+  try {
+    const { ino, size, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
+    return [ino, size, mtimeNs, ctimeNs].map(String).join(':');
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return '';
+    throw cause;
+  }
+}).join('|');
 
 const globalCatalogPath = (home: string): string => path.join(home, dbDirectoryName, dbFileName);
 
@@ -2537,7 +2516,7 @@ const faceNamesForFingerprint = (db: GlobalDrizzle, fingerprint: string): string
   return [...names].sort((left, right) => left.localeCompare(right));
 };
 
-const syncSearchDocument = (db: GlobalDrizzle, client: Database, fingerprint: string): void => {
+const syncSearchDocument = (db: GlobalDrizzle, client: SqliteClient, fingerprint: string): void => {
   const file = db.select().from(files).where(eq(files.fingerprint, fingerprint)).get();
   if (file === undefined) {
     deleteSearchDocument(client, fingerprint);
@@ -2597,14 +2576,14 @@ const syncSearchDocument = (db: GlobalDrizzle, client: Database, fingerprint: st
   );
 };
 
-const deleteSearchDocument = (client: Database, fingerprint: string): void => {
+const deleteSearchDocument = (client: SqliteClient, fingerprint: string): void => {
   const docid = searchDocumentId(client, fingerprint);
   if (docid === null) return;
   client.run('DELETE FROM search_documents_fts WHERE docid = $docid', { $docid: docid });
   client.run('DELETE FROM search_documents WHERE docid = $docid', { $docid: docid });
 };
 
-const rebuildSearchIndex = (db: GlobalDrizzle, client: Database): { indexed: number } => {
+const rebuildSearchIndex = (db: GlobalDrizzle, client: SqliteClient): { indexed: number } => {
   client.run('DELETE FROM search_documents_fts');
   client.run('DELETE FROM search_documents');
   const fileRows = db.select().from(files).all();
@@ -2612,7 +2591,7 @@ const rebuildSearchIndex = (db: GlobalDrizzle, client: Database): { indexed: num
   return { indexed: fileRows.length };
 };
 
-const catalogRootRelocationPlan = (client: Database, input: RootRelocationInput): {
+const catalogRootRelocationPlan = (client: SqliteClient, input: RootRelocationInput): {
   stats: CatalogRootRelocationStats;
   driveRuns: { runId: string; root: string }[];
   gridThumbnails: { fromOutputPath: string; outputPath: string; sourcePath: string }[];
@@ -2643,25 +2622,13 @@ const catalogRootRelocationPlan = (client: Database, input: RootRelocationInput)
   };
 };
 
-const runCatalogTransaction = <T>(client: Database, operation: () => T): T => {
-  client.run('BEGIN TRANSACTION');
-  try {
-    const value = operation();
-    client.run('COMMIT');
-    return value;
-  } catch (cause) {
-    client.run('ROLLBACK');
-    throw cause;
-  }
-};
-
-const searchDocumentId = (client: Database, fingerprint: string): number | null => {
+const searchDocumentId = (client: SqliteClient, fingerprint: string): number | null => {
   const result = client.exec('SELECT docid FROM search_documents WHERE fingerprint = $fingerprint', { $fingerprint: fingerprint });
   const value = result[0]?.values[0]?.[0];
   return typeof value === 'number' ? value : null;
 };
 
-const searchRowFromValues = (row: SqlValue[], rankingTerms: readonly string[]): CatalogSearchRow => {
+const searchRowFromValues = (row: SqliteValue[], rankingTerms: readonly string[]): CatalogSearchRow => {
   const fileName = stringValue(row[2]);
   const finalName = nullableStringValue(row[3]);
   const description = nullableStringValue(row[4]);
@@ -2703,7 +2670,7 @@ const searchRowFromValues = (row: SqlValue[], rankingTerms: readonly string[]): 
   };
 };
 
-const searchPlaceFromValues = (row: SqlValue[]): CatalogPlace | null => {
+const searchPlaceFromValues = (row: SqliteValue[]): CatalogPlace | null => {
   const name = nullableStringValue(row[18]);
   if (name === null) return null;
   return {
@@ -2759,7 +2726,7 @@ const SEARCH_COLUMNS_UNMATCHED = SEARCH_ROW_COLUMNS.replace('__SNIPPET__', `''`)
 
 interface SearchWhereClause {
   sql: string;
-  params: Record<string, SqlValue>;
+  params: Record<string, SqliteValue>;
 }
 
 const buildSearchFilterClauses = (filters: CatalogSearchFilters): SearchWhereClause[] => {
@@ -2768,7 +2735,7 @@ const buildSearchFilterClauses = (filters: CatalogSearchFilters): SearchWhereCla
   filters.tagTermSets.forEach((termSet, setIndex) => {
     if (termSet.length === 0) return;
     const placeholders = termSet.map((_, termIndex) => `$tagSet${String(setIndex)}_${String(termIndex)}`);
-    const params: Record<string, SqlValue> = {};
+    const params: Record<string, SqliteValue> = {};
     termSet.forEach((term, termIndex) => {
       params[`$tagSet${String(setIndex)}_${String(termIndex)}`] = term;
     });
@@ -2787,7 +2754,7 @@ const buildSearchFilterClauses = (filters: CatalogSearchFilters): SearchWhereCla
 
   if (filters.personIds.length > 0) {
     const placeholders = filters.personIds.map((_, index) => `$person${String(index)}`);
-    const params: Record<string, SqlValue> = {};
+    const params: Record<string, SqliteValue> = {};
     filters.personIds.forEach((personId, index) => {
       params[`$person${String(index)}`] = personId;
     });
@@ -2830,7 +2797,7 @@ const buildSearchFilterClauses = (filters: CatalogSearchFilters): SearchWhereCla
 
   if (filters.excludeFolderIds.length > 0) {
     const placeholders = filters.excludeFolderIds.map((_, index) => `$excludedFolder${String(index)}`);
-    const params: Record<string, SqlValue> = {};
+    const params: Record<string, SqliteValue> = {};
     filters.excludeFolderIds.forEach((folderId, index) => {
       params[`$excludedFolder${String(index)}`] = folderId;
     });
@@ -2853,7 +2820,7 @@ const buildSearchFilterClauses = (filters: CatalogSearchFilters): SearchWhereCla
 
 const combineSearchWhere = (base: string | null, clauses: readonly SearchWhereClause[]): SearchWhereClause => {
   const conditions = [...(base === null ? [] : [base]), ...clauses.map((clause) => `(${clause.sql})`)];
-  const params = clauses.reduce<Record<string, SqlValue>>((accumulated, clause) => ({ ...accumulated, ...clause.params }), {});
+  const params = clauses.reduce<Record<string, SqliteValue>>((accumulated, clause) => ({ ...accumulated, ...clause.params }), {});
   return { sql: conditions.length === 0 ? '1=1' : conditions.join(' AND '), params };
 };
 
@@ -2923,11 +2890,11 @@ const insertRankedMatch = (
 };
 
 const collectRankedFingerprints = (input: {
-  client: Database;
+  client: SqliteClient;
   sql: string;
-  params: Record<string, SqlValue>;
+  params: Record<string, SqliteValue>;
   maxRows: number;
-  rank: (row: SqlValue[]) => RankedMatch;
+  rank: (row: SqliteValue[]) => RankedMatch;
   compare: (left: RankedMatch, right: RankedMatch) => number;
 }): { total: number; fingerprints: string[] } => {
   const statement = input.client.prepare(input.sql, input.params);
@@ -2944,7 +2911,7 @@ const collectRankedFingerprints = (input: {
   return { total, fingerprints: matches.map((match) => match.fingerprint) };
 };
 
-const locationRowFromValues = (row: SqlValue[]): CatalogLocationRow | null => {
+const locationRowFromValues = (row: SqliteValue[]): CatalogLocationRow | null => {
   const lat = nullableNumberValue(row[3]);
   const lon = nullableNumberValue(row[4]);
   if (lat === null || lon === null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
@@ -2978,7 +2945,7 @@ const locationRowFromValues = (row: SqlValue[]): CatalogLocationRow | null => {
   };
 };
 
-const geoBackfillCandidateFromValues = (row: SqlValue[]): GeoBackfillCandidate => ({
+const geoBackfillCandidateFromValues = (row: SqliteValue[]): GeoBackfillCandidate => ({
   fingerprint: stringValue(row[0]),
   folderId: stringValue(row[1]),
   folderPath: stringValue(row[2]),
@@ -3022,16 +2989,16 @@ const weightedSearchScore = (
   return score;
 };
 
-const stringValue = (value: SqlValue | undefined): string => typeof value === 'string' ? value : '';
+const stringValue = (value: SqliteValue | undefined): string => typeof value === 'string' ? value : '';
 
-const nullableStringValue = (value: SqlValue | undefined): string | null => {
+const nullableStringValue = (value: SqliteValue | undefined): string | null => {
   if (value === null || value === undefined) return null;
   return typeof value === 'string' ? value : null;
 };
 
-const nullableNumberValue = (value: SqlValue | undefined): number | null => typeof value === 'number' ? value : null;
+const nullableNumberValue = (value: SqliteValue | undefined): number | null => typeof value === 'number' ? value : null;
 
-const numberValue = (value: SqlValue | undefined): number => z.number().int().nonnegative().parse(value);
+const numberValue = (value: SqliteValue | undefined): number => z.number().int().nonnegative().parse(value);
 
 const uniqueFingerprints = (rows: readonly (typeof faceObservations.$inferSelect)[]): string[] =>
   [...new Set(rows.map((row) => row.fingerprint))].sort((left, right) => left.localeCompare(right));
@@ -3071,42 +3038,15 @@ const centroidFor = (embeddings: readonly (readonly number[])[]): number[] => {
   return mean.map((value) => value / magnitude);
 };
 
-const sqlJsWasmConfig = (): { locateFile: (file: string) => string } | undefined => {
-  const wasmPath = findSqlJsWasmPath();
-  return wasmPath === null ? undefined : { locateFile: () => wasmPath };
-};
-
-const findSqlJsWasmPath = (): string | null => {
-  const bundled = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sql-wasm.wasm');
-  if (existsSync(bundled)) return bundled;
-  const resourcesPath = process.resourcesPath;
-  if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
-    const packaged = [
-      path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
-      path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'sql.js', 'sql-wasm.wasm'),
-    ].find((candidate) => existsSync(candidate));
-    if (packaged !== undefined) return packaged;
-  }
-  try {
-    const require = createRequire(import.meta.url);
-    const moduleDirectory = path.dirname(require.resolve('sql.js'));
-    const candidates = [
-      path.join(moduleDirectory, 'sql-wasm.wasm'),
-      path.join(moduleDirectory, 'dist', 'sql-wasm.wasm'),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? null;
-  } catch {
-    return null;
-  }
-};
-
-const failure = <T>(cause: unknown): Result<T, AppError> => {
-  if (cause instanceof CatalogAppError) return { ok: false, error: cause.appError };
+const catalogError = (cause: unknown): AppError => {
+  if (cause instanceof CatalogAppError) return cause.appError;
   const message = cause instanceof Error ? cause.message : 'Global catalog operation failed';
-  return { ok: false, error: appError('internal', message, cause) };
+  return appError('internal', message, cause);
 };
 
-const pendingCropPaths = (client: Database, personId?: string): string[] => {
+const failure = <T>(cause: unknown): Result<T, AppError> => ({ ok: false, error: catalogError(cause) });
+
+const pendingCropPaths = (client: SqliteClient, personId?: string): string[] => {
   const statement = client.prepare(`SELECT crop_path FROM pending_face_crop_cleanup${personId === undefined ? '' : ' WHERE person_id = ?'}`);
   try {
     if (personId !== undefined) statement.bind([personId]);

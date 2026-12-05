@@ -145,10 +145,11 @@ export const runRestore = async (
       preRestoreArchivePaths: preRestore.value.archivePaths,
     });
     if (!marker.ok) return marker;
-    await deps.photos.dispose();
-    await deps.globalCatalog.dispose();
+    const photosClosed = await deps.photos.dispose();
+    const catalogClosed = await deps.globalCatalog.dispose();
+    if (!photosClosed.ok || !catalogClosed.ok) return restoreIncomplete();
     for (const entry of plan) {
-      const moved = await stageAndSwapRestoredFile(deps.fs, entry.restoredPath, entry.livePath);
+      const moved = await stageAndSwapRestoredFile(deps.fs, entry.restoredPath, entry.livePath, entry.archivePath);
       if (!moved.ok) return restoreIncomplete();
     }
     const previous = await deps.state.read();
@@ -193,11 +194,11 @@ export const performRestoreStartupRecovery = async (
     for (const file of parsed.data.restoredFiles) {
       const backupPath = deps.fs.join(parsed.data.preRestoreDirectory, ...file.archivePath.split('/'));
       if (preRestorePaths.has(file.archivePath)) {
-        const parent = await deps.fs.ensureDirectory(deps.fs.dirname(file.livePath));
-        if (!parent.ok) return parent;
-        const copied = await deps.fs.copyFile(backupPath, file.livePath);
-        if (!copied.ok) return copied;
+        const restored = await stageAndSwapRestoredFile(deps.fs, backupPath, file.livePath, file.archivePath);
+        if (!restored.ok) return restored;
       } else {
+        const sidecars = await deleteDatabaseSidecars(deps.fs, file.livePath, file.archivePath);
+        if (!sidecars.ok) return sidecars;
         const deleted = await deps.fs.deleteFile(file.livePath);
         if (!deleted.ok) return deleted;
       }
@@ -372,10 +373,20 @@ const restorePlan = (
       : [{ archivePath: file.path, restoredPath: fs.join(extractedDirectory, ...file.path.split('/')), livePath }];
   });
 
+const deleteDatabaseSidecars = async (fs: FileSystemPort, databasePath: string, archivePath: string): Promise<Result<void, AppError>> => {
+  if (archivePath !== 'catalog.db' && archivePath !== 'photos.db') return ok(undefined);
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    const removed = await fs.deleteFile(`${databasePath}${suffix}`);
+    if (!removed.ok) return removed;
+  }
+  return ok(undefined);
+};
+
 const stageAndSwapRestoredFile = async (
   fs: FileSystemPort,
   restoredPath: string,
   livePath: string,
+  archivePath: string,
 ): Promise<Result<void, AppError>> => {
   const parentPath = fs.dirname(livePath);
   const parent = await fs.ensureDirectory(parentPath);
@@ -387,6 +398,11 @@ const stageAndSwapRestoredFile = async (
   if (!fileSynced.ok) {
     await fs.deleteFile(stagedPath);
     return fileSynced;
+  }
+  const sidecars = await deleteDatabaseSidecars(fs, livePath, archivePath);
+  if (!sidecars.ok) {
+    await fs.deleteFile(stagedPath);
+    return sidecars;
   }
   const renamed = await fs.renamePath(stagedPath, livePath);
   if (renamed.ok) {

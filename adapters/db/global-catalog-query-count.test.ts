@@ -1,31 +1,17 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-import type initSqlJs from 'sql.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { CatalogFolder } from '@core/domain/index.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
-const counter = vi.hoisted(() => ({ prepared: 0 }));
+import { SqlJsGlobalCatalogStore } from './global-catalog.js';
+import { observeSqliteQueries, type CapturedStatement } from './test-support/sqlite-queries.js';
 
-vi.mock('sql.js', async () => {
-  const actual = await vi.importActual<{ default: typeof initSqlJs }>('sql.js');
-  return {
-    default: async (config: Parameters<typeof actual.default>[0]) => {
-      const SQL = await actual.default(config);
-      const prepare = SQL.Database.prototype.prepare;
-      SQL.Database.prototype.prepare = function patched(this: InstanceType<typeof SQL.Database>, ...args: [string]) {
-        counter.prepared += 1;
-        return prepare.apply(this, args);
-      };
-      return SQL;
-    },
-  };
-});
+const queries: CapturedStatement[] = [];
 
-const { SqlJsGlobalCatalogStore } = await import('./global-catalog.js');
+beforeEach(() => observeSqliteQueries(queries));
 
 const tempRoots: string[] = [];
 
@@ -89,6 +75,7 @@ const fill = async (
 
 describe('listFolderRecords query count', () => {
   afterEach(async () => {
+  vi.restoreAllMocks();
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
   });
@@ -99,12 +86,12 @@ describe('listFolderRecords query count', () => {
     await fill(store, small, 10);
     await fill(store, large, 500);
 
-    counter.prepared = 0;
+    queries.length = 0;
     const smallRecords = await store.listFolderRecords(small.folderId);
-    const smallQueries = counter.prepared;
-    counter.prepared = 0;
+    const smallQueries = queries.length;
+    queries.length = 0;
     const largeRecords = await store.listFolderRecords(large.folderId);
-    const largeQueries = counter.prepared;
+    const largeQueries = queries.length;
 
     expect(largeQueries).toBe(smallQueries);
     expect(largeQueries).toBeLessThanOrEqual(10);
@@ -122,17 +109,17 @@ describe('listFolderRecords query count', () => {
     const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
     await fill(store, small, 10);
 
-    counter.prepared = 0;
+    queries.length = 0;
     await store.listAnalyzedFileLocations(['drive-small-fp-0001']);
-    const singleFingerprintQueries = counter.prepared;
-    counter.prepared = 0;
+    const singleFingerprintQueries = queries.length;
+    queries.length = 0;
     const result = await store.listAnalyzedFileLocations([
       'drive-small-fp-0009',
       'drive-small-fp-0001',
       'drive-small-fp-0009',
       'not-indexed',
     ]);
-    const batchedQueries = counter.prepared;
+    const batchedQueries = queries.length;
 
     expect(batchedQueries).toBe(singleFingerprintQueries);
     expect(batchedQueries).toBeLessThanOrEqual(4);

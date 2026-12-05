@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, unlinkSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
+import { openReadOnlyDatabase } from '@adapters/db/sqlite-client.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
@@ -96,8 +96,7 @@ describe('backup run pipeline', () => {
     expect(existsSync(crop)).toBe(false);
     const catalog = prepared.value.entries.find((item) => item.archivePath === 'catalog.db');
     if (catalog === undefined) throw new Error('Missing snapshot');
-    const sql = await initSqlJs();
-    const snapshot = new sql.Database(readFileSync(catalog.sourcePath));
+    const snapshot = openReadOnlyDatabase(catalog.sourcePath);
     try {
       expect(snapshot.exec('SELECT crop_path FROM face_observations')[0]?.values).toEqual([[crop]]);
     } finally {

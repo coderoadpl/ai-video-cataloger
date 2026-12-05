@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
+import { openReadOnlyDatabase } from './sqlite-client.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GLOBAL_CATALOG_SCHEMA_VERSION, type CatalogFolder } from '@core/domain/index.js';
@@ -35,11 +35,18 @@ describe('backup database snapshots', () => {
     const result = await store.snapshotTo(target);
 
     expect(result).toEqual({ ok: true, value: { sizeBytes: expect.any(Number), schemaVersion: GLOBAL_CATALOG_SCHEMA_VERSION } });
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(await readFile(target));
-    expect(client.exec('SELECT COUNT(*) FROM folders')[0]?.values[0]?.[0]).toBe(25);
-    expect(client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0]).toBe('ok');
-    client.close();
+    const client = openReadOnlyDatabase(target);
+    try {
+      expect(client.journalMode).toBe('delete');
+      expect(client.exec('SELECT COUNT(*) FROM folders')[0]?.values[0]?.[0]).toBe(25);
+      expect(client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0]).toBe('ok');
+    } finally {
+      client.close();
+    }
+    const repeated = path.join(home, 'staging', 'repeated.db');
+    expect(await store.snapshotTo(repeated)).toEqual(result);
+    expect(await readFile(repeated)).toEqual(await readFile(target));
+    expect(await store.dispose()).toMatchObject({ ok: true });
   });
 
   it('waits for a live writer lease and snapshots after it is released', async () => {

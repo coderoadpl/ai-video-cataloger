@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import initSqlJs, { type Database } from 'sql.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -21,7 +21,8 @@ import {
 
 import type { CatalogSearchFilters } from '@core/server/ports.js';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
+import { SqlJsGlobalCatalogStore, type GlobalCatalogAdapterOptions } from './global-catalog.js';
+import { SqliteClient, openHomeDatabase, openReadOnlyDatabase } from './sqlite-client.js';
 import {
   createGlobalCatalogSchemaSqlV1,
   migrateGlobalCatalogSchemaSqlV2,
@@ -38,6 +39,29 @@ import {
 } from './global-catalog-schema.js';
 
 const tempRoots: string[] = [];
+const stores: SqlJsGlobalCatalogStore[] = [];
+
+const createStore = (options: GlobalCatalogAdapterOptions): SqlJsGlobalCatalogStore => {
+  const store = new SqlJsGlobalCatalogStore(options);
+  stores.push(store);
+  return store;
+};
+
+const catalogPath = (home: string): string => path.join(home, '.ai-video-cataloger', 'catalog.db');
+
+const createLegacyCatalog = async (home: string): Promise<SqliteClient> => {
+  const databasePath = catalogPath(home);
+  await mkdir(path.dirname(databasePath), { recursive: true });
+  return new SqliteClient(databasePath, false);
+};
+
+const failCheckpoints = () => {
+  const original = SqliteClient.prototype.exec;
+  return vi.spyOn(SqliteClient.prototype, 'exec').mockImplementation(function (this: SqliteClient, ...args) {
+    if (args[0] === 'PRAGMA wal_checkpoint(TRUNCATE)') throw new Error('Injected checkpoint failure');
+    return original.apply(this, args);
+  });
+};
 
 const NO_SEARCH_FILTERS: CatalogSearchFilters = {
   tagTermSets: [],
@@ -92,30 +116,30 @@ describe('SqlJsGlobalCatalogStore', () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    for (const store of stores.splice(0).reverse()) await store.dispose();
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
   });
 
   it.each([18, 19])('W99 A1 upgrades v%s losslessly and opens twice', async (version) => {
     const home = await tempHome();
-    const seed = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const seed = createStore({ homeDirectory: home });
     await seed.upsertFolder(folder);
     await seed.upsertFile(file);
     const databasePath = seed.databasePath();
     await seed.dispose();
-    const SQL = await initSqlJs();
-    const before = new SQL.Database(await readFile(databasePath));
+
+    const before = openHomeDatabase(databasePath);
     before.run('DROP TABLE IF EXISTS people_pair_decisions');
     before.run('UPDATE schema_meta SET version = ?', [version]);
     const tables = ['folders', 'files', 'analyses', 'tags', 'file_tags', 'tag_aliases', 'drive_runs', 'people', 'face_observations', 'face_index_state', 'analysis_configs', 'search_documents', 'grid_thumbnail_state', 'pending_face_crop_cleanup'];
     const snapshot = snapshotAllTables(before, tables);
-    await writeFile(databasePath, before.export());
     before.close();
     for (let opening = 0; opening < 2; opening += 1) {
-      const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+      const store = createStore({ homeDirectory: home });
       expect((await store.counts()).ok).toBe(true);
       expect((await store.dispose()).ok).toBe(true);
-      const after = new SQL.Database(await readFile(databasePath));
+      const after = openReadOnlyDatabase(databasePath);
       try {
         expect(after.exec('SELECT * FROM people_pair_decisions')).toEqual([]);
         expect(after.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[19]]);
@@ -125,7 +149,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('W99 A1 normalizes upserts, selects the latest user row and deletes either anchor', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     for (const [obsId, personId] of [['a', 'pa'], ['b', null], ['c', 'pa'], ['d', null]]) {
       if (obsId === undefined || obsId === null || personId === undefined) continue;
       await store.upsertFaceObservation({ obsId, fingerprint: obsId, personId, kind: 'face', media: 'video', frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding: Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0), quality: 0.9, cropPath: null });
@@ -147,7 +171,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('W99 A5 refreshes decision person columns inside replacement and retains unassigned anchors', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     await store.upsertPerson({ personId: 'old', displayName: null, kind: 'face', createdAt: '2026-01-01T00:00:00.000Z', centroid: embedding, exemplarCount: 2 });
     for (const obsId of ['a', 'b']) await store.upsertFaceObservation({ obsId, fingerprint: obsId, kind: 'face', media: 'video', frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding, quality: 0.9, personId: 'old', cropPath: null });
@@ -159,7 +183,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it.each(['forget-person', 'delete-photo', 'forget-video', 'purge', 'hide'])('W99 A6 maintains decisions during %s', async (action) => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     await store.upsertFolder(folder);
     for (const id of ['a', 'b', 'c', 'd']) {
@@ -181,7 +205,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('W99 A6 rekeys merges and invalidates only different rows made equal by this merge', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     for (const personId of ['a', 'b', 'c']) await store.upsertPerson({ personId, displayName: null, kind: 'face', createdAt: '2026-01-01T00:00:00.000Z', centroid: Array.from({ length: 128 }, () => 0), exemplarCount: 0 });
     for (const [obsId, personId] of [['o-a', 'a'], ['o-b', 'b'], ['o-c', 'c'], ['old-mixed-a', 'b'], ['old-mixed-b', 'b']] as const) {
       await store.upsertFaceObservation({ obsId, fingerprint: obsId, personId, kind: 'face', media: 'video', frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding: Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0), quality: 0.9, cropPath: null });
@@ -199,7 +223,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('FPR-003 invalidates merge contradictions through observation ownership despite stale cached IDs', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     const observations = ['a', 'b'].map((id) => ({ obsId: id, fingerprint: id, personId: null, kind: 'face' as const, media: 'video' as const, frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding, quality: 0.9, cropPath: null }));
     for (const observation of observations) {
@@ -215,7 +239,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('FPR-003 refreshes both decision endpoints on assignment and invalidates a newly contradictory merge', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     for (const id of ['a', 'b']) {
       await store.upsertPerson({ personId: id, displayName: null, kind: 'face', createdAt: '2026-01-01T00:00:00.000Z', centroid: embedding, exemplarCount: 1 });
@@ -231,7 +255,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it.each(['missing', 'reassigned'])('FPR-006 rejects a decision whose selected anchor is %s', async (change) => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     for (const id of ['a', 'b']) await store.upsertFaceObservation({ obsId: id, fingerprint: id, personId: id, kind: 'face', media: 'video', frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding, quality: 0.9, cropPath: null });
     if (change === 'missing') await store.deleteFaceObservationsForFile('a');
@@ -242,7 +266,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('PE03 defers competing flushes and serializes unrelated batches', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertFolder(folder);
     let enter = (): void => {};
     const entered = new Promise<void>((resolve) => { enter = resolve; });
@@ -276,7 +300,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('PE02 atomically updates centroids without overwriting names or recreating deleted people', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertPerson(personFor('person-a', 1));
     await store.setPersonName('person-a', 'Renamed');
     expect((await store.updatePersonCentroid('person-a', Array.from({ length: 128 }, () => 0.2))).ok).toBe(true);
@@ -289,12 +313,12 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('PE07 retains pending crop cleanup across deletion retries and reopening', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertPerson(personFor('person-a', 1));
     await store.upsertFaceObservation({ ...observationFor('obs-a', 'fp-a', 'person-a'), cropPath: 'faces/obs/fp-a/crop.jpg' });
     await store.forgetPerson('person-a');
     await store.dispose();
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     expect(await reopened.forgetPerson('person-a')).toMatchObject({ ok: true, value: { cropPaths: ['faces/obs/fp-a/crop.jpg'] } });
     expect(await reopened.purgeFaces()).toMatchObject({ ok: true, value: { cropPaths: ['faces/obs/fp-a/crop.jpg'] } });
     await reopened.completeFaceCropCleanup('faces/obs/fp-a/crop.jpg');
@@ -303,7 +327,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('PE04 rebuilds search for both sides when a merge carries a name', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFile({ ...file, fingerprint: 'target-file' });
@@ -313,33 +337,33 @@ describe('SqlJsGlobalCatalogStore', () => {
     await store.upsertFaceObservation(observationFor('target-obs', 'target-file', 'target'));
     expect(await store.mergePeople({ fromPersonId: 'source', toPersonId: 'target' })).toMatchObject({ ok: true, value: { affectedFingerprints: expect.arrayContaining([file.fingerprint, 'target-file']) } });
     await store.flush();
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(await readFile(store.databasePath()));
+
+    const client = openReadOnlyDatabase(store.databasePath());
     expect(client.exec("SELECT tags_text FROM search_documents WHERE fingerprint = 'target-file'")[0]?.values[0]?.[0]).toContain('source');
     client.close();
     await store.dispose();
   });
 
   it('PE05 rebuilds search when a deterministic cluster keeps its id but loses its name', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertPerson(personFor('person-a', 1));
     await store.upsertFaceObservation(observationFor('obs-a', file.fingerprint, 'person-a'));
     expect(await store.replaceFaceClustering({ people: [{ ...personFor('person-a', 1), displayName: null }], assignments: [{ obsId: 'obs-a', personId: 'person-a' }] })).toMatchObject({ ok: true, value: { observationsReassigned: 0, affectedFingerprints: [file.fingerprint] } });
     await store.flush();
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(await readFile(store.databasePath()));
+
+    const client = openReadOnlyDatabase(store.databasePath());
     expect(client.exec('SELECT tags_text FROM search_documents')[0]?.values[0]?.[0]).not.toContain('person-a');
     client.close();
     await store.dispose();
   });
 
   it('PE14 computes status without selecting observation payloads', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertFaceObservation(observationFor('obs-a', 'fp-a', null));
-    const SQL = await initSqlJs();
-    const prepare = vi.spyOn(SQL.Database.prototype, 'prepare');
+
+    const prepare = vi.spyOn(SqliteClient.prototype, 'prepare');
     expect(await store.faceStatus()).toMatchObject({ ok: true, value: { observations: 1, unassignedObservations: 1 } });
     expect(prepare.mock.calls.map(([sql]) => sql).filter((sql) => /select.*(?:embedding|bbox_json).*face_observations/iu.test(sql))).toEqual([]);
     prepare.mockRestore();
@@ -347,7 +371,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('CP-04 aggregates visible distinct files with stable fallback order', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertPerson({ ...personFor('person-a', 2), displayName: null });
     await store.upsertFaceObservation({ ...observationFor('obs-a', 'photo-a', 'person-a'), media: 'photo' });
     await store.upsertFaceObservation({ ...observationFor('obs-b', 'photo-b', 'person-a'), media: 'photo' });
@@ -357,24 +381,24 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('CAT-06 reads and durably removes thumbnail provenance for rename cleanup', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const state = { outputPath: 'old.grid.jpg', generationVersion: 1, sourcePath: 'old.mp4', sourceKind: 'video', primary: true } as const;
     await store.recordGridThumbnail(state);
     expect(await store.getGridThumbnail(state.outputPath)).toEqual(ok(state));
     expect(await store.deleteGridThumbnail(state.outputPath)).toEqual(ok(undefined));
     await store.dispose();
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     expect(await reopened.getGridThumbnail(state.outputPath)).toEqual(ok(null));
     await reopened.dispose();
   });
 
   it('CP-07 persists generation provenance and returns only missing, stale or fallback thumbnails', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.recordGridThumbnail({ outputPath: 'current.jpg', generationVersion: 1, sourcePath: 'frame.jpg', sourceKind: 'frame', primary: true });
     await store.recordGridThumbnail({ outputPath: 'fallback.jpg', generationVersion: 1, sourcePath: 'video.mp4', sourceKind: 'video', primary: false });
     await store.dispose();
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     expect(await reopened.listGridThumbnailCandidates(['current.jpg', 'fallback.jpg', 'missing.jpg'], 1)).toEqual(ok(['fallback.jpg', 'missing.jpg']));
     expect(await reopened.listGridThumbnailCandidates(['current.jpg'], 2)).toEqual(ok(['current.jpg']));
     await reopened.upsertFolder(folder);
@@ -384,7 +408,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 
   it('PE03 keeps a competing ordinary write outside a rolled-back batch', async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome() });
+    const store = createStore({ homeDirectory: await tempHome() });
     await store.upsertFolder(folder);
     const write = store.upsertFile(file);
     const batch = store.withBatch(async () => {
@@ -400,7 +424,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   it('PE03 suspends an armed auto-flush timer throughout an asynchronous batch', async () => {
     vi.useFakeTimers();
     let persisted = 0;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: await tempHome(), onPersist: () => { persisted += 1; } });
+    const store = createStore({ homeDirectory: await tempHome(), onPersist: () => { persisted += 1; } });
     await store.upsertFolder(folder);
     const result = await store.withBatch(async () => {
       await store.upsertFile(file);
@@ -415,7 +439,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('migrates a fresh database and persists upserts across reopen', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect(store.databasePath()).toBe(path.join(home, '.ai-video-cataloger', 'catalog.db'));
 
     expect((await store.upsertFolder(folder)).ok).toBe(true);
@@ -430,7 +454,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     })).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value).toEqual({ folders: 1, files: 1, analyses: 1 });
 
@@ -448,7 +472,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('excludes hidden files from default search, map locations, and facets', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const hiddenFile: CatalogFile = {
       ...file,
       fingerprint: 'fp-hidden',
@@ -502,7 +526,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('stores variants independently and resolves explicit, folder-default, and newest selection', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     const firstDescriptor = configDescriptorSchema.parse({
@@ -612,7 +636,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('commits variant batches atomically and refreshes search after the final selection', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     const descriptor = configDescriptorSchema.parse({
@@ -656,7 +680,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect(committed.ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const search = await reopened.search({
       match: 'batchonly*',
       rankingTerms: ['batchonly'],
@@ -681,7 +705,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       hostname: 'host-a',
     });
 
-    const second = new SqlJsGlobalCatalogStore({
+    const second = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: (pid) => pid === 123456,
@@ -704,7 +728,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       startedAt: '2026-01-01T00:00:00.000Z',
       hostname: hostname(),
     });
-    const store = new SqlJsGlobalCatalogStore({
+    const store = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => false,
@@ -721,7 +745,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     await mkdir(path.dirname(lockPath(home)), { recursive: true });
     await writeFile(lockPath(home), '', 'utf8');
-    const store = new SqlJsGlobalCatalogStore({
+    const store = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -739,7 +763,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     await mkdir(path.dirname(lockPath(home)), { recursive: true });
     await writeFile(lockPath(home), '{ not json', 'utf8');
 
-    expect(() => new SqlJsGlobalCatalogStore({
+    expect(() => createStore({
       homeDirectory: home,
       processName: 'gui',
       lockMode: 'eager',
@@ -755,7 +779,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       startedAt: '2026-01-01T00:00:00.000Z',
       hostname: `${hostname()}-other-machine`,
     });
-    const store = new SqlJsGlobalCatalogStore({
+    const store = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => false,
@@ -772,7 +796,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('reports a lazy store with no lock file as writable', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({
+    const store = createStore({
       homeDirectory: home,
       processName: 'cli',
     });
@@ -792,7 +816,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       startedAt: '2026-01-01T00:00:00.000Z',
       hostname: hostname(),
     });
-    const reader = new SqlJsGlobalCatalogStore({
+    const reader = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -813,7 +837,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       hostname: hostname(),
     };
     let created = false;
-    const store = new SqlJsGlobalCatalogStore({
+    const store = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -844,7 +868,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('recomputes person exemplar counts and prunes empty persons when a file loses its faces', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFile({ ...file, fingerprint: 'fp-second', fileName: 'second.mp4' });
@@ -872,7 +896,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       startedAt: '2026-01-01T00:00:00.000Z',
       hostname: 'host-a',
     });
-    const reader = new SqlJsGlobalCatalogStore({
+    const reader = createStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -888,7 +912,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('keeps the lock file while a lease is active and persists one-off mutations', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'gui' });
+    const store = createStore({ homeDirectory: home, processName: 'gui' });
     expect((await store.acquireLease()).ok).toBe(true);
     expect((await store.upsertFolder(folder)).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
@@ -901,7 +925,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect((await store.releaseLease()).ok).toBe(true);
     expect(existsSync(lockPath(home))).toBe(false);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value).toEqual({ folders: 1, files: 1, analyses: 0 });
     await reopened.dispose();
@@ -909,7 +933,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('releases the lock only after the final nested lease is released', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'gui' });
+    const store = createStore({ homeDirectory: home, processName: 'gui' });
     expect((await store.acquireLease()).ok).toBe(true);
     expect((await store.acquireLease()).ok).toBe(true);
     expect((await store.upsertFolder(folder)).ok).toBe(true);
@@ -923,11 +947,11 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('releases its lock on dispose', async () => {
     const home = await tempHome();
-    const first = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'gui' });
+    const first = createStore({ homeDirectory: home, processName: 'gui' });
     expect((await first.upsertFolder(folder)).ok).toBe(true);
     await first.dispose();
 
-    const second = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'cli' });
+    const second = createStore({ homeDirectory: home, processName: 'cli' });
     const written = await second.upsertFolder({ ...folder, folderId: '33333333-3333-4333-8333-333333333333' });
 
     expect(written.ok).toBe(true);
@@ -936,7 +960,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('overwrites a row on conflicting fingerprint upsert', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFile({ ...file, fileName: 'renamed.mp4', processedAt: '2026-05-01T00:00:00.000Z' });
@@ -952,7 +976,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('P1: a re-probe that finds no GPS no longer erases a stored coordinate', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({ ...file, gpsLat: 10, gpsLon: 20, gpsSource: 'camera' });
     await store.upsertFile({ ...file, gpsLat: null, gpsLon: null, gpsSource: null });
@@ -965,7 +989,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('P2: a timeline write never overwrites camera GPS, but camera always wins over timeline', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
 
     await store.upsertFile({ ...file, gpsLat: 1, gpsLon: 1, gpsSource: 'camera' });
@@ -984,7 +1008,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('P5: a place name reaches the search index through the new place column', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({
       ...file,
@@ -997,7 +1021,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('carries stored dimensions onto a search row without disturbing the place columns', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({
       ...file,
@@ -1019,39 +1043,189 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
   });
 
-  it('batches writes: a crash before flush loses only un-flushed rows and a re-run heals', async () => {
+  it.each([false, true])('recovers committed writes after a writer exits; abrupt exit: %s', async (abrupt) => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
-    await store.upsertFolder(folder);
-    await store.upsertFile(file);
+    const storeModule = new URL('./global-catalog.ts', import.meta.url).href;
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { SqlJsGlobalCatalogStore } from ${JSON.stringify(storeModule)};
+      const store = new SqlJsGlobalCatalogStore({ homeDirectory: process.argv[1] });
+      const folder = await store.upsertFolder(${JSON.stringify(folder)});
+      if (!folder.ok) throw new Error(folder.error.message);
+      const file = await store.upsertFile(${JSON.stringify(file)});
+      if (!file.ok) throw new Error(file.error.message);
+      if (!store.durabilityStatus().pendingWrites) throw new Error('Expected uncheckpointed WAL commits');
+      if (${String(abrupt)}) process.kill(process.pid, 'SIGKILL');
+    `, home], { encoding: 'utf8', timeout: 5000 });
+    expect(child.error).toBeUndefined();
+    expect(child.stderr).toBe('');
+    expect(child.signal).toBe(abrupt ? 'SIGKILL' : null);
+    expect(child.status).toBe(abrupt ? null : 0);
+    const databasePath = catalogPath(home);
+    expect(existsSync(`${databasePath}-wal`)).toBe(abrupt);
+    expect(existsSync(`${databasePath}-shm`)).toBe(abrupt);
+    const reopened = createStore({ homeDirectory: home });
+    expect(await reopened.counts()).toEqual(ok({ folders: 1, files: 1, analyses: 0 }));
+    expect(await reopened.dispose()).toEqual(ok(undefined));
+    expect(existsSync(`${databasePath}-wal`)).toBe(false);
+    expect(existsSync(`${databasePath}-shm`)).toBe(false);
+  });
 
-    const afterCrash = new SqlJsGlobalCatalogStore({ homeDirectory: home });
-    const crashedCounts = await afterCrash.counts();
-    expect(crashedCounts.ok && crashedCounts.value).toEqual({ folders: 0, files: 0, analyses: 0 });
+  it('checkpoints a single-row write in place in a catalog of 5000 files', async () => {
+    const home = await tempHome();
+    const store = createStore({ homeDirectory: home });
+    expect(await store.upsertFolder(folder)).toEqual(ok(undefined));
+    const databasePath = store.databasePath();
+    const seed = openHomeDatabase(databasePath);
+    try {
+      seed.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 5000)
+        INSERT INTO files (fingerprint, folder_id, file_name, size, processed_at)
+        SELECT 'seed-' || n, ?, 'clip-' || n || '.mp4', 1024, ? FROM numbers`, [folder.folderId, file.processedAt]);
+      expect(seed.journalMode).toBe('wal');
+    } finally {
+      seed.close();
+    }
+    expect(await store.flush()).toEqual(ok(undefined));
+    const before = statSync(databasePath).ino;
+    expect(await store.upsertFile(file)).toEqual(ok(undefined));
+    const walPath = `${databasePath}-wal`;
+    expect(statSync(walPath).size).toBeGreaterThan(0);
+    expect(await store.flush()).toEqual(ok(undefined));
+    expect(statSync(databasePath).ino).toBe(before);
+    expect(existsSync(walPath) ? statSync(walPath).size : 0).toBe(0);
 
-    const healed = new SqlJsGlobalCatalogStore({ homeDirectory: home });
-    await healed.upsertFolder(folder);
-    await healed.upsertFile(file);
-    expect((await healed.flush()).ok).toBe(true);
+    const reader = createStore({ homeDirectory: home, processName: 'cli' });
+    expect(await reader.counts()).toEqual(ok({ folders: 1, files: 5001, analyses: 0 }));
+    expect(await reader.getFile(file.fingerprint)).toEqual(ok({ ...file, hiddenAt: null }));
+    expect(await reader.dispose()).toEqual(ok(undefined));
+    expect(await store.dispose()).toEqual(ok(undefined));
+    expect(existsSync(walPath)).toBe(false);
+    expect(existsSync(`${databasePath}-shm`)).toBe(false);
+  });
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
-    const counts = await reopened.counts();
-    expect(counts.ok && counts.value).toEqual({ folders: 1, files: 1, analyses: 0 });
+  it('refreshes a detached reader when a database appears and when its older schema gains WAL commits', async () => {
+    const home = await tempHome();
+    const foreignHostname = `${hostname()}-foreign`;
+    await writeLock(home, { pid: 123456, processName: 'gui', startedAt: folder.firstSeenAt, hostname: foreignHostname });
+    const reader = createStore({ homeDirectory: home, processName: 'cli' });
+    const databasePath = reader.databasePath();
+    expect(await reader.counts()).toEqual(ok({ folders: 0, files: 0, analyses: 0 }));
+    expect(existsSync(databasePath)).toBe(false);
+    await writeV1Catalog(home);
+    const historicalWriter = openHomeDatabase(databasePath);
+    try {
+      expect(await reader.getFolder(folder.folderId)).toEqual(ok(null));
+      const mainBefore = statSync(databasePath).mtimeMs;
+      historicalWriter.run(
+        'INSERT INTO folders (folder_id, current_path, display_name, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?)',
+        [folder.folderId, folder.currentPath, folder.displayName, folder.firstSeenAt, folder.lastSeenAt],
+      );
+      expect(statSync(databasePath).mtimeMs).toBe(mainBefore);
+      expect(await reader.getFolder(folder.folderId)).toEqual(ok(folder));
+      expect(historicalWriter.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[1]]);
+      expect(await reader.upsertFolder(folder)).toMatchObject({ ok: false, error: { code: 'catalog_locked' } });
+    } finally {
+      historicalWriter.close();
+    }
+    await rm(lockPath(home));
+    expect(await reader.upsertFolder({ ...folder, displayName: 'new name' })).toEqual(ok(undefined));
+    const actual = openReadOnlyDatabase(databasePath);
+    try {
+      expect(actual.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[GLOBAL_CATALOG_SCHEMA_VERSION]]);
+      expect(actual.exec('SELECT display_name FROM folders')[0]?.values).toEqual([['new name']]);
+    } finally {
+      actual.close();
+    }
+  });
+
+  it('rolls back all schema steps after a late migration failure without replacing or changing the old file', async () => {
+    const home = await tempHome();
+    await writeV6Catalog(home);
+    const store = createStore({ homeDirectory: home });
+    const databasePath = store.databasePath();
+    const before = await readFile(databasePath);
+    const inode = statSync(databasePath).ino;
+    const run = SqliteClient.prototype.run;
+    const injected = vi.spyOn(SqliteClient.prototype, 'run').mockImplementation(function (this: SqliteClient, ...args) {
+      if (args[0].startsWith('CREATE TABLE IF NOT EXISTS pending_face_crop_cleanup')) throw new Error('Injected late migration failure');
+      return run.apply(this, args);
+    });
+    expect(await store.counts()).toMatchObject({ ok: false, error: { message: 'Injected late migration failure' } });
+    expect(await readFile(databasePath)).toEqual(before);
+    expect(statSync(databasePath).ino).toBe(inode);
+    injected.mockRestore();
+    expect(await store.counts()).toMatchObject({ ok: true });
+  });
+
+  it.each([false, true])('rolls back only a failing write, with a batch open: %s', async (inBatch) => {
+    const home = await tempHome();
+    const store = createStore({ homeDirectory: home });
+    expect(await store.upsertFolder(folder)).toEqual(ok(undefined));
+    const run = SqliteClient.prototype.run;
+    const failingFile = { ...file, fingerprint: 'fp-failed', fileName: 'rejected.mp4' };
+    const injected = vi.spyOn(SqliteClient.prototype, 'run').mockImplementation(function (this: SqliteClient, ...args) {
+      if (args[0].startsWith('INSERT INTO search_documents_fts')) throw new Error('Injected FTS refresh failure');
+      return run.apply(this, args);
+    });
+    const writes = async () => {
+      const surviving = { ...folder, displayName: 'surviving write' };
+      expect(await store.upsertFolder(surviving)).toEqual(ok(undefined));
+      expect(await store.upsertFile(failingFile)).toMatchObject({ ok: false, error: { message: 'Injected FTS refresh failure' } });
+      expect(await store.getFile(failingFile.fingerprint)).toEqual(ok(null));
+      expect(await store.getFolder(folder.folderId)).toEqual(ok(surviving));
+      injected.mockRestore();
+      return store.upsertFile(file);
+    };
+    expect(await (inBatch ? store.withBatch(writes) : writes())).toEqual(ok(undefined));
+    const reader = createStore({ homeDirectory: home, processName: 'cli' });
+    expect(await reader.getFile(failingFile.fingerprint)).toEqual(ok(null));
+    expect(await reader.getFile(file.fingerprint)).toEqual(ok({ ...file, hiddenAt: null }));
+    expect(await reader.getFolder(folder.folderId)).toEqual(ok({ ...folder, displayName: 'surviving write' }));
+  });
+
+  it('retries a busy checkpoint at the next cadence without marking durability degraded', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const onPersist = vi.fn();
+    const store = createStore({ homeDirectory: await tempHome(), onPersist });
+    expect(await store.upsertFolder(folder)).toEqual(ok(undefined));
+    const reader = openReadOnlyDatabase(store.databasePath());
+    const exec = SqliteClient.prototype.exec;
+    const checkpoints = vi.spyOn(SqliteClient.prototype, 'exec').mockImplementation(function (this: SqliteClient, ...args) {
+      if (args[0] === 'PRAGMA wal_checkpoint(TRUNCATE)') this.run('PRAGMA busy_timeout = 0');
+      return exec.apply(this, args);
+    });
+    try {
+      reader.run('BEGIN');
+      reader.exec('SELECT * FROM folders');
+      expect(await store.upsertFile(file)).toEqual(ok(undefined));
+      expect(await store.flush()).toEqual(ok(undefined));
+      expect(store.durabilityStatus()).toEqual({ degraded: false, pendingWrites: true, lastErrorCode: null });
+      expect(onPersist).not.toHaveBeenCalled();
+      reader.run('ROLLBACK');
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(onPersist).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onPersist).toHaveBeenCalledOnce();
+      expect(store.durabilityStatus()).toEqual({ degraded: false, pendingWrites: false, lastErrorCode: null });
+    } finally {
+      checkpoints.mockRestore();
+      reader.close();
+    }
   });
 
   it('does not auto-flush from mutation count alone during rapid writes', async () => {
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     for (let index = 0; index < 25; index += 1) {
       await store.upsertFile({ ...file, fingerprint: `fp-${String(index)}`, fileName: `clip-${String(index)}.mp4` });
     }
 
     expect(persistCount).toBe(0);
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
-    expect(counts.ok && counts.value.files).toBe(0);
+    expect(counts.ok && counts.value.files).toBe(25);
     expect((await store.flush()).ok).toBe(true);
   });
 
@@ -1059,7 +1233,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     let nowMs = 1_000;
     let persistCount = 0;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, nowMs: () => nowMs, onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => nowMs, onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     for (let index = 0; index < 24; index += 1) {
       await store.upsertFile({ ...file, fingerprint: `fp-${String(index)}`, fileName: `clip-${String(index)}.mp4` });
@@ -1068,7 +1242,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     await store.upsertFile({ ...file, fingerprint: 'fp-24', fileName: 'clip-24.mp4' });
 
     expect(persistCount).toBe(1);
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value.files).toBe(25);
   });
@@ -1076,12 +1250,12 @@ describe('SqlJsGlobalCatalogStore', () => {
   it('keeps a write applied and reports the persist failure through durabilityStatus', async () => {
     const home = await tempHome();
     let nowMs = 1_000;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, nowMs: () => nowMs });
+    const store = createStore({ homeDirectory: home, nowMs: () => nowMs });
     await store.upsertFolder(folder);
     for (let index = 0; index < 24; index += 1) {
       await store.upsertFile({ ...file, fingerprint: `fp-degraded-${String(index)}`, fileName: `degraded-${String(index)}.mp4` });
     }
-    await mkdir(`${store.databasePath()}.tmp`);
+    const checkpoint = failCheckpoints();
     nowMs = 31_000;
 
     expect(await store.upsertFile({ ...file, fingerprint: 'fp-degraded-24', fileName: 'degraded-24.mp4' }))
@@ -1090,7 +1264,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     const counts = await store.counts();
     expect(counts.ok && counts.value.files).toBe(25);
 
-    await rm(`${store.databasePath()}.tmp`, { recursive: true, force: true });
+    checkpoint.mockRestore();
     expect((await store.flush()).ok).toBe(true);
   });
 
@@ -1099,7 +1273,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     vi.setSystemTime(1_000);
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     for (let index = 0; index < 24; index += 1) {
       await store.upsertFile({ ...file, fingerprint: `fp-idle-${String(index)}`, fileName: `idle-${String(index)}.mp4` });
@@ -1109,7 +1283,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(persistCount).toBe(1);
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value.files).toBe(24);
   });
@@ -1120,12 +1294,12 @@ describe('SqlJsGlobalCatalogStore', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => Date.now(), onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     for (let index = 0; index < 24; index += 1) {
       await store.upsertFile({ ...file, fingerprint: `fp-retry-${String(index)}`, fileName: `retry-${String(index)}.mp4` });
     }
-    await mkdir(`${store.databasePath()}.tmp`);
+    const checkpoint = failCheckpoints();
 
     await vi.advanceTimersByTimeAsync(30_000);
 
@@ -1137,10 +1311,10 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('internal'), expect.any(String));
 
-    await rm(`${store.databasePath()}.tmp`, { recursive: true, force: true });
+    checkpoint.mockRestore();
     expect(await store.flush()).toEqual({ ok: true, value: undefined });
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value.files).toBe(24);
     expect(store.durabilityStatus()).toEqual({
@@ -1152,7 +1326,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('serves every keyset anchor the exact tail of the ordered result', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     const rows = [
       { fingerprint: 'fp-k1', fileName: 'dup.mp4', capturedAt: '2026-01-01T00:00:00.000Z', finalName: 'shared.mp4' },
@@ -1210,25 +1384,25 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(relevancePage.ok && relevancePage.value.total).toBe(rows.length);
   });
 
-  it('keeps holding the catalog lock while a failed flush leaves dirty writes in memory', async () => {
+  it('keeps holding the catalog lock while a failed checkpoint leaves pending WAL writes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'cli', nowMs: () => Date.now() });
+    const store = createStore({ homeDirectory: home, processName: 'cli', nowMs: () => Date.now() });
     const lockPath = path.join(home, '.ai-video-cataloger', 'catalog.lock');
     await store.upsertFolder(folder);
     for (let index = 0; index < 24; index += 1) {
       await store.upsertFile({ ...file, fingerprint: `fp-lock-${String(index)}`, fileName: `lock-${String(index)}.mp4` });
     }
-    await mkdir(`${store.databasePath()}.tmp`);
+    const checkpoint = failCheckpoints();
 
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(store.durabilityStatus().pendingWrites).toBe(true);
     expect(existsSync(lockPath)).toBe(true);
 
-    await rm(`${store.databasePath()}.tmp`, { recursive: true, force: true });
+    checkpoint.mockRestore();
     expect(await store.flush()).toEqual({ ok: true, value: undefined });
 
     expect(existsSync(lockPath)).toBe(false);
@@ -1239,7 +1413,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     const unrefSpy = vi.spyOn(Object.getPrototypeOf(probeTimer), 'unref');
     clearTimeout(probeTimer);
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
 
     await store.upsertFolder(folder);
 
@@ -1250,20 +1424,20 @@ describe('SqlJsGlobalCatalogStore', () => {
   it('explicit flush persists writes below the auto-flush threshold', async () => {
     const home = await tempHome();
     let persistCount = 0;
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
+    const store = createStore({ homeDirectory: home, nowMs: () => 1_000, onPersist: () => { persistCount += 1; } });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     expect((await store.flush()).ok).toBe(true);
     expect(persistCount).toBe(1);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value).toEqual({ folders: 1, files: 1, analyses: 0 });
   });
 
   it('mergePeople keeps the source display name when the target is unnamed', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     for (const [personId, displayName] of [['named', 'Ada'], ['unnamed', null]] as const) {
@@ -1299,7 +1473,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('forgetPerson deletes the person and its face observations including embeddings', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertPerson({
@@ -1327,7 +1501,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(forgotten.ok && forgotten.value.deleted).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const people = await reopened.listPeople();
     expect(people.ok && people.value.length).toBe(0);
     const observations = await reopened.listFaceObservations();
@@ -1338,7 +1512,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('stores a photo observation with a null frame timestamp and pools it with a video observation under one person', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertPerson({
@@ -1375,8 +1549,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const raw: Database = new SQL.Database(await readFile(store.databasePath()));
+    const raw: SqliteClient = openReadOnlyDatabase(store.databasePath());
     const stored = raw.exec('SELECT obs_id, frame_ts_s, media FROM face_observations ORDER BY obs_id')[0]?.values ?? [];
     raw.close();
     expect(stored).toEqual([
@@ -1384,7 +1557,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       ['ph_0123456789abcdef:face:1:1', null, 'photo'],
     ]);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const pooled = await reopened.listFaceObservations({ personId: 'person-1' });
     expect(pooled.ok && pooled.value.map((observation) => ({
       obsId: observation.obsId,
@@ -1411,7 +1584,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('projects face observations without their embedding blobs', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertPerson({
@@ -1448,7 +1621,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const summaries = await reopened.listFaceObservationSummaries();
 
     expect(summaries.ok && summaries.value).toEqual([
@@ -1473,7 +1646,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('replaceFaceClustering rebuilds people and reassigns observations in one write', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertPerson({
@@ -1516,7 +1689,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(replaced.value.observationsReassigned).toBe(1);
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const people = await reopened.listPeople();
     expect(people.ok && people.value.map((person) => person.personId)).toEqual(['person-new']);
     const observations = await reopened.listFaceObservations();
@@ -1528,7 +1701,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('forgetEntry returns the crop paths of the removed face observations', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFaceObservation({
@@ -1550,7 +1723,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('relocateFile moves a row to another folder and keeps the search document in sync', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const folderB: CatalogFolder = {
       ...folder,
       folderId: '33333333-3333-4333-8333-333333333333',
@@ -1583,7 +1756,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('forgetEntry recomputes affected person centroids and removes people with no remaining observations', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const other: CatalogFile = { ...file, fingerprint: 'fp-two', fileName: 'two.mp4' };
     await store.upsertFolder(folder);
     await store.upsertFile(file);
@@ -1653,7 +1826,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('deleteFaceObservationsForFile returns the crop paths of the removed observations', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFaceObservation({
@@ -1677,7 +1850,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('reconcileFolder marks absent files, clears returning files, and skips duplicates elsewhere', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     const other: CatalogFile = { ...file, fingerprint: 'fp-two', fileName: 'two.mp4' };
@@ -1721,7 +1894,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('reconcileFolder never marks files missing when markMissing is false', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
 
@@ -1745,7 +1918,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('keeps buffered acknowledged mutations after a controlled operation error', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.upsertFolder(folder)).ok).toBe(true);
     expect((await store.upsertFile(file)).ok).toBe(true);
 
@@ -1753,14 +1926,14 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(failed.ok).toBe(false);
 
     expect((await store.flush()).ok).toBe(true);
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value).toEqual({ folders: 1, files: 1, analyses: 0 });
   });
 
   it('search exposes the missing flag from reconciliation', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -1782,7 +1955,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('listLocations returns only the file that carries GPS, keyed to its folder', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const secondFolder: CatalogFolder = {
       ...folder,
       folderId: '33333333-3333-4333-8333-333333333333',
@@ -1824,7 +1997,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('listLocations carries provenance and place through to the row', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({
       ...file,
@@ -1851,7 +2024,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('listLocations resolves the selected variant instead of duplicating a row per variant', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({ ...file, gpsLat: 50.0614, gpsLon: 19.9366 });
     const firstDescriptor = configDescriptorSchema.parse({
@@ -1910,7 +2083,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('listGeoBackfillCandidates returns non-missing files scoped to a root and excludes nothing by kind', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({ ...file, capturedAt: '2026-01-01T10:00:00.000Z' });
     await store.upsertFile({ ...file, fingerprint: 'fp-missing', missingAt: 1_700_000_000 });
@@ -1930,7 +2103,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('applyGeoBackfill respects precedence, is idempotent, and refreshes the search document with the place', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({ ...file, gpsLat: 1, gpsLon: 1, gpsSource: 'camera' });
 
@@ -1960,20 +2133,18 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('listLocations skips a row whose stored latitude is out of range', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({ ...file, gpsLat: 50, gpsLon: 19 });
     await store.flush();
 
     const dbPath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-    const SQL = await initSqlJs();
-    const bytes = await readFile(dbPath);
-    const rawClient: Database = new SQL.Database(bytes);
+
+    const rawClient = openHomeDatabase(dbPath);
     rawClient.run('UPDATE files SET gps_lat = 91 WHERE fingerprint = $fingerprint', { $fingerprint: file.fingerprint });
-    await writeFile(dbPath, Buffer.from(rawClient.export()));
     rawClient.close();
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const result = await reopened.listLocations();
 
     expect(result.ok).toBe(true);
@@ -1983,7 +2154,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('forgetEntry deletes the file, analysis, and search rows including FTS', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2004,14 +2175,13 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const counts = await reopened.counts();
     expect(counts.ok && counts.value).toEqual({ folders: 1, files: 0, analyses: 0 });
     const search = await reopened.search({ match: 'clip*', rankingTerms: ['clip'], filters: NO_SEARCH_FILTERS, sort: 'relevance', limit: 10, offset: 0 });
     expect(search.ok && search.value.rows.length).toBe(0);
 
-    const SQL = await initSqlJs();
-    const raw = new SQL.Database(await readFile(reopened.databasePath()));
+    const raw = openReadOnlyDatabase(reopened.databasePath());
     const docRows = raw.exec('SELECT COUNT(*) FROM search_documents');
     const ftsRows = raw.exec('SELECT COUNT(*) FROM search_documents_fts');
     raw.close();
@@ -2026,7 +2196,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     await writeV6Catalog(home);
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const reconciled = await store.reconcileFolder({
       folderId: folder.folderId,
       presentFingerprints: [],
@@ -2035,8 +2205,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(reconciled.ok && reconciled.value.marked).toBe(1);
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const reopened = new SQL.Database(await readFile(store.databasePath()));
+    const reopened = openReadOnlyDatabase(store.databasePath());
     const versionResult = reopened.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     const columnResult = reopened.exec('PRAGMA table_info(files)');
     const driveRunColumnResult = reopened.exec('PRAGMA table_info(drive_runs)');
@@ -2053,7 +2222,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   it('migrates the captured v8 fixture to v10 without changing analysis or tags, and rebuilds search with the new place column', async () => {
     const home = await tempHome();
     const before = await writeV8CatalogFixture(home);
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
 
     const analysis = await store.getAnalysis('fixture-v8-analysis');
     const variant = await store.getVariant('fixture-v8-analysis', 'legacy');
@@ -2077,8 +2246,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect(search.ok && search.value.rows.map((row) => row.fingerprint)).toEqual(['fixture-v8-analysis']);
 
-    const SQL = await initSqlJs();
-    const migrated = new SQL.Database(await readFile(store.databasePath()));
+    const migrated = openReadOnlyDatabase(store.databasePath());
     const after = catalogContentsSnapshot(migrated);
     const version = migrated.exec('SELECT version FROM schema_meta')[0]?.values[0]?.[0];
     const analysisColumns = migrated.exec('PRAGMA table_info(analyses)')[0]?.values ?? [];
@@ -2142,17 +2310,16 @@ describe('SqlJsGlobalCatalogStore', () => {
     await writeV10Catalog(home);
     const tableNames = ['folders', 'files', 'analyses', 'tags', 'file_tags', 'tag_aliases', 'drive_runs', 'people', 'face_index_state'];
 
-    const SQL = await initSqlJs();
-    const before = new SQL.Database(await readFile(path.join(home, '.ai-video-cataloger', 'catalog.db')));
+    const before = openReadOnlyDatabase(path.join(home, '.ai-video-cataloger', 'catalog.db'));
     const beforeSnapshot = snapshotAllTables(before, tableNames);
     const beforeObservations = before.exec('SELECT obs_id, fingerprint, kind, frame_ts_s, bbox_json, quality, person_id, crop_path FROM face_observations')[0]?.values ?? [];
     before.close();
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.counts()).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const after = new SQL.Database(await readFile(store.databasePath()));
+    const after = openReadOnlyDatabase(store.databasePath());
     const versionResult = after.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     const afterSnapshot = snapshotAllTables(after, tableNames);
     const afterObservations = after.exec('SELECT obs_id, fingerprint, kind, frame_ts_s, bbox_json, quality, person_id, crop_path, media FROM face_observations')[0]?.values ?? [];
@@ -2169,24 +2336,18 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('migrates a v11 catalog to v12, adding the read-path indexes', async () => {
     const home = await tempHome();
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(await (async () => {
-      const seeded = await tempHome();
-      await writeV10Catalog(seeded);
-      return readFile(path.join(seeded, '.ai-video-cataloger', 'catalog.db'));
-    })());
+
+    await writeV10Catalog(home);
+    const client = openHomeDatabase(catalogPath(home));
     for (const statement of migrateGlobalCatalogSchemaSqlV11) client.run(statement);
     client.run('UPDATE schema_meta SET version = 11');
-    const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-    await mkdir(path.dirname(databasePath), { recursive: true });
-    await writeFile(databasePath, Buffer.from(client.export()));
     client.close();
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.counts()).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const after = new SQL.Database(await readFile(store.databasePath()));
+    const after = openReadOnlyDatabase(store.databasePath());
     const versionResult = after.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     expect(versionResult[0]?.values[0]?.[0]).toBe(GLOBAL_CATALOG_SCHEMA_VERSION);
     const indexNames = (table: string): string[] =>
@@ -2200,25 +2361,19 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('migrates a v12 catalog to the current schema, adding nullable file and analysis columns', async () => {
     const home = await tempHome();
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(await (async () => {
-      const seeded = await tempHome();
-      await writeV10Catalog(seeded);
-      return readFile(path.join(seeded, '.ai-video-cataloger', 'catalog.db'));
-    })());
+
+    await writeV10Catalog(home);
+    const client = openHomeDatabase(catalogPath(home));
     for (const statement of migrateGlobalCatalogSchemaSqlV11) client.run(statement);
     for (const statement of migrateGlobalCatalogSchemaSqlV12) client.run(statement);
     client.run('UPDATE schema_meta SET version = 12');
-    const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-    await mkdir(path.dirname(databasePath), { recursive: true });
-    await writeFile(databasePath, Buffer.from(client.export()));
     client.close();
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.counts()).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const after = new SQL.Database(await readFile(store.databasePath()));
+    const after = openReadOnlyDatabase(store.databasePath());
     const versionResult = after.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     expect(versionResult[0]?.values[0]?.[0]).toBe(GLOBAL_CATALOG_SCHEMA_VERSION);
     const columnNames = (after.exec('PRAGMA table_info(files)')[0]?.values ?? []).map((row) => row[1]);
@@ -2228,7 +2383,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('backs up and drops imported photo observations when migrating v15 to v16', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFaceObservation({
@@ -2261,20 +2416,19 @@ describe('SqlJsGlobalCatalogStore', () => {
     const videoCrop = path.join(home, '.ai-video-cataloger', 'faces', 'obs', file.fingerprint, '1-1.jpg');
     await mkdir(path.dirname(videoCrop), { recursive: true });
     await writeFile(videoCrop, 'video-crop');
-    const SQL = await initSqlJs();
-    const seeded = new SQL.Database(await readFile(store.databasePath()));
+
+    const seeded = openHomeDatabase(store.databasePath());
     const preservedTables = ['folders', 'files', 'analyses', 'analysis_configs', 'tags', 'file_tags', 'tag_aliases', 'drive_runs', 'people', 'face_index_state', 'search_documents'];
     const before = snapshotAllTables(seeded, preservedTables);
     const photoEmbedding = seeded.exec("SELECT embedding FROM face_observations WHERE media = 'photo'")[0]?.values[0]?.[0];
     seeded.run('UPDATE schema_meta SET version = 15');
-    await writeFile(store.databasePath(), Buffer.from(seeded.export()));
     seeded.close();
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     expect((await reopened.faceStatus()).ok).toBe(true);
     await reopened.flush();
 
-    const migrated = new SQL.Database(await readFile(reopened.databasePath()));
+    const migrated = openReadOnlyDatabase(reopened.databasePath());
     const after = snapshotAllTables(migrated, preservedTables);
     const observations = migrated.exec('SELECT obs_id, media, crop_path FROM face_observations ORDER BY obs_id')[0]?.values ?? [];
     const version = migrated.exec('SELECT version FROM schema_meta')[0]?.values[0]?.[0];
@@ -2307,7 +2461,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(after).toEqual(before);
     expect(await readFile(videoCrop, 'utf8')).toBe('video-crop');
     await reopened.dispose();
-    const secondOpen = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const secondOpen = createStore({ homeDirectory: home });
     expect((await secondOpen.faceStatus()).ok).toBe(true);
     await secondOpen.dispose();
     const backupNamesAfterSecondOpen = (await readdir(backupDirectory))
@@ -2317,7 +2471,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('adds nullable resolved-language columns without invalidating existing variants', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const descriptor = configDescriptorSchema.parse({
       family: 'local',
       providerId: 'local',
@@ -2348,22 +2502,20 @@ describe('SqlJsGlobalCatalogStore', () => {
     await store.upsertVariant(variant, { outputLanguage: 'en', tagLanguage: 'en' });
     await store.flush();
 
-    const SQL = await initSqlJs();
-    const downgraded = new SQL.Database(await readFile(store.databasePath()));
+    const downgraded = openHomeDatabase(store.databasePath());
     downgraded.run('ALTER TABLE analyses DROP COLUMN resolved_output_language');
     downgraded.run('ALTER TABLE analyses DROP COLUMN resolved_tag_language');
     downgraded.run('UPDATE schema_meta SET version = 13');
-    await writeFile(store.databasePath(), Buffer.from(downgraded.export()));
     downgraded.close();
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const migratedVariant = await reopened.getVariant(file.fingerprint, variant.configId);
     const migratedResolution = await reopened.getVariantLanguageResolution(file.fingerprint, variant.configId);
     expect(migratedVariant.ok && migratedVariant.value?.description).toBe('description');
     expect(migratedResolution.ok && migratedResolution.value).toBeNull();
     await reopened.flush();
 
-    const migrated = new SQL.Database(await readFile(reopened.databasePath()));
+    const migrated = openReadOnlyDatabase(reopened.databasePath());
     const row = migrated.exec('SELECT resolved_output_language, resolved_tag_language FROM analyses')[0]?.values[0];
     const version = migrated.exec('SELECT version FROM schema_meta')[0]?.values[0]?.[0];
     migrated.close();
@@ -2373,7 +2525,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('migrates recoverable non-ASCII tags and dedupes collisions without losing file links', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2386,8 +2538,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     await store.flush();
 
-    const SQL = await initSqlJs();
-    const seeded = new SQL.Database(await readFile(store.databasePath()));
+    const seeded = openHomeDatabase(store.databasePath());
     seeded.run("INSERT INTO tags (name) VALUES ('jeżowak'), ('gałęzie')");
     seeded.run(`INSERT INTO file_tags (fingerprint, config_id, tag_id)
       SELECT ?, config_id, (SELECT tag_id FROM tags WHERE name = 'jeżowak')
@@ -2397,15 +2548,14 @@ describe('SqlJsGlobalCatalogStore', () => {
       FROM file_tags WHERE fingerprint = ? LIMIT 1`, [file.fingerprint, file.fingerprint]);
     seeded.run("INSERT INTO tag_aliases (alias, tag_id) VALUES ('urchin', (SELECT tag_id FROM tags WHERE name = 'jeżowak'))");
     seeded.run('UPDATE schema_meta SET version = 14');
-    await writeFile(store.databasePath(), Buffer.from(seeded.export()));
     seeded.close();
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const analysis = await reopened.getAnalysis(file.fingerprint);
     expect(analysis.ok && analysis.value?.tags).toEqual(['galezie', 'jezowak']);
     await reopened.flush();
 
-    const migrated = new SQL.Database(await readFile(reopened.databasePath()));
+    const migrated = openReadOnlyDatabase(reopened.databasePath());
     const tags = migrated.exec('SELECT name FROM tags ORDER BY name')[0]?.values ?? [];
     const links = migrated.exec('SELECT COUNT(*) FROM file_tags WHERE fingerprint = ?', [file.fingerprint])[0]?.values[0]?.[0];
     const aliasTarget = migrated.exec(`SELECT t.name FROM tag_aliases a JOIN tags t ON t.tag_id = a.tag_id WHERE a.alias = 'urchin'`)[0]?.values[0]?.[0];
@@ -2420,7 +2570,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('preserves resolved-language provenance when a later write only updates variant materialization', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const descriptor = configDescriptorSchema.parse({
       family: 'local',
       providerId: 'local',
@@ -2462,12 +2612,11 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('creates the read-path indexes on a fresh database', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     expect((await store.counts()).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const after = new SQL.Database(await readFile(store.databasePath()));
+    const after = openReadOnlyDatabase(store.databasePath());
     const indexNames = (table: string): string[] =>
       (after.exec(`PRAGMA index_list('${table}')`)[0]?.values ?? []).map((row) => String(row[1]));
     expect(indexNames('files')).toEqual(expect.arrayContaining(['idx_files_captured_at', 'idx_files_folder_id', 'idx_files_place_name']));
@@ -2480,7 +2629,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   it('fails closed when the catalog schema is newer than the binary', async () => {
     const home = await tempHome();
     await writeV8CatalogFixture(home, GLOBAL_CATALOG_SCHEMA_VERSION + 1);
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
 
     const result = await store.counts();
 
@@ -2493,7 +2642,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('returns a typed error instead of throwing when a stored variant descriptor is corrupted', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     const descriptor = configDescriptorSchema.parse({
@@ -2524,13 +2673,11 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect((await store.upsertVariant(variant)).ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const raw = new SQL.Database(await readFile(store.databasePath()));
+    const raw = openHomeDatabase(store.databasePath());
     raw.run('UPDATE analyses SET config_json = ? WHERE fingerprint = ?', ['{not-json', file.fingerprint]);
-    await writeFile(store.databasePath(), raw.export());
     raw.close();
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const result = await reopened.getVariant(file.fingerprint, variant.configId);
 
     expect(result.ok).toBe(false);
@@ -2543,12 +2690,11 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     await writeV1Catalog(home);
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const counts = await store.counts();
     expect(counts.ok && counts.value).toEqual({ folders: 0, files: 0, analyses: 0 });
 
-    const SQL = await initSqlJs();
-    const reopened = new SQL.Database(await readFile(store.databasePath()));
+    const reopened = openReadOnlyDatabase(store.databasePath());
     const versionResult = reopened.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     const columnResult = reopened.exec('PRAGMA table_info(files)');
     const facesTablesResult = reopened.exec(
@@ -2568,15 +2714,14 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     await writeV5Catalog(home);
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const status = await store.faceStatus();
     expect(status.ok).toBe(true);
     if (!status.ok) throw new Error(status.error.message);
     expect(status.value.observations).toBe(1);
     expect(status.value.staleVersionFiles).toBe(1);
 
-    const SQL = await initSqlJs();
-    const reopened = new SQL.Database(await readFile(store.databasePath()));
+    const reopened = openReadOnlyDatabase(store.databasePath());
     const versionResult = reopened.exec('SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1');
     const stateResult = reopened.exec('SELECT fingerprint, engine_version FROM face_index_state');
     reopened.close();
@@ -2596,7 +2741,7 @@ describe('SqlJsGlobalCatalogStore', () => {
       promptVersion: 1,
     });
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const started = await store.startDriveRun({
       runId: 'run-1',
       root: '/drive',
@@ -2634,7 +2779,7 @@ describe('SqlJsGlobalCatalogStore', () => {
     expect(updated.ok).toBe(true);
     expect((await store.flush()).ok).toBe(true);
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const latest = await reopened.latestDriveRun();
     expect(latest.ok && latest.value).toMatchObject({
       runId: 'run-1',
@@ -2658,18 +2803,18 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     await writeV3Catalog(home);
 
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const search = await store.search({ match: 'coast*', rankingTerms: ['coast'], filters: NO_SEARCH_FILTERS, sort: 'relevance', limit: 10, offset: 0 });
     expect(search.ok && search.value.rows[0]?.fingerprint).toBe('fp-v3');
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const persisted = await reopened.search({ match: 'coast*', rankingTerms: ['coast'], filters: NO_SEARCH_FILTERS, sort: 'relevance', limit: 10, offset: 0 });
     expect(persisted.ok && persisted.value.rows[0]?.fileName).toBe('coast.mp4');
   });
 
   it('keeps FTS current across alias remap and explicit rebuild', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2694,7 +2839,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('resolves a new analysis tag through an existing alias, never writing the aliased name', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.aliasTag({ from: 'dogs', to: 'psy' });
@@ -2738,7 +2883,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('re-points a dangling alias when its canonical tag is merged again, preserving the chain', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2767,7 +2912,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('resolves a tag term through tag_aliases in both directions', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2790,7 +2935,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('ignores a dangling alias row whose tag was already deleted', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2803,13 +2948,11 @@ describe('SqlJsGlobalCatalogStore', () => {
     });
     expect((await store.flush()).ok).toBe(true);
 
-    const SQL = await initSqlJs();
-    const raw = new SQL.Database(await readFile(store.databasePath()));
+    const raw = openHomeDatabase(store.databasePath());
     raw.run("INSERT INTO tag_aliases(alias, tag_id) VALUES ('dogs', 999999)");
-    await writeFile(store.databasePath(), raw.export());
     raw.close();
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = createStore({ homeDirectory: home });
     const aliases = await reopened.listTagAliases();
     expect(aliases.ok && aliases.value).toEqual([]);
 
@@ -2819,7 +2962,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('finds a file through the alternation match built from an alias in both directions', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2839,7 +2982,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('does not resurrect a merged-away tag when ingesting through a chained alias', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2869,7 +3012,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('drops stale terms from the FTS index when a document is re-analyzed', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -2902,7 +3045,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('matches an NFC-stored folder from an NFD root query', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const nfcFolder: CatalogFolder = { ...folder, currentPath: '/media/Å-ring'.normalize('NFC') };
     await store.upsertFolder(nfcFolder);
     await store.upsertFile(file);
@@ -2927,7 +3070,7 @@ describe('SqlJsGlobalCatalogStore', () => {
 
   it('matches an NFD-stored legacy folder from an NFC root query', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const nfdFolder: CatalogFolder = { ...folder, currentPath: '/media/Å-ring'.normalize('NFD') };
     await store.upsertFolder(nfdFolder);
     await store.upsertFile(file);
@@ -2959,7 +3102,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
 
   it('honors the selected variant, not just the newest one, when filtering by tag', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     const firstDescriptor = configDescriptorSchema.parse({
@@ -3022,7 +3165,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
 
   it('orders a text-query search by capture date in the direction the sort names', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     const capturedAts = ['2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z'];
     for (const [index, capturedAt] of capturedAts.entries()) {
@@ -3061,7 +3204,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
 
   it('paginates a date-range no-query search with an accurate total', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     const capturedAts = ['2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z', '2026-01-04T00:00:00.000Z'];
     for (const [index, capturedAt] of capturedAts.entries()) {
@@ -3083,7 +3226,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
 
   it('combines hasGps, person and place filters over a no-query search', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({
       ...file,
@@ -3120,7 +3263,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
 
   it('drops excluded folders and missing rows from both the page and the total, in match and browse mode', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     const excludedFolder: CatalogFolder = {
       folderId: '44444444-4444-4444-8444-444444444444',
       currentPath: '/media/unplugged',
@@ -3163,7 +3306,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
 
   it('matches a tag filter through an alias-expanded term set', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertAnalysis({
@@ -3197,7 +3340,7 @@ describe('SqlJsGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
 
   it('returns empty facets and zero counts for an empty catalog', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
 
     const result = await store.listLibraryFacets();
 
@@ -3215,7 +3358,7 @@ describe('SqlJsGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
 
   it('reports the tag facet through the selected variant only, never a non-selected variant tag', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     const firstDescriptor = configDescriptorSchema.parse({
@@ -3264,7 +3407,7 @@ describe('SqlJsGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
 
   it('aggregates people, places, years and counts across the whole catalog', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile({
       ...file,
@@ -3305,7 +3448,7 @@ describe('SqlJsGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
 
   it('orders the tag facet by descending count, then alphabetically for ties', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     const descriptorFor = (fingerprint: string, tags: string[]): CatalogVariant => ({
       fingerprint,
@@ -3368,7 +3511,7 @@ describe('SqlJsGlobalCatalogStore listPeopleForFile', () => {
 
   it('returns the distinct named people observed on a file, and none for a file with no observations', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = createStore({ homeDirectory: home });
     await store.upsertFolder(folder);
     await store.upsertFile(file);
     await store.upsertFile({ ...file, fingerprint: 'fp-other', fileName: 'other.mp4' });
@@ -3431,19 +3574,16 @@ const observationFor = (obsId: string, fingerprint: string, personId: string | n
 });
 
 const writeV1Catalog = async (home: string): Promise<void> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
   client.run('INSERT INTO schema_meta(version) VALUES (1)');
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
 };
 
 const writeV2Catalog = async (home: string): Promise<void> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
   client.run('ALTER TABLE files ADD COLUMN gps_lat REAL');
   client.run('ALTER TABLE files ADD COLUMN gps_lon REAL');
@@ -3461,15 +3601,12 @@ const writeV2Catalog = async (home: string): Promise<void> => {
       tag_id INTEGER NOT NULL
     )`);
   client.run('INSERT INTO schema_meta(version) VALUES (2)');
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
 };
 
 const writeV3Catalog = async (home: string): Promise<void> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV2) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV3) client.run(statement);
@@ -3502,15 +3639,12 @@ const writeV3Catalog = async (home: string): Promise<void> => {
   client.run('INSERT INTO tags(name) VALUES (?)', ['coast']);
   client.run('INSERT INTO file_tags(fingerprint, tag_id) VALUES (?, ?)', ['fp-v3', 1]);
   client.run('INSERT INTO schema_meta(version) VALUES (3)');
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
 };
 
 const writeV5Catalog = async (home: string): Promise<void> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV2) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV3) client.run(statement);
@@ -3546,15 +3680,12 @@ const writeV5Catalog = async (home: string): Promise<void> => {
     null,
   ]);
   client.run('INSERT INTO schema_meta(version) VALUES (5)');
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
 };
 
 const writeV6Catalog = async (home: string): Promise<void> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV2) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV3) client.run(statement);
@@ -3581,9 +3712,6 @@ const writeV6Catalog = async (home: string): Promise<void> => {
     null,
   ]);
   client.run('INSERT INTO schema_meta(version) VALUES (6)');
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
 };
 
@@ -3595,7 +3723,7 @@ interface CatalogContentsSnapshot {
   searchFtsSql: string;
 }
 
-const catalogContentsSnapshot = (client: Database): CatalogContentsSnapshot => ({
+const catalogContentsSnapshot = (client: SqliteClient): CatalogContentsSnapshot => ({
   analysis: JSON.stringify(client.exec(
     'SELECT fingerprint, final_name, description, transcript, language FROM analyses ORDER BY fingerprint',
   )[0]?.values ?? []),
@@ -3619,8 +3747,8 @@ const catalogContentsSnapshot = (client: Database): CatalogContentsSnapshot => (
 });
 
 const writeV10Catalog = async (home: string): Promise<{ observation: string[] }> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   for (const statement of createGlobalCatalogSchemaSqlV1) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV2) client.run(statement);
   for (const statement of migrateGlobalCatalogSchemaSqlV3) client.run(statement);
@@ -3667,29 +3795,23 @@ const writeV10Catalog = async (home: string): Promise<{ observation: string[] }>
     null,
   ]);
   client.run('INSERT INTO schema_meta(version) VALUES (10)');
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
   return { observation };
 };
 
-const snapshotAllTables = (client: Database, tableNames: readonly string[]): Record<string, unknown[][]> =>
+const snapshotAllTables = (client: SqliteClient, tableNames: readonly string[]): Record<string, unknown[][]> =>
   Object.fromEntries(tableNames.map((table) => [table, client.exec(`SELECT * FROM ${table}`)[0]?.values ?? []]));
 
 const writeV8CatalogFixture = async (
   home: string,
   schemaVersion = 8,
 ): Promise<CatalogContentsSnapshot> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database();
+
+  const client = await createLegacyCatalog(home);
   const fixtureSql = await readFile(new URL('./fixtures/global-catalog-v8.sql', import.meta.url), 'utf8');
   client.run(fixtureSql);
   if (schemaVersion !== 8) client.run('UPDATE schema_meta SET version = ?', [schemaVersion]);
   const snapshot = catalogContentsSnapshot(client);
-  const databasePath = path.join(home, '.ai-video-cataloger', 'catalog.db');
-  await mkdir(path.dirname(databasePath), { recursive: true });
-  await writeFile(databasePath, Buffer.from(client.export()));
   client.close();
   return snapshot;
 };
