@@ -1,25 +1,24 @@
 import { eq, sql, type SQL } from 'drizzle-orm';
-import { drizzle, type SQLJsDatabase } from 'drizzle-orm/sql-js';
 import {
   accessSync,
-  closeSync,
+  chmodSync,
   constants,
   existsSync,
-  fsyncSync,
   mkdirSync,
-  openSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { SqlJsStatic } from 'sql.js';
 import { z } from 'zod';
 
 import {
@@ -43,6 +42,16 @@ import { JOB_CANCELLED_ERROR_MESSAGE } from '@core/server/index.js';
 
 import { CatalogAppError, type HomeLock } from './home-lock.js';
 import { createCatalogSchemaSql, createConfigSchemaSql, schema, videos } from './schema.js';
+import {
+  copySqliteDatabase,
+  openFolderDatabase,
+  openMemoryDatabase,
+  sqliteErrorCode,
+  sqliteSidecarPaths,
+  withSqliteTransaction,
+  type SqliteClient,
+} from './sqlite-client.js';
+import { drizzleSqlite, type SqliteDatabase } from './sqlite-drizzle.js';
 
 const dbDirectoryName = '.ai-video-cataloger';
 const dbFileName = 'catalog.db';
@@ -56,13 +65,12 @@ const READ_ONLY_ERRNO_CODES: ReadonlySet<string> = new Set(['EACCES', 'EROFS', '
 const SNAPSHOT_LEASE_RETRY_MS = 10;
 export const SNAPSHOT_LEASE_TIMEOUT_MS = 30_000;
 
-type DatabaseSchema = typeof schema;
-type SqlJsDrizzle = SQLJsDatabase<DatabaseSchema>;
+const SQLITE_READONLY = 8;
+const SQLITE_CANTOPEN = 14;
 
-interface DatabaseFileState {
-  mtimeMs: number;
-  size: number;
-}
+type FolderDrizzle = SqliteDatabase<typeof schema>;
+type CatalogAccess<T> = { kind: 'read'; missing: T } | { kind: 'write' };
+type DetachedCatalog = { kind: 'memory'; client: SqliteClient } | { kind: 'copy'; directory: string; filePath: string };
 
 export interface SqlJsAdapterOptions {
   homeDirectory?: string | undefined;
@@ -211,11 +219,12 @@ export class SqlJsCatalogRepositoryFactory implements CatalogRepositoryFactory {
     if (this.disposed) return { ok: false, error: appError('conflict', 'Catalog factory is disposed') };
     const normalizedFolder = path.resolve(z.string().parse(folder));
     const canonicalFolder = realpathSync.native(normalizedFolder);
+    const databasePath = catalogDatabasePath(normalizedFolder);
     let entry = this.opened.get(canonicalFolder);
+    if (existingOnly && entry?.repository.writable() !== false && !existsSync(databasePath)) {
+      return ok({ kind: 'opened', repository: null });
+    }
     if (entry === undefined) {
-      if (existingOnly && !existsSync(catalogDatabasePath(normalizedFolder))) {
-        return ok({ kind: 'opened', repository: null });
-      }
       if (this.opened.size >= this.maxOpen) {
         const idle = [...this.opened].find(([, candidate]) => candidate.leases === 0);
         if (idle === undefined) return ok({ kind: 'all-leased' });
@@ -223,12 +232,15 @@ export class SqlJsCatalogRepositoryFactory implements CatalogRepositoryFactory {
         if (!closed.ok) return closed;
         this.opened.delete(idle[0]);
       }
-      const opened = await openSqlJsDatabase(catalogDatabasePath(normalizedFolder));
-      if (!opened.ok) return opened;
-      entry = {
-        leases: 0,
-        repository: new SqlJsCatalogRepository(opened.value.databasePath, opened.value.SQL, opened.value.client, opened.value.db, opened.value.fileState, opened.value.persistent),
-      };
+      const repository = new SqlJsCatalogRepository(databasePath);
+      try {
+        repository.initialize();
+      } catch (cause) {
+        const closed = await repository.close();
+        if (!closed.ok) return closed;
+        throw cause;
+      }
+      entry = { leases: 0, repository };
     }
     this.opened.delete(canonicalFolder);
     this.opened.set(canonicalFolder, entry);
@@ -349,40 +361,41 @@ export class JsonConfigStore implements ConfigStore {
 
 class SqlJsCatalogRepository implements CatalogRepository {
   private closed = false;
-  private dirty = false;
+  private schemaReady = false;
+  private detached: DetachedCatalog | null = null;
+  private readonly directory: string;
+
+  constructor(private readonly filePath: string) {
+    this.directory = path.dirname(filePath);
+  }
+
+  initialize(): void {
+    if (rejectsWrites(this.directory)) this.detach();
+    this.withDatabase({ kind: 'read', missing: undefined }, () => undefined);
+  }
 
   async close(): Promise<Result<void, AppError>> {
     if (this.closed) return ok(undefined);
     try {
-      if (this.dirty && this.persistent) persistDatabase(this.filePath, this.client);
-      this.client.close();
+      if (this.detached?.kind === 'memory') this.detached.client.close();
+      if (this.detached?.kind === 'copy') rmSync(this.detached.directory, { recursive: true, force: true });
       this.closed = true;
-      this.dirty = false;
       return ok(undefined);
     } catch (cause) {
       return repositoryFailure(cause);
     }
   }
 
-  constructor(
-    private readonly filePath: string,
-    private readonly SQL: SqlJsStatic,
-    private client: Database,
-    private db: SqlJsDrizzle,
-    private fileState: DatabaseFileState | null,
-    private readonly persistent: boolean,
-  ) {}
-
   databasePath(): string | null {
     return this.filePath;
   }
 
   writable(): boolean {
-    return this.persistent;
+    return this.detached === null;
   }
 
   async listVideos(): Promise<Result<Video[], AppError>> {
-    return this.read(() => this.db.select().from(videos).all().map(rowToVideo));
+    return this.read([], (db) => db.select().from(videos).all().map(rowToVideo));
   }
 
   async findVideoByPath(originalPath: string): Promise<Result<Video | null, AppError>> {
@@ -394,8 +407,8 @@ class SqlJsCatalogRepository implements CatalogRepository {
   }
 
   async createVideo(input: Omit<Video, 'id'>): Promise<Result<Video, AppError>> {
-    return this.write(() => {
-      this.db.insert(videos).values({
+    return this.write((db) => {
+      db.insert(videos).values({
         originalPath: input.originalPath,
         originalName: input.originalName,
         newName: input.newName,
@@ -403,7 +416,9 @@ class SqlJsCatalogRepository implements CatalogRepository {
         status: input.status,
         errorMessage: input.errorMessage,
       }).run();
-      return this.findByPathOrThrow(input.originalPath);
+      const row = db.select().from(videos).where(eq(videos.originalPath, input.originalPath)).get();
+      if (row === undefined) throw new RepositoryError(appError('internal', `Video insert did not return a row: ${input.originalPath}`));
+      return rowToVideo(row);
     });
   }
 
@@ -412,8 +427,8 @@ class SqlJsCatalogRepository implements CatalogRepository {
     status: Video['status'],
     errorMessage: string | null,
   ): Promise<Result<Video, AppError>> {
-    return this.updateExisting(id, () => {
-      this.db.update(videos)
+    return this.updateExisting(id, (db) => {
+      db.update(videos)
         .set({ status, errorMessage, updatedAt: sql`datetime('now')` })
         .where(eq(videos.id, id))
         .run();
@@ -421,8 +436,8 @@ class SqlJsCatalogRepository implements CatalogRepository {
   }
 
   async updateVideoPath(id: number, originalPath: string): Promise<Result<Video, AppError>> {
-    return this.updateExisting(id, () => {
-      this.db.update(videos)
+    return this.updateExisting(id, (db) => {
+      db.update(videos)
         .set({ originalPath, updatedAt: sql`datetime('now')` })
         .where(eq(videos.id, id))
         .run();
@@ -430,8 +445,8 @@ class SqlJsCatalogRepository implements CatalogRepository {
   }
 
   async updateVideoNewName(id: number, newName: string): Promise<Result<Video, AppError>> {
-    return this.updateExisting(id, () => {
-      this.db.update(videos)
+    return this.updateExisting(id, (db) => {
+      db.update(videos)
         .set({ newName, updatedAt: sql`datetime('now')` })
         .where(eq(videos.id, id))
         .run();
@@ -439,95 +454,131 @@ class SqlJsCatalogRepository implements CatalogRepository {
   }
 
   async clearVideos(): Promise<Result<{ cleared: number }, AppError>> {
-    return this.write(() => {
-      const rows = this.db.select({ id: videos.id }).from(videos).all();
-      this.db.delete(videos).run();
+    return this.write((db) => {
+      const rows = db.select({ id: videos.id }).from(videos).all();
+      db.delete(videos).run();
       return { cleared: rows.length };
     });
   }
 
   async resetVideoByOriginalName(filename: string): Promise<Result<CatalogResetSingleResult | null, AppError>> {
-    return this.write(() => {
-      const beforeRow = this.db.select().from(videos).where(eq(videos.originalName, filename)).get();
+    return this.write((db) => {
+      const beforeRow = db.select().from(videos).where(eq(videos.originalName, filename)).get();
       if (beforeRow === undefined) return null;
       const before = rowToVideo(beforeRow);
-      this.db.update(videos)
+      db.update(videos)
         .set({ status: 'pending', errorMessage: null, newName: null, updatedAt: sql`datetime('now')` })
         .where(eq(videos.id, before.id))
         .run();
-      const after = this.findByIdOrThrow(before.id);
+      const after = findByIdOrThrow(db, before.id);
       return { before, after };
     });
   }
 
   private async findBy(whereClause: SQL<unknown>): Promise<Result<Video | null, AppError>> {
-    return this.read(() => {
-      const row = this.db.select().from(videos).where(whereClause).get();
+    return this.read(null, (db) => {
+      const row = db.select().from(videos).where(whereClause).get();
       return row === undefined ? null : rowToVideo(row);
     });
   }
 
-  private async updateExisting(id: number, update: () => void): Promise<Result<Video, AppError>> {
-    return this.write(() => {
-      const before = this.db.select({ id: videos.id }).from(videos).where(eq(videos.id, id)).get();
+  private async updateExisting(id: number, update: (db: FolderDrizzle) => void): Promise<Result<Video, AppError>> {
+    return this.write((db) => {
+      const before = db.select({ id: videos.id }).from(videos).where(eq(videos.id, id)).get();
       if (before === undefined) throw new RepositoryError(appError('video_not_found', `Video not found: ${id}`));
-      update();
-      return this.findByIdOrThrow(id);
+      update(db);
+      return findByIdOrThrow(db, id);
     });
   }
 
-  private findByPathOrThrow(originalPath: string): Video {
-    const row = this.db.select().from(videos).where(eq(videos.originalPath, originalPath)).get();
-    if (row === undefined) throw new RepositoryError(appError('internal', `Video insert did not return a row: ${originalPath}`));
-    return rowToVideo(row);
+  private read<T>(missing: T, operation: (db: FolderDrizzle) => T): Result<T, AppError> {
+    return this.run({ kind: 'read', missing }, (client) => operation(drizzleSqlite(client, { schema })));
   }
 
-  private findByIdOrThrow(id: number): Video {
-    const row = this.db.select().from(videos).where(eq(videos.id, id)).get();
-    if (row === undefined) throw new RepositoryError(appError('video_not_found', `Video not found: ${id}`));
-    return rowToVideo(row);
+  private write<T>(operation: (db: FolderDrizzle) => T): Result<T, AppError> {
+    return this.run({ kind: 'write' }, (client) =>
+      withSqliteTransaction(client, () => operation(drizzleSqlite(client, { schema }))));
   }
 
-  private async read<T>(operation: () => T): Promise<Result<T, AppError>> {
+  private run<T>(access: CatalogAccess<T>, operation: (client: SqliteClient) => T): Result<T, AppError> {
+    if (this.closed) return { ok: false, error: appError('conflict', 'Catalog is closed') };
     try {
-      if (this.closed) return { ok: false, error: appError('conflict', 'Catalog is closed') };
-      this.reloadIfChanged();
-      return ok(operation());
+      return ok(this.withDatabase(access, operation));
     } catch (cause) {
       return repositoryFailure(cause);
     }
   }
 
-  private async write<T>(operation: () => T): Promise<Result<T, AppError>> {
+  private withDatabase<T>(access: CatalogAccess<T>, operation: (client: SqliteClient) => T): T {
+    let detached = this.detached;
+    if (detached === null) {
+      try {
+        return this.withPersistentDatabase(access, operation);
+      } catch (cause) {
+        if (!isReadOnlyStorageError(cause, this.directory)) throw cause;
+        detached = this.detach();
+      }
+    }
+    return detached.kind === 'memory'
+      ? this.withSchema(detached.client, operation)
+      : this.withConnection(openFolderDatabase(detached.filePath), operation);
+  }
+
+  private withPersistentDatabase<T>(access: CatalogAccess<T>, operation: (client: SqliteClient) => T): T {
+    if (databaseExists(this.filePath)) {
+      const client = this.openExistingFile();
+      if (client !== undefined) return this.withConnection(client, operation);
+    }
+    this.schemaReady = false;
+    if (access.kind === 'read') return access.missing;
+    ensureCatalogDirectory(this.directory);
+    return this.withConnection(openFolderDatabase(this.filePath), operation);
+  }
+
+  private openExistingFile(): SqliteClient | undefined {
+    const url = pathToFileURL(this.filePath);
+    url.searchParams.set('mode', 'rw');
     try {
-      if (this.closed) return { ok: false, error: appError('conflict', 'Catalog is closed') };
-      this.reloadIfChanged();
-      const value = operation();
-      this.dirty = true;
-      if (!this.persistent) return ok(value);
-      persistDatabase(this.filePath, this.client);
-      this.fileState = databaseFileState(this.filePath);
-      this.dirty = false;
-      return ok(value);
+      return openFolderDatabase(url.href);
     } catch (cause) {
-      this.fileState = null;
-      return repositoryFailure(cause);
+      if (sqlitePrimaryCode(cause) !== SQLITE_CANTOPEN || databaseExists(this.filePath)) throw cause;
+      return undefined;
     }
   }
 
-  private reloadIfChanged(): void {
-    if (!this.persistent || this.dirty) return;
-    const diskState = databaseFileState(this.filePath);
-    if (this.fileState !== null && sameFileState(this.fileState, diskState)) return;
-    const client = new this.SQL.Database(readFileSync(this.filePath));
-    client.run(createCatalogSchemaSql);
-    client.run(createConfigSchemaSql);
-    this.client.close();
-    this.client = client;
-    this.db = drizzle(client, { schema });
-    this.fileState = diskState;
+  private withConnection<T>(client: SqliteClient, operation: (client: SqliteClient) => T): T {
+    try {
+      return this.withSchema(client, operation);
+    } finally {
+      client.close();
+    }
+  }
+
+  private withSchema<T>(client: SqliteClient, operation: (client: SqliteClient) => T): T {
+    if (!this.schemaReady) {
+      withSqliteTransaction(client, () => {
+        client.run(createCatalogSchemaSql);
+        client.run(createConfigSchemaSql);
+      }, 'deferred');
+      this.schemaReady = true;
+    }
+    return operation(client);
+  }
+
+  private detach(): DetachedCatalog {
+    this.detached = databaseExists(this.filePath)
+      ? makePrivateCopy(this.filePath)
+      : { kind: 'memory', client: openMemoryDatabase() };
+    this.schemaReady = false;
+    return this.detached;
   }
 }
+
+const findByIdOrThrow = (db: FolderDrizzle, id: number): Video => {
+  const row = db.select().from(videos).where(eq(videos.id, id)).get();
+  if (row === undefined) throw new RepositoryError(appError('video_not_found', `Video not found: ${id}`));
+  return rowToVideo(row);
+};
 
 class RepositoryError extends Error {
   constructor(readonly appError: AppError) {
@@ -535,36 +586,28 @@ class RepositoryError extends Error {
   }
 }
 
-const openSqlJsDatabase = async (
-  databasePath: string,
-): Promise<Result<{
-  databasePath: string;
-  SQL: SqlJsStatic;
-  client: Database;
-  db: SqlJsDrizzle;
-  fileState: DatabaseFileState | null;
-  persistent: boolean;
-}, AppError>> => {
+const databaseExists = (filePath: string): boolean => statSync(filePath, { throwIfNoEntry: false }) !== undefined;
+
+const ensureCatalogDirectory = (directory: string): void => {
+  if (databaseExists(directory)) return;
   try {
-    const SQL = await initSqlJs(sqlJsWasmConfig());
-    const client = existsSync(databasePath) ? new SQL.Database(readFileSync(databasePath)) : new SQL.Database();
-    client.run(createCatalogSchemaSql);
-    client.run(createConfigSchemaSql);
-    const opened = { databasePath, SQL, client, db: drizzle(client, { schema }) };
-    if (!persistWhereWritable(databasePath, client)) return ok({ ...opened, fileState: null, persistent: false });
-    return ok({ ...opened, fileState: databaseFileState(databasePath), persistent: true });
+    mkdirSync(directory);
   } catch (cause) {
-    return repositoryFailure(cause);
+    if (errnoSchema.safeParse(cause).data?.code !== 'EEXIST') throw cause;
   }
 };
 
-const persistWhereWritable = (databasePath: string, client: Database): boolean => {
+const makePrivateCopy = (source: string): DetachedCatalog => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'avc-folder-catalog-'));
+  const filePath = path.join(directory, dbFileName);
   try {
-    mkdirSync(path.dirname(databasePath), { recursive: true });
-    persistDatabase(databasePath, client);
-    return true;
+    copySqliteDatabase(source, filePath);
+    for (const file of [filePath, ...sqliteSidecarPaths(filePath)]) {
+      if (existsSync(file)) chmodSync(file, 0o600);
+    }
+    return { kind: 'copy', directory, filePath };
   } catch (cause) {
-    if (isReadOnlyErrno(cause, path.dirname(databasePath))) return false;
+    rmSync(directory, { recursive: true, force: true });
     throw cause;
   }
 };
@@ -585,33 +628,19 @@ const rejectsWrites = (target: string): boolean => {
   }
 };
 
-const isReadOnlyErrno = (cause: unknown, target: string): boolean => {
+const sqlitePrimaryCode = (cause: unknown): number | undefined => {
+  const code = sqliteErrorCode(cause);
+  return code === undefined ? undefined : code & 0xff;
+};
+
+const isReadOnlyStorageError = (cause: unknown, directory: string): boolean => {
   const parsed = errnoSchema.safeParse(cause);
-  if (!parsed.success) return false;
-  if (READ_ONLY_ERRNO_CODES.has(parsed.data.code)) return true;
-  // node 22 recursive mkdirSync reports EROFS as ENOENT on read-only exFAT/fskit mounts
-  return parsed.data.code === 'ENOENT' && rejectsWrites(target);
+  if (parsed.success && READ_ONLY_ERRNO_CODES.has(parsed.data.code)) return true;
+  // On read-only exFAT mounts, ENOENT can mask a write rejection.
+  const sqliteCode = sqlitePrimaryCode(cause);
+  return (parsed.data?.code === 'ENOENT' || sqliteCode === SQLITE_READONLY || sqliteCode === SQLITE_CANTOPEN)
+    && rejectsWrites(directory);
 };
-
-const persistDatabase = (databasePath: string, client: Database): void => {
-  const tempPath = `${databasePath}.tmp`;
-  const descriptor = openSync(tempPath, 'w');
-  try {
-    writeFileSync(descriptor, client.export());
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-  renameSync(tempPath, databasePath);
-};
-
-const databaseFileState = (databasePath: string): DatabaseFileState => {
-  const stats = statSync(databasePath);
-  return { mtimeMs: stats.mtimeMs, size: stats.size };
-};
-
-const sameFileState = (left: DatabaseFileState, right: DatabaseFileState): boolean =>
-  left.mtimeMs === right.mtimeMs && left.size === right.size;
 
 export const sqlJsWasmConfig = (): { locateFile: (file: string) => string } | undefined => {
   const wasmPath = findSqlJsWasmPath();

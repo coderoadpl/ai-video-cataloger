@@ -1,4 +1,4 @@
-import { accessSync, constants, mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,16 +19,24 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
+vi.mock('./sqlite-client.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof sqlite>();
+  return { ...actual, openFolderDatabase: vi.fn(actual.openFolderDatabase) };
+});
+
 import { SqlJsCatalogRepositoryFactory } from './sql-js.js';
+import * as sqlite from './sqlite-client.js';
 
 const roots: string[] = [];
 const mockedAccessSync = vi.mocked(accessSync);
 const mockedMkdirSync = vi.mocked(mkdirSync);
+const mockedOpenFolderDatabase = vi.mocked(sqlite.openFolderDatabase);
 
 describe('SqlJsCatalogRepositoryFactory masked read-only errors', () => {
   beforeEach(() => {
-    mockedAccessSync.mockClear();
-    mockedMkdirSync.mockClear();
+    mockedAccessSync.mockReset();
+    mockedMkdirSync.mockReset();
+    mockedOpenFolderDatabase.mockReset();
   });
 
   afterEach(async () => {
@@ -36,8 +44,11 @@ describe('SqlJsCatalogRepositoryFactory masked read-only errors', () => {
     roots.length = 0;
   });
 
-  it('opens index-only when ENOENT masks a write rejection on the nearest existing ancestor', async () => {
+  it('switches to index-only when ENOENT masks a write rejection on the nearest existing ancestor', async () => {
     const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
     mockedMkdirSync.mockImplementationOnce(() => {
       throw errno('ENOENT');
     });
@@ -47,34 +58,80 @@ describe('SqlJsCatalogRepositoryFactory masked read-only errors', () => {
       throw errno('EROFS');
     });
 
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
-
-    expect(opened.ok).toBe(true);
-    expect(opened.ok && opened.value.writable()).toBe(false);
+    expect(await opened.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+    expect(opened.value.writable()).toBe(false);
+    expect(await opened.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+    expect(mockedMkdirSync).toHaveBeenCalledTimes(1);
+    await factory.dispose();
   });
 
   it('keeps genuine ENOENT on a writable tree as an internal error', async () => {
     const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
     mockedMkdirSync.mockImplementationOnce(() => {
       throw errno('ENOENT');
     });
 
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
-
-    expect(opened).toMatchObject({ ok: false, error: { code: 'internal', details: { code: 'ENOENT' } } });
+    expect(await opened.value.clearVideos()).toMatchObject({
+      ok: false, error: { code: 'internal', details: { code: 'ENOENT' } },
+    });
+    expect(opened.value.writable()).toBe(true);
+    await factory.dispose();
   });
 
-  it('keeps plain EROFS classified as read-only', async () => {
+  it.each(['EACCES', 'EROFS', 'EPERM'])('classifies a write-time %s as read-only without re-probing', async (code) => {
     const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
+    mockedAccessSync.mockClear();
     mockedMkdirSync.mockImplementationOnce(() => {
-      throw errno('EROFS');
+      throw errno(code);
     });
 
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
-
-    expect(opened.ok).toBe(true);
-    expect(opened.ok && opened.value.writable()).toBe(false);
+    expect(await opened.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+    expect(opened.value.writable()).toBe(false);
     expect(mockedAccessSync).not.toHaveBeenCalled();
+    await factory.dispose();
+  });
+
+  it.each([8, 14, 8 | (3 << 8)])('uses writability to classify SQLite error code %d', async (errcode) => {
+    const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
+    const error = Object.assign(new Error('SQLite write failed'), { code: 'ERR_SQLITE_ERROR', errcode });
+    mockedOpenFolderDatabase.mockImplementationOnce(() => { throw error; });
+
+    expect(await opened.value.clearVideos()).toMatchObject({ ok: false, error: { code: 'internal', details: { errcode } } });
+    expect(opened.value.writable()).toBe(true);
+
+    mockedOpenFolderDatabase.mockImplementationOnce(() => { throw error; });
+    mockedAccessSync.mockImplementationOnce(() => { throw errno('EROFS'); });
+    expect(await opened.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+    expect(opened.value.writable()).toBe(false);
+    await factory.dispose();
+  });
+
+  it('does not recreate a database removed between the read existence check and connection open', async () => {
+    const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(await opened.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+    const databasePath = opened.value.databasePath();
+    if (databasePath === null) throw new Error('Expected a database path');
+    const actual = await vi.importActual<typeof sqlite>('./sqlite-client.js');
+    mockedOpenFolderDatabase.mockImplementationOnce((filename) => {
+      rmSync(databasePath);
+      return actual.openFolderDatabase(filename);
+    });
+
+    expect(await opened.value.listVideos()).toEqual({ ok: true, value: [] });
+    expect(await factory.openIfExists(folder)).toEqual({ ok: true, value: null });
+    await factory.dispose();
   });
 });
 

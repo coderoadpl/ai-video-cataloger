@@ -1,18 +1,20 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import initSqlJs from 'sql.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { configSchema, type Video } from '@core/domain/index.js';
 
 import { JsonConfigStore, SqlJsCatalogRepositoryFactory } from './sql-js.js';
+import * as sqlite from './sqlite-client.js';
 
 const tempRoots: string[] = [];
 
 describe('SqlJsCatalogRepositoryFactory', () => {
   afterEach(async () => {
+    vi.restoreAllMocks();
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
   });
@@ -66,24 +68,31 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     await factory.dispose();
   });
 
-  it('CP-09 retries dirty persistence before evicting a released repository', async () => {
+  it('CP-09 evicts a released repository after a locked write without persisting the failed row', async () => {
     const folder = await tempRoot();
     const factory = new SqlJsCatalogRepositoryFactory({ maxOpen: 1 });
     const first = await factory.open(folder);
     if (!first.ok) throw new Error(first.error.message);
-    const temporaryPath = `${String(first.value.databasePath())}.tmp`;
-    await mkdir(temporaryPath);
-    expect((await first.value.createVideo(videoInput(folder))).ok).toBe(false);
-    await first.value.close();
-    const nextFolder = await tempRoot();
-    expect((await factory.open(nextFolder)).ok).toBe(false);
-    await rm(temporaryPath, { recursive: true });
-    const next = await factory.open(nextFolder);
-    if (!next.ok) throw new Error(next.error.message);
-    await next.value.close();
+    expect(await first.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+    const databasePath = first.value.databasePath();
+    if (databasePath === null) throw new Error('Expected a database path');
+    const blocker = sqlite.openFolderDatabase(databasePath);
+    try {
+      blocker.run('BEGIN IMMEDIATE');
+      expect(await first.value.createVideo(videoInput(folder))).toMatchObject({
+        ok: false, error: { code: 'internal', details: { errcode: 5 } },
+      });
+      await first.value.close();
+      const next = await factory.open(await tempRoot());
+      if (!next.ok) throw new Error(next.error.message);
+      await next.value.close();
+    } finally {
+      blocker.close();
+    }
     const reopened = await factory.open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
-    expect(await reopened.value.listVideos()).toMatchObject({ ok: true, value: [{ originalName: 'clip.mp4' }] });
+    expect(await reopened.value.listVideos()).toEqual({ ok: true, value: [] });
+    expect(await reopened.value.createVideo(videoInput(folder))).toMatchObject({ ok: true });
     await reopened.value.close();
     await factory.dispose();
   });
@@ -113,7 +122,63 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     expect(videos.value).toHaveLength(1);
   });
 
-  it('creates a fresh catalog database and persists writes to disk', async () => {
+  it('does not create a database directory or file on open or read', async () => {
+    const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
+
+    expect(await opened.value.listVideos()).toEqual({ ok: true, value: [] });
+    expect(await opened.value.findVideoByPath(path.join(folder, 'clip.mp4'))).toEqual({ ok: true, value: null });
+    expect(await opened.value.findVideoByHash('hash-1')).toEqual({ ok: true, value: null });
+    expect(await factory.openIfExists(folder)).toEqual({ ok: true, value: null });
+    expect(await readdir(folder)).toEqual([]);
+    await factory.dispose();
+  });
+
+  it('closes the native connections and recreates the schema after the database disappears', async () => {
+    const folder = await tempRoot();
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
+    const databasePath = opened.value.databasePath();
+    if (databasePath === null) throw new Error('Expected a database path');
+    const connect = vi.spyOn(sqlite, 'openFolderDatabase');
+
+    expect(await opened.value.createVideo(videoInput(folder))).toMatchObject({ ok: true });
+    expect(await opened.value.listVideos()).toMatchObject({ ok: true, value: [{ id: 1 }] });
+    expect(connect).toHaveBeenCalledTimes(2);
+    for (const result of connect.mock.results) {
+      if (result.type !== 'return') throw new Error('Expected a native connection');
+      expect(() => result.value.run('SELECT 1')).toThrow('database is not open');
+    }
+
+    const movedDirectory = path.join(folder, 'moved');
+    await rename(path.dirname(databasePath), movedDirectory);
+    await rm(movedDirectory, { recursive: true });
+    expect(await opened.value.listVideos()).toEqual({ ok: true, value: [] });
+    expect(await readdir(folder)).toEqual([]);
+    expect(await opened.value.createVideo(videoInput(folder))).toMatchObject({ ok: true, value: { id: 1 } });
+    await factory.dispose();
+  });
+
+  it('does not recreate a removed media folder on a write through an existing lease', async () => {
+    const root = await tempRoot();
+    const folder = path.join(root, 'media');
+    await mkdir(folder);
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
+    if (!opened.ok) throw new Error(opened.error.message);
+    await rm(folder, { recursive: true });
+
+    expect(await opened.value.createVideo(videoInput(folder))).toMatchObject({
+      ok: false, error: { code: 'internal', details: { code: 'ENOENT' } },
+    });
+    expect(await readdir(root)).toEqual([]);
+    await factory.dispose();
+  });
+
+  it('creates a fresh catalog database in rollback-journal mode and persists writes to disk', async () => {
     const folder = await tempRoot();
     const factory = new SqlJsCatalogRepositoryFactory();
     const opened = await factory.open(folder);
@@ -124,7 +189,10 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
     expect(created.value.id).toBe(1);
     expect(created.value.status).toBe('pending');
-    expect(opened.value.databasePath()).toBe(path.join(folder, '.ai-video-cataloger', 'catalog.db'));
+    const databasePath = path.join(folder, '.ai-video-cataloger', 'catalog.db');
+    expect(opened.value.databasePath()).toBe(databasePath);
+    expect((await readFile(databasePath)).subarray(18, 20)).toEqual(Buffer.from([1, 1]));
+    expect(await readdir(path.dirname(databasePath))).toEqual(['catalog.db']);
 
     const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
@@ -173,7 +241,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     expect(empty.value).toEqual([]);
   });
 
-  it('reloads external writes before reads and later writes', async () => {
+  it('sees commits in both directions between two already leased repositories', async () => {
     const folder = await tempRoot();
     const factoryA = new SqlJsCatalogRepositoryFactory();
     const factoryB = new SqlJsCatalogRepositoryFactory();
@@ -196,11 +264,9 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     });
     if (!createdA.ok) throw new Error(createdA.error.message);
 
-    const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
-    if (!reopened.ok) throw new Error(reopened.error.message);
-    const persisted = await reopened.value.listVideos();
-    if (!persisted.ok) throw new Error(persisted.error.message);
-    expect(persisted.value.map((video) => video.originalName).sort()).toEqual(['clip.mp4', 'second.mp4']);
+    const visibleToB = await openedB.value.listVideos();
+    if (!visibleToB.ok) throw new Error(visibleToB.error.message);
+    expect(visibleToB.value.map((video) => video.originalName).sort()).toEqual(['clip.mp4', 'second.mp4']);
   });
 
   it('uses the folder realpath as its repository cache key', async () => {
@@ -223,7 +289,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     await factory.dispose();
   });
 
-  it('keeps the existing catalog intact when an atomic temp export fails', async () => {
+  it('rolls back a failed native insert even when SQLite leaves partial statement changes', async () => {
     const folder = await tempRoot();
     const factory = new SqlJsCatalogRepositoryFactory();
     const opened = await factory.open(folder);
@@ -232,8 +298,15 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     if (!first.ok) throw new Error(first.error.message);
     const databasePath = opened.value.databasePath();
     if (databasePath === null) throw new Error('Expected a persisted database path');
-    const tempPath = `${databasePath}.tmp`;
-    await mkdir(tempPath);
+    const client = sqlite.openFolderDatabase(databasePath);
+    try {
+      client.run(`CREATE TRIGGER reject_insert AFTER INSERT ON videos BEGIN
+        UPDATE videos SET status = 'error';
+        SELECT RAISE(FAIL, 'Insert rejected');
+      END`);
+    } finally {
+      client.close();
+    }
 
     const failed = await opened.value.createVideo({
       ...videoInput(folder),
@@ -242,13 +315,10 @@ describe('SqlJsCatalogRepositoryFactory', () => {
       fileHash: 'hash-2',
     });
     expect(failed).toMatchObject({ ok: false, error: { code: 'internal' } });
-    await rm(tempPath, { recursive: true });
 
     const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
-    const persisted = await reopened.value.listVideos();
-    if (!persisted.ok) throw new Error(persisted.error.message);
-    expect(persisted.value.map((video) => video.originalName)).toEqual(['clip.mp4']);
+    expect(await reopened.value.listVideos()).toEqual({ ok: true, value: [first.value] });
   });
 
   it('opens a catalog database constructed from the old implementation schema SQL', async () => {
@@ -275,6 +345,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
 describe('JsonConfigStore', () => {
   afterEach(async () => {
+    vi.restoreAllMocks();
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
   });
@@ -423,34 +494,36 @@ const videoInput = (folder: string): Omit<Video, 'id'> => ({
 
 const createOldCodePathDatabase = async (folder: string): Promise<void> => {
   const dbDir = path.join(folder, '.ai-video-cataloger');
-  const SQL = await initSqlJs();
-  const db = new SQL.Database();
-  for (const statement of await oldSchemaStatements()) db.run(statement);
-  db.run(
-    `INSERT INTO videos (
-      original_path,
-      original_name,
-      new_name,
-      file_hash,
-      status,
-      created_at,
-      updated_at,
-      error_message
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      path.join(folder, 'old.mp4'),
-      'old.mp4',
-      'new-old.mp4',
-      'old-hash',
-      'completed',
-      '2026-07-12 10:11:12',
-      '2026-07-12 10:12:13',
-      null,
-    ],
-  );
-  await import('node:fs/promises').then((fs) => fs.mkdir(dbDir, { recursive: true }));
-  await import('node:fs/promises').then((fs) => fs.writeFile(path.join(dbDir, 'catalog.db'), Buffer.from(db.export())));
-  db.close();
+  const statements = await oldSchemaStatements();
+  await mkdir(dbDir, { recursive: true });
+  const db = sqlite.openFolderDatabase(path.join(dbDir, 'catalog.db'));
+  try {
+    for (const statement of statements) db.run(statement);
+    db.run(
+      `INSERT INTO videos (
+        original_path,
+        original_name,
+        new_name,
+        file_hash,
+        status,
+        created_at,
+        updated_at,
+        error_message
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        path.join(folder, 'old.mp4'),
+        'old.mp4',
+        'new-old.mp4',
+        'old-hash',
+        'completed',
+        '2026-07-12 10:11:12',
+        '2026-07-12 10:12:13',
+        null,
+      ],
+    );
+  } finally {
+    db.close();
+  }
 };
 
 const oldSchemaStatements = async (): Promise<string[]> => {
@@ -468,6 +541,7 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
   const restricted: string[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     for (const directory of [...restricted].reverse()) await chmod(directory, 0o755);
     await Promise.all(readOnlyRoots.map((root) => rm(root, { recursive: true, force: true })));
     readOnlyRoots.length = 0;
@@ -496,7 +570,6 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     const other = await factory.open(otherFolder);
     if (!other.ok) throw new Error(other.error.message);
     await other.value.close();
-    await denyWrites(path.join(folder, '.ai-video-cataloger'));
     await denyWrites(folder);
     const reopened = await factory.open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
@@ -509,7 +582,8 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     const folder = await readOnlyRoot();
     await denyWrites(folder);
 
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const factory = new SqlJsCatalogRepositoryFactory();
+    const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
 
     expect(opened.value.writable()).toBe(false);
@@ -523,9 +597,10 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     expect(listed.value).toHaveLength(1);
     expect(listed.value[0]?.originalName).toBe('clip.mp4');
     expect(existsSync(path.join(folder, '.ai-video-cataloger'))).toBe(false);
+    expect(await factory.dispose()).toEqual({ ok: true, value: undefined });
   });
 
-  it('loads an existing catalog.db read-only and leaves the file untouched on write', async () => {
+  it('uses and disposes a private copy without changing the original file or leaving sidecars', async () => {
     const folder = await readOnlyRoot();
     const seeded = await new SqlJsCatalogRepositoryFactory().open(folder);
     if (!seeded.ok) throw new Error(seeded.error.message);
@@ -533,20 +608,57 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     if (!created.ok) throw new Error(created.error.message);
 
     const databasePath = path.join(folder, '.ai-video-cataloger', 'catalog.db');
-    const bytesBefore = await readFile(databasePath);
-    await denyWrites(path.join(folder, '.ai-video-cataloger'));
+    const originalHash = createHash('sha256').update(await readFile(databasePath)).digest('hex');
+    await chmod(databasePath, 0o444);
+    await denyWrites(path.dirname(databasePath));
     await denyWrites(folder);
 
-    const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
-    if (!reopened.ok) throw new Error(reopened.error.message);
-    expect(reopened.value.writable()).toBe(false);
-    const listed = await reopened.value.listVideos();
-    if (!listed.ok) throw new Error(listed.error.message);
-    expect(listed.value[0]?.status).toBe('pending');
+    const copy = vi.spyOn(sqlite, 'copySqliteDatabase');
+    const factory = new SqlJsCatalogRepositoryFactory();
+    try {
+      const reopened = await factory.open(folder);
+      if (!reopened.ok) throw new Error(reopened.error.message);
+      expect(reopened.value.writable()).toBe(false);
+      expect(await reopened.value.listVideos()).toMatchObject({ ok: true, value: [{ status: 'pending' }] });
 
-    const updated = await reopened.value.updateVideoStatus(created.value.id, 'completed', null);
-    if (!updated.ok) throw new Error(updated.error.message);
-    expect(updated.value.status).toBe('completed');
-    expect(await readFile(databasePath)).toEqual(bytesBefore);
+      const privatePath = copy.mock.calls[0]?.[1];
+      if (privatePath === undefined) throw new Error('Expected a private database copy');
+      expect(copy).toHaveBeenCalledExactlyOnceWith(databasePath, privatePath);
+      expect(privatePath).not.toBe(databasePath);
+      expect(await reopened.value.updateVideoStatus(created.value.id, 'completed', null)).toMatchObject({
+        ok: true, value: { status: 'completed' },
+      });
+      expect(await reopened.value.listVideos()).toMatchObject({ ok: true, value: [{ status: 'completed' }] });
+      expect(createHash('sha256').update(await readFile(databasePath)).digest('hex')).toBe(originalHash);
+      expect(await readdir(path.dirname(databasePath))).toEqual(['catalog.db']);
+      expect(await factory.dispose()).toEqual({ ok: true, value: undefined });
+      expect(existsSync(path.dirname(privatePath))).toBe(false);
+    } finally {
+      await factory.dispose();
+    }
+  });
+
+  it('recovers committed rows from copied WAL sidecars without updating the source', async () => {
+    const folder = await readOnlyRoot();
+    await createOldCodePathDatabase(folder);
+    const directory = path.join(folder, '.ai-video-cataloger');
+    const databasePath = path.join(directory, 'catalog.db');
+    const source = sqlite.openHomeDatabase(databasePath);
+    const factory = new SqlJsCatalogRepositoryFactory();
+    try {
+      source.run("UPDATE videos SET status = 'pending'");
+      expect(existsSync(`${databasePath}-wal`)).toBe(true);
+      await denyWrites(directory);
+      const opened = await factory.open(folder);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(opened.value.writable()).toBe(false);
+      expect(await opened.value.listVideos()).toMatchObject({ ok: true, value: [{ status: 'pending' }] });
+      expect(await opened.value.updateVideoStatus(1, 'error', 'test')).toMatchObject({ ok: true });
+      expect(source.exec('SELECT status FROM videos')[0]?.values).toEqual([['pending']]);
+    } finally {
+      await factory.dispose();
+      await chmod(directory, 0o755);
+      source.close();
+    }
   });
 });
