@@ -346,7 +346,7 @@ class SqliteCatalogRepository implements CatalogRepository {
   }
 
   initialize(): void {
-    if (rejectsWrites(this.directory)) this.detach();
+    if (catalogRejectsWrites(this.filePath)) this.detach();
     this.withDatabase({ kind: 'read', missing: undefined }, () => undefined);
   }
 
@@ -491,7 +491,7 @@ class SqliteCatalogRepository implements CatalogRepository {
       try {
         return this.withPersistentDatabase(access, operation);
       } catch (cause) {
-        if (!isReadOnlyStorageError(cause, this.directory)) throw cause;
+        if (!isReadOnlyStorageError(cause, this.filePath)) throw cause;
         detached = this.detach();
       }
     }
@@ -604,18 +604,21 @@ const rejectsWrites = (target: string): boolean => {
   }
 };
 
+const catalogRejectsWrites = (filePath: string): boolean =>
+  rejectsWrites(path.dirname(filePath)) || (existsSync(filePath) && rejectsWrites(filePath));
+
 const sqlitePrimaryCode = (cause: unknown): number | undefined => {
   const code = sqliteErrorCode(cause);
   return code === undefined ? undefined : code & 0xff;
 };
 
-const isReadOnlyStorageError = (cause: unknown, directory: string): boolean => {
+const isReadOnlyStorageError = (cause: unknown, filePath: string): boolean => {
   const parsed = errnoSchema.safeParse(cause);
   if (parsed.success && READ_ONLY_ERRNO_CODES.has(parsed.data.code)) return true;
   // On read-only exFAT mounts, ENOENT can mask a write rejection.
   const sqliteCode = sqlitePrimaryCode(cause);
   return (parsed.data?.code === 'ENOENT' || sqliteCode === SQLITE_READONLY || sqliteCode === SQLITE_CANTOPEN)
-    && rejectsWrites(directory);
+    && catalogRejectsWrites(filePath);
 };
 
 const catalogDatabasePath = (folder: string): string =>

@@ -26,6 +26,10 @@ release history jumps from `0.5.10` to `0.5.12`.
 - Per-folder video catalogs are created only on the first write and hold no open database handle between operations, so they do not prevent ejecting removable media.
 - The doctor command reports that the catalog database and SQLite runtime opened.
 
+### Fixed
+
+- A read-only per-folder catalog database now uses index-only mode even in a writable folder, leaving the original database untouched.
+
 ### Removed
 
 - The sql.js WebAssembly asset is no longer packaged.

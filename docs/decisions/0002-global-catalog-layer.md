@@ -146,8 +146,9 @@ failing the pass.
 - **Catalog open never writes eagerly.** `SqliteCatalogRepositoryFactory.open`
   (`adapters/db/folder-catalog.ts`) does not create `{folder}/.ai-video-cataloger/`
   or persist an empty database on open. The repository uses a private copy or
-  an in-memory database for unwritable media, as specified by
-  [ADR-0022](0022-native-sqlite-wal.md) D6–D7. `CatalogRepository.writable()`
+  an in-memory database when the catalog directory or existing database file
+  rejects writes, as specified by [ADR-0022](0022-native-sqlite-wal.md) D6–D7.
+  `CatalogRepository.writable()`
   (`core/server/ports.ts`) exposes whether writes persist to the folder.
 - **Identity.** With no marker file writable, `resolveFolderIdentity`
   (`core/server/usecases/folder-identity.ts`) falls back to the deterministic

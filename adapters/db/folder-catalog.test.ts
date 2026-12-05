@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -600,39 +599,74 @@ describe('SqliteCatalogRepositoryFactory over a read-only folder', () => {
     expect(await factory.dispose()).toEqual({ ok: true, value: undefined });
   });
 
-  it('uses and disposes a private copy without changing the original file or leaving sidecars', async () => {
+  it.each(['folder', 'catalog before open', 'catalog after open'])('uses a private copy when writes are denied to the %s', async (readOnly) => {
     const folder = await readOnlyRoot();
-    const seeded = await new SqliteCatalogRepositoryFactory().open(folder);
+    const seedFactory = new SqliteCatalogRepositoryFactory();
+    const seeded = await seedFactory.open(folder);
     if (!seeded.ok) throw new Error(seeded.error.message);
     const created = await seeded.value.createVideo(videoInput(folder));
     if (!created.ok) throw new Error(created.error.message);
+    expect(await seedFactory.dispose()).toEqual({ ok: true, value: undefined });
 
-    const databasePath = path.join(folder, '.ai-video-cataloger', 'catalog.db');
-    const originalHash = createHash('sha256').update(await readFile(databasePath)).digest('hex');
-    await chmod(databasePath, 0o444);
-    await denyWrites(path.dirname(databasePath));
-    await denyWrites(folder);
-
+    const directory = path.join(folder, '.ai-video-cataloger');
+    const databasePath = path.join(directory, 'catalog.db');
+    const originalBytes = await readFile(databasePath);
+    const originalMode = (await stat(databasePath)).mode & 0o7777;
+    const denyBeforeOpen = readOnly !== 'catalog after open';
     const copy = vi.spyOn(sqlite, 'copySqliteDatabase');
     const factory = new SqliteCatalogRepositoryFactory();
     try {
+      if (denyBeforeOpen) await chmod(databasePath, 0o444);
+      if (readOnly === 'folder') {
+        await denyWrites(directory);
+        await denyWrites(folder);
+      } else {
+        await access(folder, constants.W_OK);
+        await access(directory, constants.W_OK);
+      }
+
       const reopened = await factory.open(folder);
       if (!reopened.ok) throw new Error(reopened.error.message);
-      expect(reopened.value.writable()).toBe(false);
+      expect(reopened.value.writable()).toBe(!denyBeforeOpen);
       expect(await reopened.value.listVideos()).toMatchObject({ ok: true, value: [{ status: 'pending' }] });
 
+      if (!denyBeforeOpen) await chmod(databasePath, 0o444);
+      expect(await reopened.value.updateVideoStatus(created.value.id, 'completed', null)).toMatchObject({
+        ok: true, value: { status: 'completed' },
+      });
+      expect(reopened.value.writable()).toBe(false);
+      expect(await reopened.value.listVideos()).toMatchObject({ ok: true, value: [{ status: 'completed' }] });
       const privatePath = copy.mock.calls[0]?.[1];
       if (privatePath === undefined) throw new Error('Expected a private database copy');
       expect(copy).toHaveBeenCalledExactlyOnceWith(databasePath, privatePath);
       expect(privatePath).not.toBe(databasePath);
-      expect(await reopened.value.updateVideoStatus(created.value.id, 'completed', null)).toMatchObject({
-        ok: true, value: { status: 'completed' },
-      });
-      expect(await reopened.value.listVideos()).toMatchObject({ ok: true, value: [{ status: 'completed' }] });
-      expect(createHash('sha256').update(await readFile(databasePath)).digest('hex')).toBe(originalHash);
-      expect(await readdir(path.dirname(databasePath))).toEqual(['catalog.db']);
+      expect((await stat(databasePath)).mode & 0o7777).toBe(0o444);
+      expect(await readFile(databasePath)).toEqual(originalBytes);
+      expect(await readdir(directory)).toEqual(['catalog.db']);
       expect(await factory.dispose()).toEqual({ ok: true, value: undefined });
       expect(existsSync(path.dirname(privatePath))).toBe(false);
+    } finally {
+      await chmod(databasePath, originalMode);
+      await factory.dispose();
+    }
+  });
+
+  it('keeps an unrelated SQLITE_READONLY error internal when the existing catalog is writable', async () => {
+    const folder = await readOnlyRoot();
+    const factory = new SqliteCatalogRepositoryFactory();
+    try {
+      const opened = await factory.open(folder);
+      if (!opened.ok) throw new Error(opened.error.message);
+      expect(await opened.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
+      const databasePath = opened.value.databasePath();
+      if (databasePath === null) throw new Error('Expected a database path');
+      await access(path.dirname(databasePath), constants.W_OK);
+      await access(databasePath, constants.W_OK);
+      const sqliteError = Object.assign(new Error('SQLite write failed'), { code: 'ERR_SQLITE_ERROR', errcode: 8 });
+      vi.spyOn(sqlite, 'openFolderDatabase').mockImplementationOnce(() => { throw sqliteError; });
+
+      expect(await opened.value.clearVideos()).toMatchObject({ ok: false, error: { code: 'internal', details: { errcode: 8 } } });
+      expect(opened.value.writable()).toBe(true);
     } finally {
       await factory.dispose();
     }

@@ -165,13 +165,13 @@ another process is visible to the next operation without polling, and the file
 stays openable on a read-only mount. Opening still creates nothing: the
 directory and the file appear at the first write.
 
-**D7 — Unwritable media keep today's semantics through a private copy.** When
-the folder's storage cannot be written (read-only mount, missing permission),
-the repository copies the database and its sidecars into a private temporary
-directory — or uses an in-memory database when no file exists — and works on
-that for the life of the repository. Writes succeed and are never persisted,
-`writable()` reports false, and the copy is removed on dispose. The medium is
-never opened with `immutable=1`.
+**D7 — Unwritable catalog storage uses a private copy.** When the catalog
+directory or the existing database file rejects writes, even in a writable
+folder, the repository runs in index-only mode. It copies the database and its
+sidecars into a private temporary directory — or uses an in-memory database
+when no file exists — and works on that for the life of the repository. Writes
+succeed without changing the source, `writable()` reports false, and the copy
+is removed on dispose. The source is never opened with `immutable=1`.
 
 **D8 — Snapshots are `VACUUM INTO`.** `snapshotTo` takes its lease, checkpoints,
 writes `VACUUM INTO` to a temporary name next to the target, verifies the result

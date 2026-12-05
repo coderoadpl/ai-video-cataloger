@@ -633,7 +633,9 @@ Sources: `src/db/database.ts`, `src/services/frames.ts`, `src/services/transcrip
 For a video folder:
 
 - `.ai-video-cataloger/catalog.db`: SQLite database. The current app opens it
-  per operation in rollback-journal mode ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
+  per operation in rollback-journal mode. If an existing database file rejects
+  writes, the repository uses an index-only private copy even when the folder
+  is writable ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
 - `.ai-video-cataloger/config.json`: folder config.
 - `.ai-video-cataloger/thumbnails/{video-base}.jpg`: cached 128x72 thumbnails.
 - `frames/{video-base}/frame-001.jpg`, `frame-002.jpg`, etc.: extracted analysis frames.

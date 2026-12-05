@@ -138,9 +138,10 @@ existing one. Folder-identity marker creation on a first scan
 (`{folder}/.ai-video-cataloger/folder-id`, W35a) is a separate write and is
 unaffected. Scan uses `CatalogRepository.writable()` for artifact-root
 resolution whenever it has a repository, matching `process`. If there is no
-catalog, it uses the folder identity's persistence signal instead. An unwritable
-folder stays in index-only mode: the repository uses a private copy of the
-existing database and its SQLite sidecars, or memory if no database exists
+catalog, it uses the folder identity's persistence signal instead. If either the
+catalog directory or the existing database file rejects writes, the repository
+runs in index-only mode with a private copy of the database and its SQLite
+sidecars, or in memory if no database exists
 ([ADR-0022](decisions/0022-native-sqlite-wal.md)).
 
 `files` and the photos store's `photos` each carry a nullable
@@ -211,9 +212,9 @@ GeoNames snapshot, never a render-time geocoder. See
 [ADR-0015](decisions/0015-timeline-gps-provenance-and-offline-places.md) for
 the schema and the still-pending production dataset.
 
-A source folder that cannot be written to (write-protected external drive,
-`chmod -w`) is not a failure: opening its catalog degrades to an in-memory
-repository (`CatalogRepository.writable()` reports it), artifacts are mirrored
+A source folder or catalog file that cannot be written to is not a failure:
+opening its catalog degrades to a private copy or an in-memory repository
+(`CatalogRepository.writable()` reports it), artifacts are mirrored
 to `~/.ai-video-cataloger/read-only-folders/{folderId}/`, renaming is forced
 off, the NDJSON snapshot is skipped with a `catalog_snapshot_skipped` warning
 per file, and the analysis still lands in the canonical global index. See
