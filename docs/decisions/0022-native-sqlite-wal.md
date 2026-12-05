@@ -184,8 +184,11 @@ fingerprint stable.
 recovery at startup and every tool that swaps or copies a database file treat
 `-wal`, `-shm` and `-journal` as part of the database: a swap deletes the
 sidecars of the file being replaced before the rename, and a copy that must be
-readable takes the sidecars with it. Integrity checks and inspections of a
-database file use a read-only connection instead of reading its bytes.
+readable takes the sidecars with it. Home promotion never opens the source
+through SQLite: it stages the main file and any WAL or rollback journal,
+checks that their file identities stayed stable during the copy, and recovers
+and integrity-checks a single install file in scratch. See the
+[consolidation runbook](../qa/consolidation-runbook.md#preflight).
 
 **D10 — Names follow the driver.** The stores and the folder repository drop
 the `SqlJs` prefix for `Sqlite`, and `adapters/db/sql-js.ts` becomes

@@ -452,7 +452,9 @@ pnpm run promote-home -- --source /path/to/run-home --dry-run
 pnpm run promote-home -- --source /path/to/run-home --yes
 ```
 
-It backs up the existing home first (never deletes it), carries over the
+It stages and checks the source databases before backing up the existing
+home (never deleting it). If a source database keeps changing while being
+copied, close the app using that home and try again. The tool carries over the
 existing home's `photos.db` verbatim when the source has none, refuses to
 guess when both have one, and keeps every entry the source does not provide
 (credentials, photo artifacts, downloaded models). See

@@ -1,4 +1,6 @@
 import {
+  chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -9,15 +11,23 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type BigIntStats,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { z } from 'zod';
 
-import { GLOBAL_CATALOG_SCHEMA_VERSION } from '@core/domain/index.js';
+import { GLOBAL_CATALOG_SCHEMA_VERSION, type AppError, type Result } from '@core/domain/index.js';
 import { PHOTOS_SCHEMA_VERSION, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
-import { copySqliteDatabase, openReadOnlyDatabase, sqliteSidecarPaths } from '@adapters/db/sqlite-client.js';
+import {
+  copySqliteDatabase,
+  openFolderDatabase,
+  openReadOnlyDatabase,
+  removeSqliteSidecars,
+  sqliteSidecarPaths,
+  verifySqliteIntegrity,
+} from '@adapters/db/sqlite-client.js';
 
 import {
   buildPromotionPlan,
@@ -27,7 +37,9 @@ import {
   describePlan,
   PHOTOS_DB_FILE,
   PROMOTED_MARKER_FILE,
+  type HomeDatabaseFile,
   type HomeSnapshot,
+  type PromotionBlockReason,
   type PromotionPlan,
 } from './promote-home-plan.js';
 
@@ -41,12 +53,13 @@ const catalogEntriesOf = (homeDirectory: string): readonly string[] => {
   return existsSync(catalogDir) ? readdirSync(catalogDir).filter((entry) => !homeDatabaseSidecars.has(entry)) : [];
 };
 
-const fingerprintOf = (filePath: string): string => {
-  const stats = statSync(filePath);
-  const main = `${String(stats.size)}:${String(stats.mtimeMs)}`;
-  const wal = statSync(`${filePath}-wal`, { throwIfNoEntry: false });
-  if (wal === undefined || wal.size === 0) return main;
-  return `${main}|wal:${String(wal.size)}:${String(wal.mtimeMs)}`;
+const legacyMarkerMtimeMs = (stats: BigIntStats): number =>
+  Number(stats.mtimeNs / 1_000_000_000n) * 1000 + Number(stats.mtimeNs % 1_000_000_000n) / 1_000_000;
+
+const fingerprintOf = (main: BigIntStats, wal: BigIntStats | undefined): string => {
+  const mainFingerprint = `${String(main.size)}:${String(legacyMarkerMtimeMs(main))}`;
+  if (wal === undefined || wal.size === 0n) return mainFingerprint;
+  return `${mainFingerprint}|wal:${String(wal.size)}:${String(legacyMarkerMtimeMs(wal))}`;
 };
 
 const promotedMarkerSchema = z.object({
@@ -66,10 +79,94 @@ const readMarker = (homeDirectory: string): HomeSnapshot['promotedMarker'] => {
   }
 };
 
-interface ScratchInspection {
-  catalog: { exists: boolean; schemaVersion: number; counts: { folders: number; files: number; analyses: number } };
-  photos: { exists: boolean; schemaVersion: number; photos: number };
+type CopyFile = (source: string, target: string) => void;
+type PreflightResult<T> = { ok: true; value: T } | { ok: false; reason: PromotionBlockReason };
+
+interface PreparationContext {
+  homeDirectory: string;
+  scratch: string;
+  inspectionHome: string;
+  copyFile: CopyFile;
 }
+
+interface InstallFile {
+  path: string;
+  fingerprint: string;
+}
+
+const sourceReadFailure = (db: HomeDatabaseFile, detail: string): PreflightResult<never> => ({
+  ok: false, reason: { kind: 'source_database_unreadable', db, detail },
+});
+
+const errorMessage = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
+const statsOf = (filePath: string): BigIntStats | undefined =>
+  statSync(filePath, { bigint: true, throwIfNoEntry: false });
+
+const databaseIdentity = (filePath: string) => [
+  statsOf(filePath), statsOf(`${filePath}-wal`), statsOf(`${filePath}-shm`), statsOf(`${filePath}-journal`),
+] as const;
+
+const fileIdentity = (stats: BigIntStats | undefined): string | undefined => stats === undefined
+  ? undefined
+  : `${String(stats.dev)}:${String(stats.ino)}:${String(stats.size)}:${String(stats.mtimeNs)}`;
+
+const copyDatabaseAttempt = (
+  sourcePath: string,
+  scratchPath: string,
+  identity: ReturnType<typeof databaseIdentity>,
+  copyFile: CopyFile,
+): string | undefined => {
+  const [main, wal, , journal] = identity;
+  const copyWritable = (suffix: string): void => {
+    copyFile(`${sourcePath}${suffix}`, `${scratchPath}${suffix}`);
+    chmodSync(`${scratchPath}${suffix}`, 0o600);
+  };
+  try {
+    if (main !== undefined) copyWritable('');
+    if (wal !== undefined) copyWritable('-wal');
+    if (journal !== undefined) copyWritable('-journal');
+    return undefined;
+  } catch (cause) {
+    return errorMessage(cause);
+  }
+};
+
+const finalizeInstallFile = (filePath: string): void => {
+  const client = openFolderDatabase(filePath);
+  try {
+    // Even in DELETE mode an interrupted writer may have left a hot rollback journal.
+    client.run('BEGIN IMMEDIATE; ROLLBACK');
+  } finally {
+    client.close();
+  }
+  removeSqliteSidecars(filePath);
+  verifySqliteIntegrity(filePath);
+};
+
+const stageInstallFile = (
+  context: PreparationContext,
+  db: HomeDatabaseFile,
+): PreflightResult<InstallFile | null> => {
+  const sourcePath = path.join(catalogDirOf(context.homeDirectory), db);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const attemptDir = mkdtempSync(path.join(context.scratch, 'copy-'));
+    const installPath = path.join(attemptDir, db);
+    const before = databaseIdentity(sourcePath);
+    const failure = copyDatabaseAttempt(sourcePath, installPath, before, context.copyFile);
+    const after = databaseIdentity(sourcePath);
+    if (before.some((stats, index) => fileIdentity(stats) !== fileIdentity(after[index]))) {
+      rmSync(attemptDir, { recursive: true, force: true });
+      continue;
+    }
+    if (failure !== undefined) return sourceReadFailure(db, failure);
+    const [main, wal] = before;
+    if (main === undefined) return { ok: true, value: null };
+    finalizeInstallFile(installPath);
+    return { ok: true, value: { path: installPath, fingerprint: fingerprintOf(main, wal) } };
+  }
+  return { ok: false, reason: { kind: 'source_database_changing', db } };
+};
 
 const readSchemaVersionRaw = (filePath: string): number => {
   const client = openReadOnlyDatabase(filePath);
@@ -84,63 +181,52 @@ const readSchemaVersionRaw = (filePath: string): number => {
   }
 };
 
-const inspectViaScratchCopy = async (
-  homeDirectory: string,
-  supportedGlobalCatalogSchemaVersion: number,
-  supportedPhotosSchemaVersion: number,
-): Promise<ScratchInspection> => {
-  const scratch = mkdtempSync(path.join(tmpdir(), 'avc-promote-home-'));
+interface InspectedDatabase<Counts> extends InstallFile {
+  schemaVersion: number;
+  counts: Counts | null;
+}
+
+const prepareDatabase = async <Counts>(
+  context: PreparationContext,
+  db: HomeDatabaseFile,
+  supportedSchemaVersion: number,
+  readCounts: (homeDirectory: string) => Promise<Result<Counts, AppError>>,
+): Promise<PreflightResult<InspectedDatabase<Counts> | null>> => {
   try {
-    const scratchCatalogDir = catalogDirOf(scratch);
-    mkdirSync(scratchCatalogDir, { recursive: true });
-
-    const sourceCatalogDb = path.join(catalogDirOf(homeDirectory), CATALOG_DB_FILE);
-    const sourcePhotosDb = path.join(catalogDirOf(homeDirectory), PHOTOS_DB_FILE);
-
-    const catalogExists = existsSync(sourceCatalogDb);
-    let catalog: ScratchInspection['catalog'] = { exists: false, schemaVersion: 0, counts: { folders: 0, files: 0, analyses: 0 } };
-    if (catalogExists) {
-      const scratchCatalogDb = path.join(scratchCatalogDir, CATALOG_DB_FILE);
-      copySqliteDatabase(sourceCatalogDb, scratchCatalogDb);
-      const version = readSchemaVersionRaw(scratchCatalogDb);
-      if (version > supportedGlobalCatalogSchemaVersion) {
-        catalog = { exists: true, schemaVersion: version, counts: { folders: 0, files: 0, analyses: 0 } };
-      } else {
-        const store = new SqliteGlobalCatalogStore({ homeDirectory: scratch });
-        const counts = await store.counts();
-        await store.dispose();
-        if (!counts.ok) throw new Error(`could not read catalog.db under ${homeDirectory}: ${counts.error.message}`);
-        catalog = { exists: true, schemaVersion: version, counts: counts.value };
-      }
+    const staged = stageInstallFile(context, db);
+    if (!staged.ok) return staged;
+    if (staged.value === null) return { ok: true, value: null };
+    const schemaVersion = readSchemaVersionRaw(staged.value.path);
+    if (schemaVersion > supportedSchemaVersion) {
+      return { ok: true, value: { ...staged.value, schemaVersion, counts: null } };
     }
-
-    const photosExists = existsSync(sourcePhotosDb);
-    let photos: ScratchInspection['photos'] = { exists: false, schemaVersion: 0, photos: 0 };
-    if (photosExists) {
-      const scratchPhotosDb = path.join(scratchCatalogDir, PHOTOS_DB_FILE);
-      copySqliteDatabase(sourcePhotosDb, scratchPhotosDb);
-      const version = readSchemaVersionRaw(scratchPhotosDb);
-      if (version > supportedPhotosSchemaVersion) {
-        photos = { exists: true, schemaVersion: version, photos: 0 };
-      } else {
-        const store = new SqlitePhotosStore({ homeDirectory: scratch });
-        const counts = await store.counts(null);
-        await store.dispose();
-        if (!counts.ok) throw new Error(`could not read photos.db under ${homeDirectory}: ${counts.error.message}`);
-        photos = { exists: true, schemaVersion: version, photos: counts.value.photos };
-      }
-    }
-
-    return { catalog, photos };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    context.copyFile(staged.value.path, path.join(catalogDirOf(context.inspectionHome), db));
+    const counts = await readCounts(context.inspectionHome);
+    if (!counts.ok) return sourceReadFailure(db, counts.error.message);
+    return { ok: true, value: { ...staged.value, schemaVersion, counts: counts.value } };
+  } catch (cause) {
+    return sourceReadFailure(db, errorMessage(cause));
   }
 };
 
-// The target's db content is only ever inspected for existence (photos.db
-// conflict check) — its rows and schema version are never read by
-// buildPromotionPlan, and it's about to be backed up and replaced regardless,
-// so it's never opened.
+const readCatalogCounts = async (homeDirectory: string) => {
+  const store = new SqliteGlobalCatalogStore({ homeDirectory });
+  try {
+    return await store.counts();
+  } finally {
+    await store.dispose();
+  }
+};
+
+const readPhotosCounts = async (homeDirectory: string) => {
+  const store = new SqlitePhotosStore({ homeDirectory });
+  try {
+    return await store.counts(null);
+  } finally {
+    await store.dispose();
+  }
+};
+
 const readSnapshotShallow = (homeDirectory: string): HomeSnapshot => ({
   homeDirectory,
   catalogDirectoryExists: existsSync(catalogDirOf(homeDirectory)),
@@ -151,28 +237,41 @@ const readSnapshotShallow = (homeDirectory: string): HomeSnapshot => ({
   counts: { folders: 0, files: 0, analyses: 0, photos: 0 },
 });
 
-const readSnapshotDeep = async (
-  homeDirectory: string,
-  supportedGlobalCatalogSchemaVersion: number,
-  supportedPhotosSchemaVersion: number,
-): Promise<HomeSnapshot> => {
-  const inspection = await inspectViaScratchCopy(
-    homeDirectory,
-    supportedGlobalCatalogSchemaVersion,
-    supportedPhotosSchemaVersion,
-  );
+interface PreparedSource {
+  snapshot: HomeSnapshot;
+  catalog: InstallFile;
+  photos: InstallFile | null;
+}
+
+const prepareSource = async (context: PreparationContext): Promise<PreflightResult<PreparedSource>> => {
+  const { homeDirectory, inspectionHome } = context;
+  mkdirSync(catalogDirOf(inspectionHome), { recursive: true });
+  const catalog = await prepareDatabase(context, CATALOG_DB_FILE, GLOBAL_CATALOG_SCHEMA_VERSION, readCatalogCounts);
+  if (!catalog.ok) return catalog;
+  if (catalog.value === null) return { ok: false, reason: { kind: 'source_catalog_missing', sourceHomeDirectory: homeDirectory } };
+  const photos = await prepareDatabase(context, PHOTOS_DB_FILE, PHOTOS_SCHEMA_VERSION, readPhotosCounts);
+  if (!photos.ok) return photos;
+  const catalogEntries = catalogEntriesOf(homeDirectory).filter((entry) => !homeDatabaseFiles.has(entry));
+  catalogEntries.push(CATALOG_DB_FILE);
+  if (photos.value !== null) catalogEntries.push(PHOTOS_DB_FILE);
+
   return {
-    homeDirectory,
-    catalogDirectoryExists: existsSync(catalogDirOf(homeDirectory)),
-    catalogDb: { exists: inspection.catalog.exists, schemaVersion: inspection.catalog.schemaVersion },
-    photosDb: { exists: inspection.photos.exists, schemaVersion: inspection.photos.schemaVersion },
-    promotedMarker: readMarker(homeDirectory),
-    catalogEntries: catalogEntriesOf(homeDirectory),
-    counts: {
-      folders: inspection.catalog.counts.folders,
-      files: inspection.catalog.counts.files,
-      analyses: inspection.catalog.counts.analyses,
-      photos: inspection.photos.photos,
+    ok: true,
+    value: {
+      catalog: catalog.value,
+      photos: photos.value,
+      snapshot: {
+        homeDirectory,
+        catalogDirectoryExists: true,
+        catalogDb: { exists: true, schemaVersion: catalog.value.schemaVersion },
+        photosDb: { exists: photos.value !== null, schemaVersion: photos.value?.schemaVersion ?? 0 },
+        promotedMarker: readMarker(homeDirectory),
+        catalogEntries,
+        counts: {
+          ...(catalog.value.counts ?? { folders: 0, files: 0, analyses: 0 }),
+          photos: photos.value?.counts?.photos ?? 0,
+        },
+      },
     },
   };
 };
@@ -180,7 +279,7 @@ const readSnapshotDeep = async (
 const backupDirectoryFor = (targetHomeDirectory: string): string =>
   `${catalogDirOf(targetHomeDirectory)}.backup-${new Date().toISOString().replaceAll(':', '-')}`;
 
-const executePlan = (plan: PromotionPlan): void => {
+const executePlan = (plan: PromotionPlan, install: PreparedSource, copyFile: CopyFile): void => {
   const sourceCatalogDir = catalogDirOf(plan.sourceHomeDirectory);
   const targetCatalogDir = catalogDirOf(plan.targetHomeDirectory);
 
@@ -201,9 +300,9 @@ const executePlan = (plan: PromotionPlan): void => {
       return !homeDatabaseFiles.has(relative) && !homeDatabaseSidecars.has(relative);
     },
   });
-  copySqliteDatabase(path.join(sourceCatalogDir, CATALOG_DB_FILE), path.join(targetCatalogDir, CATALOG_DB_FILE));
-  if (plan.photosAction === 'keep-source') {
-    copySqliteDatabase(path.join(sourceCatalogDir, PHOTOS_DB_FILE), path.join(targetCatalogDir, PHOTOS_DB_FILE));
+  copyFile(install.catalog.path, path.join(targetCatalogDir, CATALOG_DB_FILE));
+  if (install.photos !== null) {
+    copyFile(install.photos.path, path.join(targetCatalogDir, PHOTOS_DB_FILE));
   }
 
   if (carriedPhotosDb !== null) {
@@ -274,36 +373,33 @@ const parseArgs = (argv: readonly string[]): ParsedArgs => {
   return { source, target, dryRun, yes };
 };
 
-export const run = async (argv: readonly string[]): Promise<{ code: number; output: string }> => {
-  const output: string[] = [];
-  let args: ParsedArgs;
-  try {
-    args = parseArgs(argv);
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : 'unrecognized arguments';
-    return { code: 2, output: `promote-home: ${message}` };
-  }
+interface RunResult {
+  code: number;
+  output: string;
+}
 
-  const source = await readSnapshotDeep(args.source, GLOBAL_CATALOG_SCHEMA_VERSION, PHOTOS_SCHEMA_VERSION);
-  const target = readSnapshotShallow(args.target);
-  const fingerprintPath = path.join(catalogDirOf(args.source), CATALOG_DB_FILE);
-  const sourceCatalogFingerprint = existsSync(fingerprintPath) ? fingerprintOf(fingerprintPath) : '';
+const refused = (reason: PromotionBlockReason): RunResult => ({
+  code: 1, output: `promote-home: refused — ${describeBlockReason(reason)}`,
+});
+
+const runWithScratch = async (args: ParsedArgs, scratch: string, copyFile: CopyFile): Promise<RunResult> => {
+  const source = await prepareSource({
+    homeDirectory: args.source, scratch, inspectionHome: path.join(scratch, 'inspection'), copyFile,
+  });
+  if (!source.ok) return refused(source.reason);
 
   const result = buildPromotionPlan({
-    source,
-    target,
-    sourceCatalogFingerprint,
+    source: source.value.snapshot,
+    target: readSnapshotShallow(args.target),
+    sourceCatalogFingerprint: source.value.catalog.fingerprint,
     supportedGlobalCatalogSchemaVersion: GLOBAL_CATALOG_SCHEMA_VERSION,
     supportedPhotosSchemaVersion: PHOTOS_SCHEMA_VERSION,
     backupDirectoryFor,
   });
 
-  if (!result.ok) {
-    output.push(`promote-home: refused — ${describeBlockReason(result.reason)}`);
-    return { code: 1, output: output.join('\n') };
-  }
+  if (!result.ok) return refused(result.reason);
 
-  output.push(describePlan(result.plan));
+  const output = [describePlan(result.plan)];
 
   if (args.dryRun) {
     output.push('', 'dry run — nothing written.');
@@ -315,7 +411,7 @@ export const run = async (argv: readonly string[]): Promise<{ code: number; outp
     return { code: 1, output: output.join('\n') };
   }
 
-  executePlan(result.plan);
+  executePlan(result.plan, source.value, copyFile);
 
   output.push('', 'promoted.');
   const checklist = repairChecklist(result.plan);
@@ -325,6 +421,23 @@ export const run = async (argv: readonly string[]): Promise<{ code: number; outp
   }
 
   return { code: 0, output: output.join('\n') };
+};
+
+export const run = async (argv: readonly string[], copyFile: CopyFile = copyFileSync): Promise<RunResult> => {
+  let args: ParsedArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : 'unrecognized arguments';
+    return { code: 2, output: `promote-home: ${message}` };
+  }
+
+  const scratch = mkdtempSync(path.join(tmpdir(), 'avc-promote-home-'));
+  try {
+    return await runWithScratch(args, scratch, copyFile);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 };
 
 const isMain = (): boolean => {

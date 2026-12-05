@@ -22,6 +22,19 @@ const inputDefaults = {
   backupDirectoryFor: (targetHomeDirectory: string) => `${targetHomeDirectory}/.ai-video-cataloger.backup-fixed`,
 };
 
+describe('describeBlockReason', () => {
+  it('identifies the changing source database and tells the operator how to proceed', () => {
+    expect(describeBlockReason({ kind: 'source_database_changing', db: 'photos.db' })).toBe(
+      'source photos.db kept changing during the copy — close the app using the source home and retry.',
+    );
+  });
+
+  it('identifies the unreadable source database and the verification error', () => {
+    expect(describeBlockReason({ kind: 'source_database_unreadable', db: 'catalog.db', detail: 'SQLite integrity check failed' }))
+      .toBe('could not verify source catalog.db: SQLite integrity check failed');
+  });
+});
+
 describe('buildPromotionPlan', () => {
   it('refuses when the source has no catalog.db', () => {
     const result = buildPromotionPlan({
