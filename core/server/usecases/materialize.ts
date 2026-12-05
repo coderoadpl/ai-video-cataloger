@@ -20,6 +20,7 @@ import {
   FRAME_FILE_NAME_PATTERN,
   materializeArtifactFile,
   materializeSelectedVariantProjection,
+  persistedRateFrameCount,
   sharedArtifactPaths,
   variantOutputPaths,
   type SelectedVariantProjectionSource,
@@ -582,8 +583,9 @@ const planArtifactStoreOps = async (
     if (!added3.ok) return added3;
 
     if (variant.descriptor === null) continue;
-    const sourceShared = sharedArtifactPaths(deps.fs, sourceRoot.value, fingerprint, variant.descriptor);
-    const targetShared = sharedArtifactPaths(deps.fs, folderRoot, fingerprint, variant.descriptor);
+    const count = await persistedRateFrameCount(deps.fs, sourceRoot.value, variant);
+    const sourceShared = sharedArtifactPaths(deps.fs, sourceRoot.value, fingerprint, variant.descriptor, count);
+    const targetShared = sharedArtifactPaths(deps.fs, folderRoot, fingerprint, variant.descriptor, count);
     const added4 = await addOp(sourceShared.transcriptPath, targetShared.transcriptPath);
     if (!added4.ok) return added4;
     const added5 = await addOp(sourceShared.transcriptJsonPath, targetShared.transcriptJsonPath);
@@ -627,7 +629,8 @@ const planProjection = async (
   source.debugLogPath = debugExists.value ? outputs.debugLogPath : null;
 
   if (variant.descriptor !== null) {
-    const shared = sharedArtifactPaths(deps.fs, sourceRoot.value, fingerprint, variant.descriptor);
+    const count = await persistedRateFrameCount(deps.fs, sourceRoot.value, variant);
+    const shared = sharedArtifactPaths(deps.fs, sourceRoot.value, fingerprint, variant.descriptor, count);
     const transcriptExists = await deps.fs.isFile(shared.transcriptPath);
     if (!transcriptExists.ok) return transcriptExists;
     source.transcriptPath = transcriptExists.value ? shared.transcriptPath : null;

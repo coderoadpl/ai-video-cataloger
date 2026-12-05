@@ -45,7 +45,8 @@ export const SliderField = ({
       aria-label={label}
       data-testid={testId}
       min={min}
-      max={max}
+      max={min === max ? max + step : max}
+      {...(min === max ? { disabled: true, slotProps: { input: { max, 'aria-valuemax': max } } } : {})}
       step={step}
       value={value}
       {...(marks === undefined ? {} : { marks })}

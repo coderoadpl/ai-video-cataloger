@@ -28,7 +28,7 @@ import type {
   JobsPort,
 } from '../ports.js';
 import { folderArtifactRoot } from './artifact-root.js';
-import { sharedArtifactPaths, variantOutputPaths } from './artifact-store.js';
+import { framesKey, sharedArtifactPaths, variantOutputPaths } from './artifact-store.js';
 import { folderMarkerPath } from './folder-identity.js';
 import { artifactPaths } from './shared.js';
 import {
@@ -951,6 +951,49 @@ describe('variant selection', () => {
       value: { folderId, defaultConfigId: null, resolvedConfigId: resolved.configId },
     });
     expect(await store.getSelectedConfigId(fingerprint)).toEqual({ ok: true, value: resolved.configId });
+  });
+});
+
+describe('rate variant artifacts', () => {
+  it.each([4, '4', undefined])('reads a persisted count of %s without guessing artifact references', async (storedCount) => {
+    const fs = new InMemoryFileSystem(folderPath);
+    const store = new InMemoryGlobalCatalogStore();
+    const deps = { globalCatalog: store, fs, config: new InMemoryConfig(), analyzer: new InMemoryAnalyzer() };
+    const fixed = variant(buildConfigDescriptor({ frames: 4 }, 1), 'fixed', '2026-08-01T00:00:00.000Z');
+    const rate = variant(buildConfigDescriptor({ frames_mode: 'rate' }, 1), 'rate', '2026-08-02T00:00:00.000Z');
+    const other = variant(buildConfigDescriptor({ frames: 5 }, 1), 'other', '2026-08-03T00:00:00.000Z');
+    fs.addFile('/work/clip.mp4', { hash: fingerprint, content: 'video' });
+    await seedCatalog(store, folder(), [fixed, rate, other]);
+    await seedVariantArtifacts(fs, fixed);
+    await seedVariantArtifacts(fs, rate);
+    await seedVariantArtifacts(fs, other);
+    const root = folderArtifactRoot(fs, folderPath);
+    const output = variantOutputPaths(fs, root, fingerprint, rate.configId);
+    fs.addFile(output.summaryJsonPath, { content: JSON.stringify({
+      schemaVersion: 1, description: 'Rate variant', suggestedFilename: 'clip', fullAnalysis: 'Rate variant',
+      analyzedAt: rate.createdAt, frameCount: storedCount,
+    }) });
+    const shared = fs.join(root.catalogDirectory, 'artifacts', 'frames', fingerprint, framesKey(4));
+    fs.addFile(fs.join(shared, 'frame-004.jpg'), { content: 'fourth' });
+
+    const result = await listVariants(deps, { fingerprint });
+    if (!result.ok) throw new Error(result.error.message);
+    const located = result.value.variants.find((row) => row.configId === rate.configId);
+    expect(result.value.variants.find((row) => row.configId === fixed.configId)).not.toHaveProperty('frameCount');
+    if (storedCount === 4) {
+      expect(located).toMatchObject({ frameCount: 4, artifacts: { framesDirectory: shared } });
+    } else {
+      expect(located).not.toHaveProperty('frameCount');
+      expect(located?.artifacts.framesDirectory).toBeNull();
+    }
+
+    expect(await selectVariant(deps, { fingerprint, configId: rate.configId })).toMatchObject({ ok: true });
+    const projectedCount = await fs.readTextFile('/work/frames/clip/frame-004.jpg');
+    expect(projectedCount).toEqual(ok(storedCount === 4 ? 'fourth' : null));
+    expect(await deleteVariant(deps, { fingerprint, configId: fixed.configId })).toMatchObject({ ok: true });
+    expect(await fs.isDirectory(shared)).toEqual(ok(true));
+    expect(await deleteVariant(deps, { fingerprint, configId: rate.configId })).toMatchObject({ ok: true });
+    expect(await fs.isDirectory(shared)).toEqual(ok(storedCount !== 4));
   });
 });
 

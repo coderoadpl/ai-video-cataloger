@@ -5,6 +5,48 @@ import { getConfig, setConfig, unsetConfig } from './config.js';
 import { InMemoryConfig, InMemoryFileSystem } from '../../../test/server/usecases/test-fakes.js';
 
 describe('config use-cases', () => {
+  it('resolves and validates frame sampling keys independently without persisting defaults', async () => {
+    const config = new InMemoryConfig();
+    const deps = { config, fs: new InMemoryFileSystem('/work') };
+    const defaults = { frames_mode: 'fixed', frames_rate: '{"interval_seconds":30,"min":3,"max":24}' };
+    const home = { kind: 'home' } as const;
+    const scope = { kind: 'folder', folder: '/work' } as const;
+    expect(await getConfig(deps, { ...scope, key: null })).toMatchObject({
+      ok: true,
+      value: {
+        config: { frames_mode: null, frames_rate: null },
+        defaults,
+        effective: defaults,
+        sources: { frames_mode: 'default', frames_rate: 'default' },
+      },
+    });
+    expect(await config.getAll(home)).toEqual({ ok: true, value: {} });
+    expect(await config.getAll(scope)).toEqual({ ok: true, value: {} });
+    expect(await setConfig(deps, { key: 'frames_mode', value: 'rate' })).toMatchObject({ ok: true });
+    expect(await setConfig(deps, { key: 'frames_rate', value: '{ "max": 24, "interval_seconds": 45, "min": 5 }' }))
+      .toMatchObject({ ok: true, value: { value: '{"interval_seconds":45,"min":5,"max":24}' } });
+    expect(await setConfig(deps, { ...scope, key: 'frames_rate', value: '{"interval_seconds":10,"min":1,"max":6}' }))
+      .toMatchObject({ ok: true });
+    expect(await getConfig(deps, { ...scope, key: null })).toMatchObject({
+      ok: true,
+      value: {
+        effective: { frames_mode: 'rate', frames_rate: '{"interval_seconds":10,"min":1,"max":6}' },
+        sources: { frames_mode: 'home', frames_rate: 'folder' },
+      },
+    });
+    expect(await setConfig(deps, { ...scope, key: 'frames_mode', value: 'fixed' })).toMatchObject({ ok: true });
+    expect(await setConfig(deps, { ...scope, key: 'frames_mode', value: 'variable' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_config_value' } });
+    expect(await setConfig(deps, { ...scope, key: 'frames_rate', value: '{"interval_seconds":10,"min":7,"max":6}' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid_config_value' } });
+    expect(await getConfig(deps, { ...scope, key: 'frames_mode' })).toMatchObject({
+      ok: true, value: { value: 'fixed', effectiveValue: 'fixed', source: 'folder' },
+    });
+    expect(await getConfig(deps, { ...scope, key: 'frames_rate' })).toMatchObject({
+      ok: true, value: { value: '{"interval_seconds":10,"min":1,"max":6}', source: 'folder' },
+    });
+  });
+
   it('sets normalized folder config and reads it back with defaults', async () => {
     const deps = { config: new InMemoryConfig(), fs: new InMemoryFileSystem('/work') };
 
@@ -92,6 +134,8 @@ describe('config use-cases', () => {
       whisper_api_base_url: 'https://home.example.com/v1',
       whisper_api_model: 'home-whisper',
       frames: '4',
+      frames_mode: 'rate',
+      frames_rate: '{"interval_seconds":40,"min":2,"max":16}',
       timeout: '180',
       skip_rename: 'true',
       analyzer_backend: 'local',
@@ -210,6 +254,8 @@ describe('config use-cases', () => {
       whisper_api_base_url: 'https://home.example.com/v1',
       whisper_api_model: 'home-whisper',
       frames: '4',
+      frames_mode: 'rate',
+      frames_rate: '{"interval_seconds":40,"min":2,"max":16}',
       timeout: '180',
       skip_rename: 'true',
       analyzer_backend: 'local',
@@ -240,6 +286,8 @@ describe('config use-cases', () => {
       whisper_api_base_url: 'https://folder.example.com/v1',
       whisper_api_model: 'folder-whisper',
       frames: '6',
+      frames_mode: 'fixed',
+      frames_rate: '{"interval_seconds":25,"min":4,"max":24}',
       timeout: '210',
       skip_rename: 'false',
       analyzer_backend: 'claude',

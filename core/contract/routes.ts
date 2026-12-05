@@ -29,6 +29,9 @@ import {
   credentialDeletionSchema,
   credentialsBackendStatusSchema,
   folderIdSchema,
+  frameRateSchema,
+  frameSamplingModeSchema,
+  rateFrameCountSchema,
   geminiCostEstimateSchema,
   hiddenScopeSchema,
   librarySelectionScopeSchema,
@@ -203,9 +206,20 @@ export const catalogTreeAbsentOutputSchema = z.object({
   groups: z.array(catalogTreeAbsentGroupSchema),
 });
 
-export const processInputSchema = videoPathInputSchema.extend({
+const frameOptionsShape = {
   frames: z.number().int().optional(),
   framesExplicit: z.boolean().optional(),
+  framesMode: frameSamplingModeSchema.optional(),
+  framesRate: frameRateSchema.optional(),
+};
+
+const frameOptionsAreCompatible = (input: z.output<z.ZodObject<typeof frameOptionsShape>>): boolean => {
+  if (input.framesMode !== 'rate') return input.framesRate === undefined;
+  return !(input.framesExplicit ?? input.frames !== undefined);
+};
+
+export const processInputSchema = videoPathInputSchema.extend({
+  ...frameOptionsShape,
   skipRename: z.boolean().optional(),
   skipRenameExplicit: z.boolean().optional(),
   verbose: z.boolean().default(false),
@@ -222,10 +236,12 @@ export const processInputSchema = videoPathInputSchema.extend({
   localModel: z.string().min(1).optional(),
   force: z.boolean().optional(),
   batch: z.object({ current: z.number().int().positive(), total: z.number().int().positive() }).optional(),
-}).transform((input) => ({
+}).refine(frameOptionsAreCompatible, { path: ['framesMode'], message: 'Incompatible frame sampling overrides' }).transform((input) => ({
   videoPath: input.videoPath,
   frames: input.frames ?? CONFIG_DEFAULTS.frames,
   framesExplicit: input.framesExplicit ?? input.frames !== undefined,
+  ...(input.framesMode === undefined ? {} : { framesMode: input.framesMode }),
+  ...(input.framesRate === undefined ? {} : { framesRate: input.framesRate }),
   skipRename: input.skipRename ?? CONFIG_DEFAULTS.skip_rename,
   skipRenameExplicit: input.skipRenameExplicit ?? input.skipRename !== undefined,
   verbose: input.verbose,
@@ -246,8 +262,7 @@ export const processInputSchema = videoPathInputSchema.extend({
 
 export const processDriveInputSchema = z.object({
   root: canonicalPathString(),
-  frames: z.number().int().optional(),
-  framesExplicit: z.boolean().optional(),
+  ...frameOptionsShape,
   skipRename: z.boolean().optional(),
   skipRenameExplicit: z.boolean().optional(),
   verbose: z.boolean().default(false),
@@ -267,10 +282,12 @@ export const processDriveInputSchema = z.object({
   geminiBatch: z.boolean().optional(),
   geminiBatchExplicit: z.boolean().optional(),
   skipFaces: z.boolean().optional(),
-}).transform((input) => ({
+}).refine(frameOptionsAreCompatible, { path: ['framesMode'], message: 'Incompatible frame sampling overrides' }).transform((input) => ({
   root: input.root,
   frames: input.frames ?? CONFIG_DEFAULTS.frames,
   framesExplicit: input.framesExplicit ?? input.frames !== undefined,
+  ...(input.framesMode === undefined ? {} : { framesMode: input.framesMode }),
+  ...(input.framesRate === undefined ? {} : { framesRate: input.framesRate }),
   skipRename: input.skipRename ?? CONFIG_DEFAULTS.skip_rename,
   skipRenameExplicit: input.skipRenameExplicit ?? input.skipRename !== undefined,
   verbose: input.verbose,
@@ -1165,6 +1182,8 @@ export const storedConfigSchema = z.object({
   whisper_api_base_url: z.string().nullable(),
   whisper_api_model: z.string().nullable(),
   frames: z.string().nullable(),
+  frames_mode: z.string().nullable(),
+  frames_rate: z.string().nullable(),
   timeout: z.string().nullable(),
   skip_rename: z.string().nullable(),
   analyzer_backend: z.string().nullable(),
@@ -1196,6 +1215,8 @@ export const storedConfigDefaultsSchema = z.object({
   whisper_api_base_url: z.string(),
   whisper_api_model: z.string(),
   frames: z.string(),
+  frames_mode: z.string(),
+  frames_rate: z.string(),
   timeout: z.string(),
   skip_rename: z.string(),
   analyzer_backend: z.string(),
@@ -1227,6 +1248,8 @@ export const configValueSourcesSchema = z.object({
   whisper_api_base_url: z.enum(['folder', 'home', 'default']),
   whisper_api_model: z.enum(['folder', 'home', 'default']),
   frames: z.enum(['folder', 'home', 'default']),
+  frames_mode: z.enum(['folder', 'home', 'default']),
+  frames_rate: z.enum(['folder', 'home', 'default']),
   timeout: z.enum(['folder', 'home', 'default']),
   skip_rename: z.enum(['folder', 'home', 'default']),
   analyzer_backend: z.enum(['folder', 'home', 'default']),
@@ -2341,6 +2364,7 @@ export const variantArtifactsSchema = z.object({
 export const variantDetailsSchema = z.object({
   configId: configIdSchema,
   descriptor: configDescriptorSchema.nullable(),
+  frameCount: rateFrameCountSchema.optional(),
   label: z.string().min(1),
   createdAt: z.iso.datetime(),
   analyzer: z.string().nullable(),
@@ -2354,7 +2378,10 @@ export const variantDetailsSchema = z.object({
   transcript: z.string().nullable(),
   language: z.string().nullable(),
   tags: z.array(z.string()),
-}).strict();
+}).strict().refine(
+  ({ descriptor, frameCount }) => frameCount === undefined || descriptor?.frames_mode === 'rate',
+  { path: ['frameCount'], message: 'Persisted frame count is only valid for rate variants' },
+);
 
 export const variantsListOutputSchema = z.object({
   fingerprint: z.string().min(1),

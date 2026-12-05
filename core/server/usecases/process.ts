@@ -5,6 +5,8 @@ import {
   buildConfigDescriptor,
   configDescriptorSchema,
   configId,
+  effectiveFrameCount,
+  frameSamplingModeSchema,
   geminiCostEstimateFromUsage,
   normalizeTagList,
   ok,
@@ -16,6 +18,9 @@ import {
   type AppError,
   type AnalyzerProviderConfig,
   type ConfigDescriptor,
+  type FrameRate,
+  type FrameSampling,
+  type FrameSamplingMode,
   type GeminiPricingMode,
   type GeminiCostEstimate,
   type GeminiUsageAccounting,
@@ -55,6 +60,7 @@ import {
   type JobProgress,
   type JobsPort,
   type MediaPort,
+  type MediaProbe,
   type ModelDownloadPort,
   type SpendLedgerPort,
   type TranscriberPort,
@@ -69,6 +75,7 @@ import { artifactRootFor, folderArtifactRoot, prepareArtifactRootForWrite, type 
 import { analyzedCanonicalIsReachable } from './canonical-reachability.js';
 import {
   materializeSelectedVariantProjection,
+  persistedRateFrameCount,
   reusableFramesArtifact,
   reusableTranscriptArtifact,
   selectedVariantProjectionSource,
@@ -105,6 +112,8 @@ export interface ProcessPipelineInput {
   videoPath: string;
   frames: number;
   framesExplicit?: boolean | undefined;
+  framesMode?: FrameSamplingMode | undefined;
+  framesRate?: FrameRate | undefined;
   skipRename: boolean;
   skipRenameExplicit?: boolean | undefined;
   verbose: boolean;
@@ -220,14 +229,26 @@ export const processVideoPipeline = async (
     }
     const root = await prepareArtifactRootForWrite(deps.fs, folder, artifactRootFor(deps.fs, folder, repository.value.writable()));
     if (!root.ok) return root;
+    const force = input.force === true || skipped.value.languageStale;
+    const indexedFingerprint = deps.globalCatalog === undefined ? null : fingerprint.value;
+    const sampling = await prepareSample(deps, root.value, video.value, resolved.value.sampling, indexedFingerprint, identity, force);
+    if (!sampling.ok) {
+      if (!isJobCancelled(sampling.error) && !preservesCatalog(sampling.error)) {
+        await repository.value.updateVideoStatus(video.value.id, 'error', sampling.error.message);
+      }
+      return sampling;
+    }
+    const afterProbe = cancellationBoundary(progress);
+    if (!afterProbe.ok) return afterProbe;
     const options = pipelineOptions(
       deps.fs,
       root.value,
       repository.value.writable(),
       resolved.value,
-      deps.globalCatalog === undefined ? null : fingerprint.value,
+      indexedFingerprint,
       identity,
-      input.force === true || skipped.value.languageStale,
+      force,
+      sampling.value,
     );
 
     const runResult = await runPipelineSteps(deps, repository.value, video.value, options, progress);
@@ -438,7 +459,8 @@ const runPipelineSteps = async (
     const frames = await deps.media.extractFrames({
       videoPath: video.originalPath,
       outputDirectory: paths.framesDir,
-      frameCount: resolved.frames,
+      frameCount: resolved.sample.count,
+      ...(resolved.sample.probe === null ? {} : { durationSeconds: resolved.sample.probe.duration }),
       signal: progress?.signal,
     });
     const notCancelled = cancellationBoundary(progress);
@@ -574,6 +596,7 @@ const runPipelineSteps = async (
       fullAnalysis: parsed.fullAnalysis,
       tags: parsed.tags,
       analyzedAt: new Date().toISOString(),
+      ...(resolved.descriptor.frames_mode === 'rate' ? { frameCount: resolved.sample.count } : {}),
       ...(analyzed.value.usage === undefined ? {} : { usage: usageRecord(analyzed.value.usage) }),
     });
     if (!summary.ok) return summary;
@@ -819,7 +842,7 @@ interface ResolvedAnalyzer {
 }
 
 interface ResolvedProcessOptions {
-  frames: number;
+  sampling: FrameSampling;
   skipRename: boolean;
   verbose: boolean;
   whisper: AppConfig['whisper_mode'];
@@ -834,7 +857,13 @@ interface ResolvedProcessOptions {
   precomputedAnalysis: PrecomputedAnalysis | null;
 }
 
+interface FrameSample {
+  count: number;
+  probe: MediaProbe | null;
+}
+
 interface PipelineOptions extends ResolvedProcessOptions {
+  sample: FrameSample;
   artifactRoot: ArtifactRoot;
   descriptor: ConfigDescriptor;
   configId: string;
@@ -849,7 +878,9 @@ export const processConfigIdentity = (
 ): ProcessConfigIdentity => {
   const descriptor = buildConfigDescriptor({
     analyzer_provider: resolved.analyzer.provider,
-    frames: resolved.frames,
+    ...(resolved.sampling.mode === 'fixed'
+      ? { frames: resolved.sampling.frames }
+      : { frames_mode: resolved.sampling.mode, frames_rate: resolved.sampling.rate }),
     whisper_mode: resolved.whisper,
     whisper_model: resolved.whisperModel,
     whisper_language: resolved.whisperLanguage,
@@ -861,6 +892,26 @@ export const processConfigIdentity = (
   return { descriptor, configId: configId(descriptor) };
 };
 
+const prepareSample = async (
+  deps: ProcessDeps,
+  root: ArtifactRoot,
+  video: Video,
+  sampling: FrameSampling,
+  fingerprint: string | null,
+  identity: ProcessConfigIdentity,
+  force: boolean,
+): Promise<Result<FrameSample, AppError>> => {
+  if (sampling.mode === 'fixed' || (fingerprint === null && video.status === 'completed')) {
+    return ok({ count: effectiveFrameCount(sampling), probe: null });
+  }
+  const probe = await deps.media.probe({ videoPath: video.originalPath });
+  if (!probe.ok) return probe;
+  const persistedCount = fingerprint === null || force
+    ? null
+    : await persistedRateFrameCount(deps.fs, root, { ...identity, fingerprint });
+  return ok({ count: persistedCount ?? effectiveFrameCount(sampling, probe.value.duration), probe: probe.value });
+};
+
 const pipelineOptions = (
   fs: FileSystemPort,
   artifactRoot: ArtifactRoot,
@@ -869,9 +920,11 @@ const pipelineOptions = (
   fingerprint: string | null,
   identity: ProcessConfigIdentity,
   force: boolean,
+  sample: FrameSample,
 ): PipelineOptions => {
   return {
     ...resolved,
+    sample,
     skipRename: resolved.skipRename || !writable,
     artifactRoot,
     descriptor: identity.descriptor,
@@ -879,7 +932,7 @@ const pipelineOptions = (
     fingerprint,
     variantPaths: fingerprint === null
       ? null
-      : variantArtifactPaths(fs, artifactRoot, fingerprint, identity.descriptor),
+      : variantArtifactPaths(fs, artifactRoot, fingerprint, identity.descriptor, sample.count),
     force,
   };
 };
@@ -912,6 +965,12 @@ export const resolveProcessOptions = async (
   const legacyBackend = storedAnalyzerBackend(effective.analyzer_backend) ?? CONFIG_DEFAULTS.analyzer_backend;
   const selectedProvider = resolveAnalyzerProvider(input, persistedProvider, legacyBackend, localModel);
   const provider = resolvedLocalProvider(selectedProvider, localModel, input.localModel);
+  const mode = frameSamplingModeSchema.safeParse(effective.frames_mode);
+  const rate = configValueSchema.shape.frames_rate.safeParse(effective.frames_rate);
+  const samplingMode = input.framesExplicit === true ? 'fixed' : input.framesMode ?? (mode.success ? mode.data : CONFIG_DEFAULTS.frames_mode);
+  const sampling: FrameSampling = provider.family !== 'gemini-native' && samplingMode === 'rate'
+    ? { mode: 'rate', rate: input.framesRate ?? (rate.success ? rate.data : CONFIG_DEFAULTS.frames_rate) }
+    : { mode: 'fixed', frames };
   const backend = provider.family === 'local' ? 'local' : 'claude';
   const storedTimeout = stored.value.sources.timeout === 'default' ? null : storedTimeoutValue(effective.timeout);
   const timeoutSeconds =
@@ -919,7 +978,7 @@ export const resolveProcessOptions = async (
       ? input.timeout
       : storedTimeout ?? (backend === 'local' ? DEFAULT_LOCAL_TIMEOUT_SECONDS : input.timeout);
   return ok({
-    frames,
+    sampling,
     skipRename,
     verbose: input.verbose,
     whisper,
@@ -1099,7 +1158,9 @@ const resumeStage = async (
     if (!resolved.force) {
       const summary = await loadOptionalSummary(deps.fs, resolved.variantPaths.summaryJsonPath);
       if (!summary.ok) return summary;
-      if (summary.value !== null) return ok('rename');
+      if (summary.value !== null && (resolved.descriptor.frames_mode !== 'rate' || summary.value.frameCount === resolved.sample.count)) {
+        return ok('rename');
+      }
     }
     if (resolved.native) return ok('analyze');
     if (resolved.variantPaths.framesDirectory === null || resolved.variantPaths.framesKey === null) {
@@ -1108,7 +1169,7 @@ const resumeStage = async (
     const frames = await reusableFramesArtifact(deps.fs, {
       directory: resolved.variantPaths.framesDirectory,
       expectedKey: resolved.variantPaths.framesKey,
-      requestedCount: resolved.frames,
+      requestedCount: resolved.sample.count,
     });
     if (!frames.ok) return frames;
     if (!frames.value.reusable) return ok('frames');
@@ -1136,8 +1197,8 @@ const resumeStage = async (
     if (!frames.ok) return frames;
     const transcript = await readTranscript(deps.fs, paths.transcriptPath);
     if (!transcript.ok) return transcript;
-    if (frames.value.length >= resolved.frames && transcript.value !== null) return ok('analyze');
-    if (frames.value.length >= resolved.frames) return ok('audio');
+    if (frames.value.length >= resolved.sample.count && transcript.value !== null) return ok('analyze');
+    if (frames.value.length >= resolved.sample.count) return ok('audio');
     return ok('frames');
   }
   if (video.status === 'pending') return ok('frames');
@@ -1165,27 +1226,29 @@ const reportArtifactReuse = async (
   if (!variants.ok) return variants;
   const selectedConfigId = await deps.globalCatalog.getSelectedConfigId(fingerprint);
   if (!selectedConfigId.ok) return selectedConfigId;
-  const source = variants.value
+  const candidates = variants.value
     .filter((variant) => variant.configId !== resolved.configId && variant.descriptor !== null)
     .sort((left, right) => {
       if (left.configId === selectedConfigId.value) return -1;
       if (right.configId === selectedConfigId.value) return 1;
       return left.createdAt.localeCompare(right.createdAt) || left.configId.localeCompare(right.configId);
-    })
-    .find((variant) => {
-      if (variant.descriptor === null || resolved.variantPaths === null) return false;
-      const paths = sharedArtifactPaths(deps.fs, resolved.artifactRoot, fingerprint, variant.descriptor);
-      return kind === 'frames'
-        ? paths.framesKey === resolved.variantPaths.framesKey
-        : paths.transcriptKey === resolved.variantPaths.transcriptKey;
     });
-  if (source === undefined) return ok(undefined);
-  const reported = await progress.reportProgress({
-    step: 'artifact_reused',
-    data: { kind, configId: resolved.configId, sourceConfigId: source.configId },
-  });
-  if (!reported.ok) return reported;
-  return cancellationBoundary(progress);
+  for (const variant of candidates) {
+    if (variant.descriptor === null || resolved.variantPaths === null) continue;
+    const count = kind === 'frames' ? await persistedRateFrameCount(deps.fs, resolved.artifactRoot, variant) : null;
+    const paths = sharedArtifactPaths(deps.fs, resolved.artifactRoot, fingerprint, variant.descriptor, count);
+    const matches = kind === 'frames'
+      ? paths.framesKey === resolved.variantPaths.framesKey
+      : paths.transcriptKey === resolved.variantPaths.transcriptKey;
+    if (!matches) continue;
+    const reported = await progress.reportProgress({
+      step: 'artifact_reused',
+      data: { kind, configId: resolved.configId, sourceConfigId: variant.configId },
+    });
+    if (!reported.ok) return reported;
+    return cancellationBoundary(progress);
+  }
+  return ok(undefined);
 };
 
 const transcribe = async (
@@ -1627,7 +1690,9 @@ const recordGlobalCatalog = async (
   }
   const stat = await deps.fs.stat(finalPath);
   if (!stat.ok) return stat;
-  const probe = await deps.media.probe({ videoPath: finalPath });
+  const probe = resolved.sample.probe === null
+    ? await deps.media.probe({ videoPath: finalPath })
+    : ok(resolved.sample.probe);
   if (!probe.ok) return probe;
   const paths = pipelineArtifactPathsAt(deps.fs, resolved, finalPath, newName);
   const summary = await loadOptionalSummary(deps.fs, paths.summaryJsonPath);

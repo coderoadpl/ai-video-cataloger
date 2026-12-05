@@ -211,6 +211,35 @@ const unfinishedBatchRun = (runId: string, startedAt: string, batch: DriveRunBat
 });
 
 describe('gemini batch drive runs', () => {
+  it('ignores rate settings and overrides when batching native video', async () => {
+    const clip = '/drive/clip.mp4';
+    const run = async (rate: boolean) => {
+      const batch = new FakeBatchPort({ statuses: [succeeded()] });
+      const deps = makeDeps(batch);
+      await useGemini(deps);
+      addVideo(deps.fs, clip, 'hash-clip');
+      const profile = { interval_seconds: 15, min: 2, max: 24 };
+      if (rate) {
+        await deps.config.set({ kind: 'home' }, 'frames_mode', 'rate');
+        await deps.config.set({ kind: 'home' }, 'frames_rate', JSON.stringify(profile));
+      }
+      const input = rate ? { ...batchInput, framesMode: 'rate', framesRate: profile } as const : batchInput;
+      expect(await processDrive(deps, input, undefined, { ...runOptions, runId: 'run-native' }))
+        .toMatchObject({ ok: true, value: { filesDone: 1, filesFailed: 0 } });
+      expect(batch.uploads).toEqual([clip]);
+      expect(deps.media.frameInputs).toEqual([]);
+      expect(deps.analyzer.inputs).toEqual([]);
+      return { variants: await deps.globalCatalog.listVariants('hash-clip'), probes: deps.media.mediaProbeInputs };
+    };
+    const fixed = await run(false);
+    const rate = await run(true);
+    expect(rate.probes).toEqual(fixed.probes);
+    if (!fixed.variants.ok || !rate.variants.ok) throw new Error('Expected native variants');
+    expect(rate.variants.value.map(({ configId, descriptor }) => ({ configId, descriptor })))
+      .toEqual(fixed.variants.value.map(({ configId, descriptor }) => ({ configId, descriptor })));
+    expect(rate.variants.value[0]?.descriptor).not.toHaveProperty('frames_rate');
+  });
+
   it('uploads every candidate, submits one job, and lands each answer through the per-file path', async () => {
     const batch = new FakeBatchPort({ statuses: [{ state: 'running', message: null, results: null }, succeeded()] });
     const deps = makeDeps(batch);

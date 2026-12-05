@@ -18,6 +18,8 @@ import {
   type CatalogFolder,
   type DriveRunBatchRequest,
   type DriveRunBatchState,
+  type FrameRate,
+  type FrameSamplingMode,
   type Result,
   type WhisperModelName,
 } from '@core/domain/index.js';
@@ -76,6 +78,8 @@ export interface ProcessDriveInput {
   root: string;
   frames: number;
   framesExplicit?: boolean | undefined;
+  framesMode?: FrameSamplingMode | undefined;
+  framesRate?: FrameRate | undefined;
   skipRename: boolean;
   skipRenameExplicit?: boolean | undefined;
   verbose: boolean;
@@ -1149,6 +1153,8 @@ const processInput = (
   videoPath,
   frames: input.frames,
   ...(input.framesExplicit === undefined ? {} : { framesExplicit: input.framesExplicit }),
+  ...(input.framesMode === undefined ? {} : { framesMode: input.framesMode }),
+  ...(input.framesRate === undefined ? {} : { framesRate: input.framesRate }),
   skipRename: input.skipRename,
   ...(input.skipRenameExplicit === undefined ? {} : { skipRenameExplicit: input.skipRenameExplicit }),
   verbose: input.verbose,

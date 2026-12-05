@@ -23,6 +23,7 @@ import { discoverArtifactRoot, discoverArtifactRootForWrite, type ArtifactRoot }
 import { analyzedCanonicalIsReachable, onDiskVideoPath } from './canonical-reachability.js';
 import {
   materializeSelectedVariantProjection,
+  persistedRateFrameCount,
   selectedVariantProjectionSource,
   sharedArtifactPaths,
   variantArtifactPaths,
@@ -175,12 +176,12 @@ export const listVariants = async (
     folderPath: target.value.folderPath,
     folderDefaultConfigId: storedFolderDefault.value,
     currentConfig: currentConfig.value,
-    variants: variants.value.sort(compareVariants).map((variant) => variantListItem(
+    variants: await Promise.all(variants.value.sort(compareVariants).map((variant) => variantListItem(
       deps.fs,
       root.value,
       variant,
       selectedConfigId.value,
-    )),
+    ))),
   });
 };
 
@@ -433,7 +434,8 @@ const projectionSource = async (
   variant: CatalogVariant,
 ): Promise<Result<SelectedVariantProjectionSource, AppError>> => {
   if (variant.descriptor !== null) {
-    return selectedVariantProjectionSource(fs, variantArtifactPaths(fs, root, variant.fingerprint, variant.descriptor));
+    const count = await persistedRateFrameCount(fs, root, variant);
+    return selectedVariantProjectionSource(fs, variantArtifactPaths(fs, root, variant.fingerprint, variant.descriptor, count));
   }
   const output = variantOutputPaths(fs, root, variant.fingerprint, variant.configId);
   const debugLogPath = await optionalFile(fs, output.debugLogPath);
@@ -577,20 +579,22 @@ const selectedVariantConfigId = async (
   return ok([...variants].sort(compareVariants)[0]?.configId ?? null);
 };
 
-const variantListItem = (
+const variantListItem = async (
   fs: FileSystemPort,
   root: ArtifactRoot,
   variant: CatalogVariant,
   selectedConfigId: string | null,
-): VariantListItem => {
+): Promise<VariantListItem> => {
   const output = variantOutputPaths(fs, root, variant.fingerprint, variant.configId);
+  const frameCount = await persistedRateFrameCount(fs, root, variant);
   const shared = variant.descriptor === null
     ? null
-    : sharedArtifactPaths(fs, root, variant.fingerprint, variant.descriptor);
+    : sharedArtifactPaths(fs, root, variant.fingerprint, variant.descriptor, frameCount);
   const estimatedCost = z.number().nonnegative().safeParse(variant.usage?.['estimatedCostUsd']);
   return {
     configId: variant.configId,
     descriptor: variant.descriptor,
+    ...(frameCount === null ? {} : { frameCount }),
     label: variantProvenanceLabel(variant),
     createdAt: variant.createdAt,
     analyzer: variant.analyzer,
@@ -619,18 +623,27 @@ const removeUnreferencedArtifacts = async (
   const context = await projectionContext(deps, deleted);
   if (!context.ok) return context;
   const output = variantOutputPaths(deps.fs, context.value.root, deleted.fingerprint, deleted.configId);
+  const deletedCount = await persistedRateFrameCount(deps.fs, context.value.root, deleted);
   const removedOutput = await deps.fs.deletePath(output.directory);
   if (!removedOutput.ok) return removedOutput;
   if (deleted.descriptor === null) return ok(undefined);
-  const shared = sharedArtifactPaths(deps.fs, context.value.root, deleted.fingerprint, deleted.descriptor);
-  const survivorShared = survivors.flatMap((variant) => variant.descriptor === null
-    ? []
-    : [sharedArtifactPaths(deps.fs, context.value.root, variant.fingerprint, variant.descriptor)]);
-  if (shared.framesDirectory !== null && !survivorShared.some((paths) => paths.framesKey === shared.framesKey)) {
+  const root = context.value.root;
+  const shared = sharedArtifactPaths(deps.fs, root, deleted.fingerprint, deleted.descriptor, deletedCount);
+  const survivorShared = (await Promise.all(survivors.map(async (variant) => {
+    if (variant.descriptor === null) return [];
+    const count = await persistedRateFrameCount(deps.fs, root, variant);
+    return [{
+      paths: sharedArtifactPaths(deps.fs, root, variant.fingerprint, variant.descriptor, count),
+      framesUnknown: variant.descriptor.frames_mode === 'rate' && count === null,
+    }];
+  }))).flat();
+  if (shared.framesDirectory !== null && !survivorShared.some(({ paths, framesUnknown }) => (
+    framesUnknown || paths.framesKey === shared.framesKey
+  ))) {
     const removedFrames = await deps.fs.deletePath(shared.framesDirectory);
     if (!removedFrames.ok) return removedFrames;
   }
-  if (!survivorShared.some((paths) => paths.transcriptKey === shared.transcriptKey)) {
+  if (!survivorShared.some(({ paths }) => paths.transcriptKey === shared.transcriptKey)) {
     const removedTranscript = await deps.fs.deletePath(shared.transcriptPath);
     if (!removedTranscript.ok) return removedTranscript;
     const removedTranscriptJson = await deps.fs.deletePath(shared.transcriptJsonPath);

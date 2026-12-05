@@ -7,6 +7,7 @@ import {
   LEGACY_CONFIG_ID,
   buildConfigDescriptor,
   buildTranslationConfigDescriptor,
+  canonicalJson,
   configDescriptorSchema,
   configId,
   type ConfigInput,
@@ -130,6 +131,46 @@ const goldenVectors = [
 ];
 
 describe('config descriptor identity', () => {
+  it('omits inactive rate settings without changing fixed descriptor bytes or ids', () => {
+    const original = buildConfigDescriptor(CONFIG_DEFAULTS, 4);
+    const fixed = buildConfigDescriptor({
+      frames_mode: 'fixed', frames_rate: { interval_seconds: 45, min: 4, max: 20 },
+    }, 4);
+    expect(fixed).toStrictEqual(original);
+    expect(canonicalJson(fixed)).toBe('{"family":"harness","frames":3,"output_language":"auto","promptStyle":"file-urls","promptVersion":4,"providerId":"claude-code","whisper_language":"auto","whisper_mode":"local","whisper_model":"base"}');
+    expect(configId(fixed)).toBe('cfg_b445a6abf87f');
+  });
+
+  it('hashes rate sampling policy, excluding the inactive fixed count', () => {
+    const profile = { interval_seconds: 30, min: 3, max: 24 };
+    const descriptor = buildConfigDescriptor({ frames_mode: 'rate', frames_rate: profile, frames: 2 }, 4);
+    const canonicalId = configId(descriptor);
+    expect(descriptor).toHaveProperty('frames_mode', 'rate');
+    expect(descriptor).not.toHaveProperty('frames');
+    expect(configId({ ...descriptor, frames_rate: { max: 24, min: 3, interval_seconds: 30 } })).toBe(canonicalId);
+    expect(configId(buildConfigDescriptor({ frames_mode: 'rate', frames_rate: profile, frames: 9 }, 4))).toBe(canonicalId);
+    for (const changed of [{ interval_seconds: 31 }, { min: 2 }, { max: 23 }]) {
+      expect(configId({ ...descriptor, frames_rate: { ...profile, ...changed } })).not.toBe(canonicalId);
+    }
+  });
+
+  it('rejects partial, mixed and non-frame-consuming rate descriptors', () => {
+    const fixed = buildConfigDescriptor({}, 4);
+    const { frames, ...withoutFrames } = fixed;
+    const profile = { interval_seconds: 30, min: 3, max: 24 };
+    const native = goldenVectors[3]?.descriptor;
+    const translation = buildTranslationConfigDescriptor({ providerId: 'gemini', model: 'gemini-3.6-flash', sourceConfigId: configId(fixed) });
+    for (const invalid of [
+      { ...withoutFrames, frames_mode: 'rate' },
+      { ...withoutFrames, frames_rate: profile },
+      { ...fixed, frames, frames_mode: 'rate', frames_rate: profile },
+      { ...fixed, frames_mode: undefined },
+      { ...native, frames_mode: 'rate', frames_rate: profile },
+      { ...translation, frames_mode: 'rate', frames_rate: profile },
+    ]) {
+      expect(configDescriptorSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
   it('is closed and enforces family-specific and transcription-specific fields', () => {
     expect(configDescriptorSchema.safeParse({
       ...goldenVectors[0]?.descriptor,
