@@ -20,7 +20,8 @@ runners — including `macos-15`, which is Apple silicon — are free for it, an
 the runner was never actually registered: every gate has been dormant since it
 was written, and not one has ever run. The migration also finished on the
 `macos-15` image's terms anyway (pnpm via `packageManager`, Node pinned by
-`.nvmrc`, no service containers, sql.js instead of a database).
+`.nvmrc`, no service containers, and embedded SQLite instead of a separate
+database service).
 
 Keeping the self-hosted plan would mean maintaining a machine, its LaunchAgent,
 its toolchain and its security posture in order to obtain something the hosted

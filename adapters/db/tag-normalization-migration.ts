@@ -1,6 +1,11 @@
-import type { Database } from 'sql.js';
-
 import { normalizeTagName } from '@core/domain/index.js';
+
+import type { SqliteClient } from './sqlite-client.js';
+
+interface TagNormalizationClient {
+  exec(...args: Parameters<SqliteClient['exec']>): { values: unknown[][] }[];
+  run(...args: Parameters<SqliteClient['run']>): void;
+}
 
 interface TagNormalizationTables {
   tags: string;
@@ -8,13 +13,13 @@ interface TagNormalizationTables {
   tagAliases: string;
 }
 
-const tagIdForName = (client: Database, table: string, name: string): number | null => {
+const tagIdForName = (client: TagNormalizationClient, table: string, name: string): number | null => {
   const result = client.exec(`SELECT tag_id FROM ${table} WHERE name = ?`, [name]);
   const value = result[0]?.values[0]?.[0];
   return typeof value === 'number' ? value : null;
 };
 
-export const normalizeStoredTagNames = (client: Database, tables: TagNormalizationTables): void => {
+export const normalizeStoredTagNames = (client: TagNormalizationClient, tables: TagNormalizationTables): void => {
   const result = client.exec(`SELECT tag_id, name FROM ${tables.tags} ORDER BY tag_id`);
   for (const row of result[0]?.values ?? []) {
     const tagId = row[0];

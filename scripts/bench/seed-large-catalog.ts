@@ -11,7 +11,7 @@ import {
 } from '@core/domain/index.js';
 import type { PhotoFolderRecord, PhotoRecord, PhotoSightingRecord } from '@core/server/index.js';
 
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../../adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '../../adapters/db/index.js';
 
 export interface SeedSizes {
   photos: number;
@@ -97,7 +97,7 @@ export const seedLargeCatalog = async (input: {
   mkdirSync(videoRoot, { recursive: true });
   mkdirSync(photoRoot, { recursive: true });
 
-  const catalog = new SqlJsGlobalCatalogStore({ homeDirectory: input.home });
+  const catalog = new SqliteGlobalCatalogStore({ homeDirectory: input.home });
   const folder: CatalogFolder = {
     folderId: '11111111-1111-4111-8111-111111111111',
     currentPath: videoRoot,
@@ -202,9 +202,10 @@ export const seedLargeCatalog = async (input: {
   if (!seededFaces.ok) throw new Error(`seed faces failed: ${seededFaces.error.code}: ${seededFaces.error.message}`);
   const flushedCatalog = await catalog.flush();
   if (!flushedCatalog.ok) throw new Error(`catalog flush failed: ${flushedCatalog.error.message}`);
-  await catalog.dispose();
+  const closedCatalog = await catalog.dispose();
+  if (!closedCatalog.ok) throw new Error(`catalog close failed: ${closedCatalog.error.message}`);
 
-  const photos = new SqlJsPhotosStore({ homeDirectory: input.home });
+  const photos = new SqlitePhotosStore({ homeDirectory: input.home });
   const photoFolder: PhotoFolderRecord = {
     folderId: 'path-00000001',
     currentPath: photoRoot,

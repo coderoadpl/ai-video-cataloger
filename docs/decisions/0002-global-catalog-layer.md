@@ -7,7 +7,7 @@ implementation · Amended 2026-07-27 with §(f) read-only folders
 
 Today the working store is per-folder: each folder holds
 `{folder}/.ai-video-cataloger/catalog.db` (a SQLite file) plus `config.json`,
-opened through `SqlJsCatalogRepositoryFactory` (`adapters/db/sql-js.ts`) keyed
+opened through `SqliteCatalogRepositoryFactory` (`adapters/db/folder-catalog.ts`) keyed
 by resolved folder path. This is the "sidecar-canonical" model recorded in
 `docs/architecture.md` Delta 3: the database that travels with the media is the
 source of truth. It works for the v1 process/scan flow but does not support the
@@ -37,10 +37,13 @@ indexes (FTS, later embeddings). All reads and writes in `CatalogRepository`
 (`core/server/ports.ts`) target the global index.
 
 The full-text index is **FTS4**, not FTS5 (`search_documents_fts` in
-`adapters/db/global-catalog-schema.ts`). The store runs on `sql.js` (SQLite
-compiled to WebAssembly); the bundled `sql.js` build ships with FTS3/FTS4
-enabled but not the FTS5 module, so FTS4 is the empirically available full-text
-option in this runtime. A separate `search_documents` shadow table holds the
+`adapters/db/global-catalog-schema.ts`). The store was built on `sql.js`
+(SQLite compiled to WebAssembly), whose bundled build shipped with FTS3/FTS4
+enabled but not the FTS5 module, so FTS4 was the empirically available full-text
+option. The driver is now `node:sqlite`
+([ADR-0022](0022-native-sqlite-wal.md)), which offers both, and the index stays
+FTS4: existing catalog files hold FTS4 tables and older builds must keep
+opening them. A separate `search_documents` shadow table holds the
 raw column values and a stable `docid`, keeping ranking and snippet generation
 independent of FTS5-only features.
 
@@ -140,17 +143,13 @@ canonical store, so nothing about a drive pass needs the folder to be writable.
 Every write into the folder is therefore optional and degrades instead of
 failing the pass.
 
-- **Catalog open never writes eagerly.** `openSqlJsDatabase`
-  (`adapters/db/sql-js.ts`) does not create `{folder}/.ai-video-cataloger/` and
-  does not persist an empty database as a side effect of opening. It loads the
-  bytes of an existing `catalog.db` when one is there, starts empty when not,
-  and treats an `EACCES`/`EROFS`/`EPERM` on the write probe as **degraded**: the
-  repository stays in memory for the process lifetime and every later persist is
-  a no-op rather than a throw. `CatalogRepository.writable()`
-  (`core/server/ports.ts`) exposes that state so use-cases can branch on it
-  instead of discovering it through an exception. Writability is decided once per
-  repository open and cached with that handle. Eviction closes the handle; opening
-  the folder again probes writability anew and can re-enter degraded mode.
+- **Catalog open never writes eagerly.** `SqliteCatalogRepositoryFactory.open`
+  (`adapters/db/folder-catalog.ts`) does not create `{folder}/.ai-video-cataloger/`
+  or persist an empty database on open. The repository uses a private copy or
+  an in-memory database when the catalog directory or existing database file
+  rejects writes, as specified by [ADR-0022](0022-native-sqlite-wal.md) D6–D7.
+  `CatalogRepository.writable()`
+  (`core/server/ports.ts`) exposes whether writes persist to the folder.
 - **Identity.** With no marker file writable, `resolveFolderIdentity`
   (`core/server/usecases/folder-identity.ts`) falls back to the deterministic
   path-derived id `path-<fnv1a32-hex>`, which is stable for as long as the folder

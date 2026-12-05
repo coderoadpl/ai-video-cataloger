@@ -19,8 +19,8 @@ import {
 } from '@core/server/index.js';
 import { folderArtifactRoot } from '@core/server/usecases/artifact-root.js';
 import { thumbnailArtifactPath } from '@core/server/usecases/shared.js';
-import { SqlJsCatalogRepositoryFactory, JsonConfigStore } from '@adapters/db/sql-js.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqliteCatalogRepositoryFactory, JsonConfigStore } from '@adapters/db/folder-catalog.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
 import { FfmpegMediaAdapter, resolveFfmpegBinaries } from '@adapters/ffmpeg/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { scaledTimeout } from '../../../test/helpers/gate-timeout.js';
@@ -102,13 +102,13 @@ describe.skipIf(!canRunRealBinaries)('thumbnail generation from the stored analy
     const videoPath = path.join(folder, 'clip.mp4');
     execFileSync(realBinaries.ffmpeg.path, ['-y', '-v', 'error', '-i', sample, '-c', 'copy', videoPath]);
     const deps: ProcessDeps = {
-      catalogs: new SqlJsCatalogRepositoryFactory(),
+      catalogs: new SqliteCatalogRepositoryFactory(),
       config: new JsonConfigStore({ homeDirectory: home }),
       fs: new NodeFileSystemPort({ workingDirectory: folder, homeDirectory: home }),
       media: new FfmpegMediaAdapter(),
       transcriber: new UnusedTranscriber(),
       analyzer: new StubAnalyzer(),
-      globalCatalog: new SqlJsGlobalCatalogStore({ homeDirectory: home }),
+      globalCatalog: new SqliteGlobalCatalogStore({ homeDirectory: home }),
     };
     const result = await processVideoPipeline(deps, {
       videoPath,

@@ -41,7 +41,7 @@ describe('a single-file GUI analyze is findable in the same session, over the re
     vi.spyOn(OllamaAnalyzerAdapter.prototype, 'dependency').mockImplementation(() => analyzer.dependency());
     vi.spyOn(OllamaAnalyzerAdapter.prototype, 'analyze').mockImplementation((input) => analyzer.analyze(input));
     vi.stubEnv('AI_VIDEO_CATALOGER_DISABLE_KEYCHAIN', '1');
-    const app = createApp({ dbDriver: 'sql-js', workingDirectory: home, homeDirectory: home, processName: 'gui' });
+    const app = createApp({ dbDriver: 'sqlite', workingDirectory: home, homeDirectory: home, processName: 'gui' });
 
     const collection = async (query?: string) => {
       const url = query === undefined

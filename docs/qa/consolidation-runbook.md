@@ -56,10 +56,22 @@ There is no flag to force the last case. Reconciling two non-empty
 
 ## Preflight
 
-Before anything is written, `promote-home` reads both homes read-only (it
-copies each `.db` file it inspects into a scratch temp directory before
-opening it, so inspection never mutates the source or the target) and
-computes a plan:
+Before writing to the target, `promote-home` stages each source database in
+a scratch directory. It copies the main file and any `-wal` or `-journal`,
+never the rebuildable `-shm`. It compares the inode, size and nanosecond mtime
+of the main file and sidecars before and after each copy, including whether
+any of them appeared or disappeared. If they keep changing after three
+attempts, close the app using the source home and try again. An unreadable
+or corrupt source also stops promotion before the target is touched.
+
+SQLite opens only scratch files during preflight. It recovers the staged
+copy into a single, integrity-checked file without sidecars. The tool
+inspects this file's contents on a disposable copy so any inspection-time
+migration cannot change the staged file. An approved promotion installs the
+staged file byte for byte; the old target database and its sidecars stay in
+the backup. Preflight never mutates either home.
+
+The plan checks and reports:
 
 - `catalog.db` must exist at the source. Its schema version is compared
   against `GLOBAL_CATALOG_SCHEMA_VERSION`; newer-than-supported aborts with no
@@ -72,8 +84,9 @@ computes a plan:
   operator to sanity-check before confirming.
 - If the target already carries a promotion marker
   (`.ai-video-cataloger/promoted-from.json`) recording this exact source
-  (same source path, same `catalog.db` size+mtime fingerprint), the run is
-  refused as already-promoted. Re-running the identical promotion twice is a
+  (same source path and the same size+mtime fingerprint of `catalog.db`
+  and its nonempty WAL, if any), the run is refused as already-promoted.
+  Re-running the identical promotion twice is a
   no-op guard, not a hard error path meant to be worked around.
 
 ## Backup

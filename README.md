@@ -468,7 +468,9 @@ pnpm run promote-home -- --source /path/to/run-home --dry-run
 pnpm run promote-home -- --source /path/to/run-home --yes
 ```
 
-It backs up the existing home first (never deletes it), carries over the
+It stages and checks the source databases before backing up the existing
+home (never deleting it). If a source database keeps changing while being
+copied, close the app using that home and try again. The tool carries over the
 existing home's `photos.db` verbatim when the source has none, refuses to
 guess when both have one, and keeps every entry the source does not provide
 (credentials, photo artifacts, downloaded models). See
@@ -483,7 +485,7 @@ core/domain       pure domain types, config, model catalogs, Result/AppError
 core/contract     zod routes, envelopes, HTTP and CLI exit mappings, desktop bridge contract
 core/server       use-cases and ports
 core/client       typed client descriptors and fetch client
-adapters          sql.js/drizzle, ffmpeg, whisper, analyzers, Ollama runtime, jobs, fs
+adapters          node:sqlite/Drizzle, ffmpeg, whisper, analyzers, Ollama runtime, jobs, fs
 apps/server       Hono app and createApp composition factory
 apps/desktop      Electron main/preload composition root
 apps/web          React 19 renderer

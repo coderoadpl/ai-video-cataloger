@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
+import { constants, createReadStream, renameSync, rmSync } from 'node:fs';
 import { access, copyFile, link, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,10 +12,11 @@ import {
   type AppError,
   type Result,
 } from '@core/domain/index.js';
-import type {
-  DirectoryEntry,
-  FileStat,
-  FileSystemPort,
+import {
+  SQLITE_SIDECAR_SUFFIXES,
+  type DirectoryEntry,
+  type FileStat,
+  type FileSystemPort,
 } from '@core/server/index.js';
 import { z } from 'zod';
 
@@ -174,6 +175,16 @@ export class NodeFileSystemPort implements FileSystemPort {
       return ok(undefined);
     } catch (cause) {
       return failure('internal', cause, `Failed to rename ${from} to ${to}`);
+    }
+  }
+
+  replaceSqliteDatabase(stagedPath: string, livePath: string): Result<void, AppError> {
+    try {
+      for (const suffix of SQLITE_SIDECAR_SUFFIXES) rmSync(`${livePath}${suffix}`, { force: true });
+      renameSync(stagedPath, livePath);
+      return ok(undefined);
+    } catch (cause) {
+      return failure('internal', cause, `Failed to replace SQLite database: ${livePath}`);
     }
   }
 

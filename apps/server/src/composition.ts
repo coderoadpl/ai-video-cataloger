@@ -13,9 +13,9 @@ import { JsonCredentialsStore, KeychainCredentialsStore, NdjsonMigrationLog } fr
 import {
   HomeLock,
   JsonConfigStore,
-  SqlJsCatalogRepositoryFactory,
-  SqlJsGlobalCatalogStore,
-  SqlJsPhotosStore,
+  SqliteCatalogRepositoryFactory,
+  SqliteGlobalCatalogStore,
+  SqlitePhotosStore,
 } from '@adapters/db/index.js';
 import { ExifrExifAdapter } from '@adapters/exif/index.js';
 import { NodeCliPathAdapter } from '@adapters/cli-path/index.js';
@@ -146,11 +146,14 @@ export interface AppDeps {
   readiness: ReadinessCache;
 }
 
+const dbDriverSchema = z.enum(['sqlite', 'memory']);
+type DbDriver = z.infer<typeof dbDriverSchema>;
+
 export interface AppConfig {
   version?: string;
   workingDirectory?: string;
   homeDirectory?: string;
-  dbDriver?: 'sql-js' | 'memory';
+  dbDriver?: DbDriver;
   isPackaged?: boolean;
   processName?: CatalogLockProcessName | undefined;
   catalogLockMode?: 'lazy' | 'eager' | undefined;
@@ -234,13 +237,13 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
     lockMode: config.catalogLockMode ?? 'lazy',
   });
   const resolvedHomeDirectory = homeDirectory ?? homedir();
-  const globalCatalog = new SqlJsGlobalCatalogStore({
+  const globalCatalog = new SqliteGlobalCatalogStore({
     homeDirectory,
     lock: catalogLock,
     processName: config.processName ?? 'cli',
     lockMode: config.catalogLockMode ?? 'lazy',
   });
-  const photos = new SqlJsPhotosStore({
+  const photos = new SqlitePhotosStore({
     homeDirectory,
     lock: catalogLock,
     processName: config.processName ?? 'cli',
@@ -276,7 +279,7 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
   return {
     version: config.version ?? packageJson.version,
     cliPath: new NodeCliPathAdapter({ commandName: CLI_COMMAND_NAME, ownedInstallPaths: CLI_OWNED_INSTALL_PATHS }),
-    catalogs: new SqlJsCatalogRepositoryFactory(),
+    catalogs: new SqliteCatalogRepositoryFactory(),
     globalCatalog,
     photos,
     photoMedia: new SipsPhotoMediaAdapter(),
@@ -524,11 +527,9 @@ class ProviderRoutingAnalyzerAdapter implements AnalyzerPort {
   }
 }
 
-const dbDriverSchema = z.enum(['sql-js', 'memory']);
-
-const dbDriverFromEnv = (value: string | undefined): 'sql-js' | 'memory' => {
+const dbDriverFromEnv = (value: string | undefined): DbDriver => {
   const parsed = dbDriverSchema.safeParse(value);
-  return parsed.success ? parsed.data : 'sql-js';
+  return parsed.success ? parsed.data : 'sqlite';
 };
 
 export const inMemoryDbRequested = (): boolean => dbDriverFromEnv(process.env.DB_DRIVER) === 'memory';

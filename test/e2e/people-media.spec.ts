@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../../adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '../../adapters/db/index.js';
 import { derivedFolderId, type AppError, type Result } from '../../core/domain/index.js';
 import { REAL_JPEG_RED_LARGE } from '../fixtures/real-jpegs.js';
 import { ensureE2eFaceModels } from './face-models.js';
@@ -59,8 +59,8 @@ const seedCatalog = async (workdir: string): Promise<{ workspacePath: string }> 
 
   expectResult(await ensureE2eFaceModels({ homeDirectory }));
 
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory });
-  const photos = new SqlJsPhotosStore({ homeDirectory });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory });
+  const photos = new SqlitePhotosStore({ homeDirectory });
   try {
     expectResult(await globalCatalog.upsertFolder({
       folderId,

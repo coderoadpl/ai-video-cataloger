@@ -91,15 +91,23 @@ export const scheduleAutoFlush = (
     flush();
   }, delayMs);
   unrefTimer(state.timer);
+  registerAutoFlushExit(state, flushOnExit);
+};
+
+export const registerAutoFlushExit = (state: AutoFlushState, flushOnExit: FlushCallback): void => {
   state.unregisterExitFlush ??= registerExitFlush(flushOnExit);
   ensureProcessHooks();
 };
 
-export const clearAutoFlush = (state: AutoFlushState): void => {
+export const clearAutoFlushTimer = (state: AutoFlushState): void => {
   if (state.timer !== null) {
     clearTimeout(state.timer);
     state.timer = null;
   }
+};
+
+export const clearAutoFlush = (state: AutoFlushState): void => {
+  clearAutoFlushTimer(state);
   state.unregisterExitFlush?.();
   state.unregisterExitFlush = null;
 };

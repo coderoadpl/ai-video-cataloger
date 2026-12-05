@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { EXIT_CODE_BY_ERROR_CODE } from '@core/contract/index.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
 import { findEvent, parseJsonEvents, runCli } from '../helpers/cli-runner.js';
 import { cleanupTestDir, createTestDir } from '../setup.js';
 
@@ -17,7 +17,7 @@ describe('W99 A7 faces pairs CLI', () => {
   afterEach(() => cleanupTestDir(root));
   const run = (args: string[]) => runCli(args, { cwd: root, env: { HOME: root } });
   const seed = async () => {
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: root });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: root });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     for (const personId of ['a', 'b']) {
       await store.upsertPerson({ personId, displayName: null, kind: 'face', createdAt: '2026-01-01T00:00:00.000Z', centroid: embedding, exemplarCount: 1 });

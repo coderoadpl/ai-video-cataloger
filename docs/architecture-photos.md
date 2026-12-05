@@ -21,7 +21,7 @@ final design.
 ## 1. The photos database
 
 `~/.ai-video-cataloger/photos.db` — same driver stack as the catalog
-(drizzle over sql.js behind a repository port), opened by the same
+(Drizzle over `node:sqlite` behind a repository port), opened by the same
 composition roots.
 
 Why separate (beyond the owner decision): the video `files` table is shaped
@@ -30,55 +30,34 @@ lifecycle) that photos do not have; separation lets the photo schema be
 honest instead of nullable-everything, keeps the 65k-row photo workload out
 of every video query plan, and makes "delete my photo index" a file deletion.
 
-### 1a. Persistence strategy (sql.js at 50k rows) — DECIDED
+### 1a. Persistence strategy
 
-sql.js persists by serializing the **whole database** to disk
-(`persistDatabase` → `client.export()`, `adapters/db/global-catalog.ts`), and
-the catalog store auto-flushes every 25 mutations
-(`AUTO_FLUSH_MUTATION_COUNT`). Copied verbatim, a 50k-photo scan would
-perform ~2 000 full-file rewrites — unacceptable write amplification
-(challenge B1). The decision:
+`photos.db` uses write-ahead logging (WAL). Each successful write commits
+without rewriting the database. The scan still groups work into batches of
+500 files and flushes at batch boundaries. Explicit checkpoints run only
+outside an open batch or transaction; SQLite's automatic checkpoint still
+bounds WAL growth. Interactive writes retain the store's auto-flush cadence.
+See [ADR-0022](decisions/0022-native-sqlite-wal.md).
 
-- **Keep sql.js.** A native driver (better-sqlite3) reopens the darwin-arm64
-  packaging problem this app deliberately avoided; an external NDJSON
-  checkpoint file creates a second source of truth. Both rejected.
-- **Checkpointing is per batch, not per file.** The photos store exposes an
-  explicit batch-write API: pipeline use-cases group work into **batches of
-  500 files**, mutate in memory, and trigger exactly **one persist per
-  batch** (plus one final persist). The per-25-mutations auto-flush does not
-  apply inside a batch. Resume granularity is therefore the batch: an
-  interrupted scan repeats at most the current batch's work — and the scan
-  fast path (§ scan, size+mtime match) makes repeating a batch nearly free.
-- Envelope: photos.db carries no blobs (embeddings live in `catalog.db`,
-  proxies on disk); 50k rows ≈ tens of MB, ~100 persists per full scan ≈
-  single-digit GB written per full-library scan. Acceptable.
-- Interactive single-row writes (e.g. `variants select`, later waves) keep
-  the catalog's auto-flush behaviour.
-
-The PRD's resumability AC (Story 5.1) is rewritten to match: *checkpoint per
-batch of 500, resume repeats at most one batch*.
-
-**Wave 5 amendment — the batch is the unit of *cheap* work only.** Repeating a
-scan batch is nearly free (the size+mtime fast path), but repeating 500 paid
-vision calls or 500 RAW decodes is not. `PhotosStore.checkpoint()` persists
-in place without ending the batch or releasing the write lock, and the
-pipelines call it where the work is irreplaceable: after every analyzer batch
-(≤12 photos) in `runPhotoProcess`, and every 50 generated proxies in
-`runPhotoProxiesPass`. The store batch structure, the NDJSON contract and the
-scan cadence are unchanged.
+At the time of this design, `sql.js` exported the whole database for every
+flush. Applying the video catalog's 25-mutation cadence to a 50k-photo scan
+would have produced about 2,000 rewrites. The design kept that driver to avoid
+a native addon and used 500-file batches rather than a second source of truth
+in an NDJSON checkpoint file. Wave 5 added mid-batch flush points for expensive
+analyzer and proxy results; under WAL the individual writes already commit, so
+those calls no longer checkpoint inside a batch.
 
 ### 1c. Root-scope query plans at 50k — MEASURED, DECIDED
 
 `scopeForRoot`'s `current_path` range **OR** an `EXISTS` over `photo_paths`
-plans as `SCAN photos`, and that is deliberate. Measured on 50 000 photos in
-sql.js: rewriting the `EXISTS` into a non-correlated `IN (SELECT … FROM
-photo_paths …)` does yield an index-only `MULTI-INDEX OR` plan, and it wins
-hard when the root is a small slice of a big library (1 000 of 50 000: 2 ms vs
-38 ms for `photos status`) — but it loses just as hard in the common
-single-root case where the scope *is* the library (44 ms vs 7 ms for status,
-46 ms vs 1.3 ms for a grid page, because the scan short-circuits on `LIMIT`).
-Both forms sit inside the PRD's 100 ms target, so the common case keeps the
-scan.
+plans as `SCAN photos`, and that is deliberate. In the original 50 000-photo
+benchmark with `sql.js`, rewriting the `EXISTS` into a non-correlated
+`IN (SELECT … FROM photo_paths …)` yielded an index-only `MULTI-INDEX OR` plan.
+It was much faster when the root was a small slice of a big library (1 000 of 50 000: 2 ms vs
+38 ms for `photos status`), but much slower in the common single-root case
+where the scope *is* the library (44 ms vs 7 ms for status, 46 ms vs 1.3 ms
+for a grid page, because the scan short-circuits on `LIMIT`). Both forms met
+the PRD's 100 ms target, so the common case kept the scan.
 
 What Wave 5 does change: schema V2 adds `idx_photos_current_path` and
 `idx_photos_proxy_state_path` (replacing `idx_photos_proxy_state`, whose key
@@ -91,7 +70,7 @@ in the database into JS and uses the `idx_photo_paths_path` range instead.
 ### 1b. Locking — shared home-lock owner — DECIDED
 
 The advisory `catalog.lock` currently lives inside
-`SqlJsGlobalCatalogStore` as **instance** state: `heldLock` + `leaseCount`
+`SqliteGlobalCatalogStore` as **instance** state: `heldLock` + `leaseCount`
 per store object, and `releaseWriteLock()` unlinks the lock file when *that
 instance's* lease count reaches zero (`adapters/db/global-catalog.ts`,
 `takeWriteLock`/`releaseWriteLock`). Same-pid re-entry is adopted (EEXIST →
@@ -104,8 +83,8 @@ B4).
 Decision: **one process-wide lock owner, shared by injection.** A
 `HomeLock` object (extracted from the current private lock methods into
 `adapters/db/home-lock.ts`) owns `lockPath`, `heldLock`, the exit handler
-and a **single lease counter**; both `SqlJsGlobalCatalogStore` and
-`SqlJsPhotosStore` receive the same instance from the composition root and
+and a **single lease counter**; both `SqliteGlobalCatalogStore` and
+`SqlitePhotosStore` receive the same instance from the composition root and
 delegate `takeWriteLock` / `acquireLease` / `releaseLease` /
 `releaseWriteLock` / `snapshot` to it. The file is unlinked only when the
 *global* lease count is zero. Two lock files with an acquisition order were
@@ -982,7 +961,7 @@ renderer logic in `features/photos/core/` precisely so it is testable.
 
 | Finding | Verdict | Decision |
 |---|---|---|
-| B1 sql.js write amplification | **Accepted** | Keep sql.js; explicit per-batch persist (500 files), resume = batch; PRD 5.1 AC rewritten. Native driver and NDJSON-checkpoint branches rejected (§1a). |
+| B1 sql.js write amplification | **Accepted** | At the time, batching avoided a full-file export per write and the need for a native addon or a separate NDJSON checkpoint (§1a). The 500-file scan batch remains with native SQLite in WAL ([ADR-0022](decisions/0022-native-sqlite-wal.md)). |
 | B2 zero indexes | **Accepted** | Indexes declared in schema v1 + `sqlite_master` test (§1). |
 | B3 `media://` 403s photo proxies | **Accepted, stronger mechanism** | Not `read-only-folders/{folderId}` mirroring as the challenge suggested — a single fingerprint-addressed `photo-artifacts/` home root (§3). Fixes B3 and dissolves C1's artifact-ownership hole in one move; one static root added to the scope in Wave 2. |
 | B4 shared `catalog.lock` corruption | **Accepted** | Shared `HomeLock` object with one global lease counter, injected into both stores; ships Wave 1 (§1b). Two-lock-files alternative rejected. |

@@ -16,6 +16,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Added
 
+- `pnpm run bench:storage` measures global catalog open time, single-row write and flush latency, and resident memory against a synthetic video library.
 - Video analysis can sample frames by clip duration, with configurable intervals and bounds; fixed sampling remains the default.
 - `relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]` moves a library root that changed mount point in the video and photo catalogs: it rewrites folder and photo paths, re-derives path-based folder ids together with every row that references them, renames read-only mirrors, aborts on any id, path or mirror collision, backs up both databases before applying, and verifies that nothing remains under the old root; without `--apply` it is a dry run.
 - The macOS app menu can check GitHub Releases for updates manually or on launch after opt-in; no update request is sent without either action.
@@ -34,6 +35,23 @@ release history jumps from `0.5.10` to `0.5.12`.
 ### Changed
 
 - The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI.
+
+### Changed
+
+- The global and photos catalogs now use built-in SQLite in WAL mode: across three runs on a synthetic 50,000-row global catalog, median flush latency fell from 85.21–153.51 ms to 0.36–0.52 ms and peak resident memory fell from 557.8–609.5 MiB to 165.3–192.2 MiB.
+- `-wal` and `-shm` sidecars can appear beside `catalog.db` and `photos.db` while the app runs.
+- Per-folder video catalogs are created only on the first write and hold no open database handle between operations, so they do not prevent ejecting removable media.
+- The doctor command reports that the catalog database and SQLite runtime opened.
+
+### Fixed
+
+- A read-only per-folder catalog database now uses index-only mode even in a writable folder, leaving the original database untouched.
+- `promote-home` refuses a source home whose database keeps changing while it is being copied.
+- Backup restore removes stale SQLite sidecars from replaced catalogs, including per-folder mirrors.
+
+### Removed
+
+- The sql.js WebAssembly asset is no longer packaged.
 
 ## [0.6.43] - 2026-10-29
 

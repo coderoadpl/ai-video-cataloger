@@ -28,7 +28,7 @@ import {
   type AppError,
   type Result,
 } from '@core/domain/index.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { createApp } from '@server/src/create-app.js';
 import { createInMemoryDeps } from '@server/src/test-support/in-memory-deps.js';
@@ -171,11 +171,6 @@ const NATIVE_ASSETS: readonly NativeAsset[] = [
         dirname(require.resolve('onnxruntime-node/package.json')),
         'bin/napi-v6/darwin/arm64/onnxruntime_binding.node',
       ),
-  },
-  {
-    label: 'sql.js wasm',
-    mode: 'readable',
-    resolve: () => join(dirname(require.resolve('sql.js')), 'sql-wasm.wasm'),
   },
 ];
 
@@ -425,7 +420,7 @@ const seedSmokeVariant = async (home: string, folder: string): Promise<string> =
     promptVersion: 1,
   });
   const resolvedConfigId = configId(descriptor);
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   requiredValue(await store.upsertFolder({
     folderId,
     currentPath: folder,

@@ -20,8 +20,8 @@ import {
   type ProcessDriveInput,
   type TranscriberPort,
 } from '@core/server/index.js';
-import { SqlJsCatalogRepositoryFactory, JsonConfigStore } from '@adapters/db/sql-js.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqliteCatalogRepositoryFactory, JsonConfigStore } from '@adapters/db/folder-catalog.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
 import { FfmpegMediaAdapter } from '@adapters/ffmpeg/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { scaledTimeout } from '../../../test/helpers/gate-timeout.js';
@@ -109,14 +109,14 @@ describe('materialize over a folder analysed read-only, with the real adapter st
     restricted.push(folder);
     const analyzer = new StubAnalyzer();
     const fs = new NodeFileSystemPort({ workingDirectory: root, homeDirectory: home });
-    const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
     return {
       home,
       root,
       folder,
       analyzer,
       deps: {
-        catalogs: new SqlJsCatalogRepositoryFactory(),
+        catalogs: new SqliteCatalogRepositoryFactory(),
         config: new JsonConfigStore({ homeDirectory: home }),
         fs,
         media: new FfmpegMediaAdapter(),

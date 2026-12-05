@@ -1,9 +1,10 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import initSqlJs from 'sql.js';
 import { z } from 'zod';
+
+import { openReadOnlyDatabase } from '../../adapters/db/sqlite-client.js';
 
 import { ensureE2eFaceModels } from './face-models.js';
 import { awaitPeopleGridUnfolded, copyPhotoFixtures, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, stubOpenDialog } from './helpers.js';
@@ -72,7 +73,7 @@ async function launch(workdir: string): Promise<Session> {
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   await expectInactiveWindow(app);
-  await page.waitForFunction(() => window.desktopBridge !== undefined);
+  await page.waitForFunction(() => 'desktopBridge' in window && window.desktopBridge !== undefined);
 
   await dismissSetupWizard(page);
 
@@ -128,8 +129,7 @@ const answerSame = async (page: Page): Promise<void> => {
 };
 
 const decisionCounts = async (homeDirectory: string): Promise<Record<string, number>> => {
-  const SQL = await initSqlJs();
-  const db = new SQL.Database(readFileSync(join(homeDirectory, '.ai-video-cataloger', 'catalog.db')));
+  const db = openReadOnlyDatabase(join(homeDirectory, '.ai-video-cataloger', 'catalog.db'));
   try {
     const result = db.exec('SELECT decision, COUNT(*) FROM people_pair_decisions GROUP BY decision');
     const rows = z.array(z.tuple([z.string(), z.number()])).parse(result[0]?.values ?? []);

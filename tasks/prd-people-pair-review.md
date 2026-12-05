@@ -292,7 +292,7 @@ observations, **so that** an answer outlives the person ids it was given about.
   (they are already inside the store and inside their own transaction), never
   the port method, so there is exactly one deletion query and adding a fourth
   deletion path means calling the same helper.
-- Every write goes through the existing `write()` funnel, so the sql.js flush
+- Every write goes through the existing `write()` funnel, so checkpointing
   and the catalog write lock behave exactly as for the other faces writes.
 
 **Acceptance criteria.**
@@ -683,12 +683,10 @@ question is asked against the corrected state.
      - **The merge inside the batch is `deps.globalCatalog.mergePeople(...)`,
        never the `facesMerge` use-case.** W101 made `facesMerge`
        (`core/server/usecases/faces.ts`) call `deps.globalCatalog.flush()`
-       immediately after `mergePeople`, and a flush inside an open batch is
-       fatal: `flush()` → `persist()` → `persistDatabase()` →
-       `client.export()`, and sql.js implements `export()` by closing and
-       reopening the database handle, which **rolls the open
-       `BEGIN TRANSACTION` back**; `withBatch`'s later `COMMIT` then has no
-       transaction to commit and the decision row and the merge are both lost.
+       immediately after `mergePeople`. At the time, sql.js exported by
+       closing and reopening the connection, rolling back the open transaction
+       and losing both writes. The current WAL store rejects an explicit flush
+       inside the batch ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
        The two guards `facesMerge` adds over the store call —
        `ensureFacesEnabled` and the self-merge `validation` — are already
        performed by `facesPairsDecide` step 1, so calling the store method
@@ -1059,8 +1057,7 @@ already labelled by hand become constraints.
   effect at the next recluster either way. Those merges go through
   `deps.globalCatalog.mergePeople(...)` inside the import's own `withBatch`,
   never through the `facesMerge` use-case, for the reason US-A4 step 4 spells
-  out: `facesMerge` flushes, and a sql.js flush inside an open batch rolls the
-  transaction back. `--dry-run` reports the counts and writes nothing. A pair
+  out: `facesMerge` flushes, but a checkpoint must wait for the batch to end. `--dry-run` reports the counts and writes nothing. A pair
   naming an unknown observation is skipped and counted
   as `unresolved` — "unknown observation", never "unassigned observation": an
   observation that exists but belongs to no person is imported normally, with
@@ -1669,7 +1666,7 @@ Assertions, UI first:
       and stays suppressed, so the queue is legitimately empty and the badge
       legitimately hidden.
 - [ ] Secondary invariant only, after the UI assertions: `catalog.db` read
-      through sql.js holds exactly one `people_pair_decisions` row with
+      through a read-only SQLite connection holds exactly one `people_pair_decisions` row with
       `decision = 'skip'`, exactly one with `decision = 'same'` and **no** row
       with `decision = 'different'` — the undo deleted the one it wrote.
 - [ ] **Persistence across a relaunch is state equality, not a queue walk:**

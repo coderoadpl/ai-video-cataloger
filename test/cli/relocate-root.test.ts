@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
-import { SqlJsGlobalCatalogStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/index.js';
 import { derivedFolderId, type AppError, type Result } from '@core/domain/index.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -18,7 +18,7 @@ const requiredValue = <T>(result: Result<T, AppError>): T => {
 
 const seedCatalog = async (home: string, folderPath: string): Promise<string> => {
   const folderId = derivedFolderId(folderPath);
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   requiredValue(await store.upsertFolder({ folderId, currentPath: folderPath, displayName: 'trip', firstSeenAt: now, lastSeenAt: now }));
   requiredValue(await store.upsertFile({
     fingerprint: 'fp-cli-relocate',
@@ -48,7 +48,7 @@ const seedCatalog = async (home: string, folderPath: string): Promise<string> =>
 };
 
 const folderPathOf = async (home: string, folderId: string): Promise<string | null> => {
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   const folder = requiredValue(await store.getFolder(folderId));
   requiredValue(await store.dispose());
   return folder?.currentPath ?? null;
@@ -114,7 +114,7 @@ describe('relocate-root command', () => {
 
   it('exits with the conflict code and writes nothing when the target id already exists', async () => {
     const oldId = await seedCatalog(home, join(oldRoot, 'trip'));
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     requiredValue(await store.upsertFolder({
       folderId: derivedFolderId(join(newRoot, 'trip')),
       currentPath: join(newRoot, 'trip'),

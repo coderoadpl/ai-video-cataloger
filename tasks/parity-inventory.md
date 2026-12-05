@@ -632,7 +632,10 @@ Sources: `src/db/database.ts`, `src/services/frames.ts`, `src/services/transcrip
 
 For a video folder:
 
-- `.ai-video-cataloger/catalog.db`: sql.js SQLite DB.
+- `.ai-video-cataloger/catalog.db`: SQLite database. The current app opens it
+  per operation in rollback-journal mode. If an existing database file rejects
+  writes, the repository uses an index-only private copy even when the folder
+  is writable ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
 - `.ai-video-cataloger/config.json`: folder config.
 - `.ai-video-cataloger/thumbnails/{video-base}.jpg`: cached 128x72 thumbnails.
 - `frames/{video-base}/frame-001.jpg`, `frame-002.jpg`, etc.: extracted analysis frames.
@@ -643,6 +646,11 @@ For a video folder:
 - Temporary audio: `${os.tmpdir()}/ai-video-cataloger/audio/{video-base}.wav`; removed best-effort after transcription.
 
 ### User Home Layout
+
+**Sanctioned on-disk deviation** ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)):
+SQLite may create `catalog.db-wal`, `catalog.db-shm`, `photos.db-wal` and
+`photos.db-shm` alongside the home databases while they are open. A clean final
+close removes these sidecars. Per-folder catalogs do not run in WAL mode.
 
 Sources: `src/services/whisper-setup.ts`, `src/services/models.ts`, `src/services/ollama-setup.ts`.
 

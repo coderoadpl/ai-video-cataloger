@@ -2,7 +2,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/index.js';
 import {
   configDescriptorSchema,
   configId,
@@ -87,7 +87,7 @@ const seedVariants = async (folder: string, home: string, rate = false): Promise
       usage: { estimatedCostUsd: 0.0123 },
     },
   ];
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   requiredValue(await store.upsertFolder({
     folderId,
     currentPath: folder,

@@ -81,6 +81,10 @@ export class HomeLock {
     this.lockFs = options.lockFs ?? defaultLockFs;
   }
 
+  get holdsWriteLock(): boolean {
+    return this.heldLock !== null;
+  }
+
   acquireLease(): void {
     this.takeWriteLock();
     this.leaseCount += 1;

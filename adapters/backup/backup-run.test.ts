@@ -2,12 +2,12 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, unlinkSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
+import { openReadOnlyDatabase } from '@adapters/db/sqlite-client.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { InProcessJobsPort } from '@adapters/jobs/index.js';
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import {
   BACKUP_ENCRYPTION_KEY_ACCOUNT,
   appError,
@@ -37,6 +37,43 @@ import { prepareBackupScope } from '@core/server/usecases/backup-run.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
 describe('backup run pipeline', () => {
+  it('hashes the backed-up snapshot including commits still in the live WAL', async () => {
+    const fixture = await createFixture();
+    const capture = async (label: string) => {
+      const prepared = await prepareBackupScope(fixture.deps, 'critical', path.join(fixture.home, label));
+      if (!prepared.ok) throw new Error(prepared.error.message);
+      return prepared.value;
+    };
+    try {
+      const before = await capture('before');
+      const livePath = path.join(fixture.home, '.ai-video-cataloger', 'catalog.db');
+      const liveBytes = readFileSync(livePath);
+      const committed = await fixture.deps.globalCatalog.upsertFolder({
+        folderId: '22222222-2222-4222-8222-222222222222',
+        currentPath: path.join(fixture.home, 'media'),
+        displayName: 'updated',
+        firstSeenAt: '2026-09-02T12:00:00.000Z',
+        lastSeenAt: '2026-09-02T12:00:00.000Z',
+      });
+      expect(committed.ok).toBe(true);
+      expect(readFileSync(livePath)).toEqual(liveBytes);
+
+      const after = await capture('after');
+      expect(after.fingerprint).not.toBe(before.fingerprint);
+      const catalog = after.entries.find((entry) => entry.archivePath === 'catalog.db');
+      if (catalog === undefined) throw new Error('Missing snapshot');
+      const snapshot = openReadOnlyDatabase(catalog.sourcePath);
+      try {
+        expect(snapshot.exec('SELECT display_name FROM folders')[0]?.values).toEqual([['updated']]);
+      } finally {
+        snapshot.close();
+      }
+    } finally {
+      await fixture.deps.photos?.dispose();
+      await fixture.deps.globalCatalog.dispose();
+    }
+  });
+
   it.each([false, true])('stages hard links with copy fallback: %s', async (fallback) => {
     const fixture = await createFixture();
     const link = vi.spyOn(fixture.fs, 'linkFile');
@@ -96,8 +133,7 @@ describe('backup run pipeline', () => {
     expect(existsSync(crop)).toBe(false);
     const catalog = prepared.value.entries.find((item) => item.archivePath === 'catalog.db');
     if (catalog === undefined) throw new Error('Missing snapshot');
-    const sql = await initSqlJs();
-    const snapshot = new sql.Database(readFileSync(catalog.sourcePath));
+    const snapshot = openReadOnlyDatabase(catalog.sourcePath);
     try {
       expect(snapshot.exec('SELECT crop_path FROM face_observations')[0]?.values).toEqual([[crop]]);
     } finally {
@@ -521,7 +557,7 @@ const createFixture = async (destination = new MemoryBackupDestination()): Promi
   writeFileSync(path.join(appRoot, 'config.json'), '{"backup_enabled":true}\n');
   writeFileSync(path.join(mediaRoot, '.ai-video-cataloger', 'config.json'), '{}\n');
   writeFileSync(path.join(appRoot, 'photo-artifacts', 'proxies', 'photo.jpg'), 'proxy');
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
   await globalCatalog.upsertFolder({
     folderId: '22222222-2222-4222-8222-222222222222',
     currentPath: mediaRoot,
@@ -529,7 +565,7 @@ const createFixture = async (destination = new MemoryBackupDestination()): Promi
     firstSeenAt: '2026-09-02T12:00:00.000Z',
     lastSeenAt: '2026-09-02T12:00:00.000Z',
   });
-  const photos = new SqlJsPhotosStore({ homeDirectory: home });
+  const photos = new SqlitePhotosStore({ homeDirectory: home });
   await photos.upsertFolder({
     folderId: 'path-aaaaaaaa',
     currentPath: mediaRoot,

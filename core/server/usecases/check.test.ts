@@ -61,23 +61,26 @@ describe('checkNestedDatabases', () => {
     });
   });
 
-  it('recognizes a nested catalog directory holding only catalog.db as our own', async () => {
-    const fs = new InMemoryFileSystem('/videos');
-    fs.addFile('/videos/project/.ai-video-cataloger/catalog.db', { content: 'sqlite' });
+  it.each(['catalog.db', 'catalog.db-wal', 'catalog.db-shm', 'catalog.db-journal'])(
+    'recognizes a nested catalog directory holding only %s as our own',
+    async (name) => {
+      const fs = new InMemoryFileSystem('/videos');
+      fs.addFile(`/videos/project/.ai-video-cataloger/${name}`, { content: 'sqlite' });
 
-    const result = await checkNestedDatabases({ fs }, { folder: '/videos' });
+      const result = await checkNestedDatabases({ fs }, { folder: '/videos' });
 
-    expect(result).toEqual({
-      ok: true,
-      value: {
-        hasNestedDatabases: false,
-        nestedPaths: [],
-        ownNestedPaths: ['/videos/project/.ai-video-cataloger'],
-        basePath: '/videos',
-        scannedDirectories: 1,
-      },
-    });
-  });
+      expect(result).toEqual({
+        ok: true,
+        value: {
+          hasNestedDatabases: false,
+          nestedPaths: [],
+          ownNestedPaths: ['/videos/project/.ai-video-cataloger'],
+          basePath: '/videos',
+          scannedDirectories: 1,
+        },
+      });
+    },
+  );
 
   it('recognizes a nested catalog directory holding only catalog.ndjson as our own', async () => {
     const fs = new InMemoryFileSystem('/videos');

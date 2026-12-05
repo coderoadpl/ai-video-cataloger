@@ -8,10 +8,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { runCli, parseJsonEvents, findEvent } from '../helpers/cli-runner.js';
 import { createTestDir, cleanupTestDir } from '../setup.js';
 import { createDbDir } from '../helpers/fixtures.js';
-import { SqlJsCatalogRepositoryFactory } from '../../adapters/db/sql-js.js';
+import { SqliteCatalogRepositoryFactory } from '../../adapters/db/folder-catalog.js';
 
 const seedVideo = async (folder: string, filename = 'test-video.mp4'): Promise<void> => {
-  const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
+  const opened = await new SqliteCatalogRepositoryFactory().open(folder);
   if (!opened.ok) throw new Error(opened.error.message);
   const created = await opened.value.createVideo({
     originalPath: `${folder}/${filename}`,

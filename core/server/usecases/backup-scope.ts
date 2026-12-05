@@ -64,13 +64,16 @@ export const collectBackupScope = async (
   return ok({ entries, folders: input.folders.map((folder) => ({ ...folder })) });
 };
 
+const excludedFromBackup = (path: string): boolean =>
+  ['.tmp', '-wal', '-shm', '-journal'].some((suffix) => path.endsWith(suffix));
+
 const addFile = async (
   fs: FileSystemPort,
   entries: BackupScopeEntry[],
   sourcePath: string,
   archivePath: string,
 ): Promise<Result<void, AppError>> => {
-  if (archivePath.endsWith('.tmp')) return ok(undefined);
+  if (excludedFromBackup(archivePath)) return ok(undefined);
   const isFile = await fs.isFile(sourcePath);
   if (!isFile.ok) return isFile;
   if (isFile.value) entries.push({ sourcePath, archivePath, kind: 'file' });
@@ -90,7 +93,7 @@ const addTree = async (
   if (!listed.ok) return listed;
   const sorted = [...listed.value].sort((left, right) => compareUtf8Bytes(left.name, right.name));
   for (const entry of sorted) {
-    if (entry.name.endsWith('.tmp') || entry.kind === 'symlink') continue;
+    if (excludedFromBackup(entry.name) || entry.kind === 'symlink') continue;
     const archivePath = `${archiveRoot}/${entry.name}`;
     if (entry.kind === 'directory') {
       const nested = await addTree(fs, entries, entry.path, archivePath);

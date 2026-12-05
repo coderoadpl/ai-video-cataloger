@@ -866,8 +866,6 @@ const runBatchPass = async (pass: BatchPassInput): Promise<Result<void, AppError
   return persistBatchIdentity(deps, pass.globalCatalog, state, now);
 };
 
-// The sql.js store keeps writes in memory until a flush, so a run killed while it waits
-// for a batch job would come back with no job to re-attach to and pay for a second one.
 const persistBatchIdentity = async (
   deps: ProcessDeps,
   globalCatalog: GlobalCatalogStore,
@@ -876,6 +874,7 @@ const persistBatchIdentity = async (
 ): Promise<Result<void, AppError>> => {
   const persisted = await persistRun(deps, state, now);
   if (!persisted.ok) return persisted;
+  // Losing the remote job identity on power loss can cause a second billable submission.
   return globalCatalog.flush();
 };
 

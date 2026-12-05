@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import type { CatalogFile, CatalogFolder, FaceObservation, Person } from '@core/domain/index.js';
 import type { PhotoFolderRecord, PhotoRecord, PhotoSightingRecord, RecordPhotoAnalysisInput } from '@core/server/index.js';
@@ -18,8 +18,8 @@ export interface SyntheticFaceCatalogShape {
 export interface SyntheticFaceCatalog {
   home: string;
   mediaRoot: string;
-  globalCatalog: SqlJsGlobalCatalogStore;
-  photos: SqlJsPhotosStore;
+  globalCatalog: SqliteGlobalCatalogStore;
+  photos: SqlitePhotosStore;
   fs: NodeFileSystemPort;
   busiestPersonId: string;
   observations: number;
@@ -181,8 +181,8 @@ export const seedSyntheticFaceCatalog = async (
   const startedAt = Date.now();
   const mediaRoot = path.join(home, 'media');
   await mkdir(mediaRoot, { recursive: true });
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
-  const photos = new SqlJsPhotosStore({ homeDirectory: home });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
+  const photos = new SqlitePhotosStore({ homeDirectory: home });
 
   const written = await globalCatalog.withBatch(async () => {
     const folder = await globalCatalog.upsertFolder(videoFolderOf(mediaRoot));

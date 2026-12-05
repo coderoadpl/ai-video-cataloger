@@ -70,6 +70,8 @@ beforeAll(async () => {
 }, scaledTimeout(BENCH ? 900_000 : 240_000));
 
 afterAll(async () => {
+  await catalog?.photos.dispose();
+  await catalog?.globalCatalog.dispose();
   await rm(home, { recursive: true, force: true });
 });
 

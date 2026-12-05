@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
 import { HomeLock } from './home-lock.js';
 
 const tempRoots: string[] = [];
@@ -27,8 +27,8 @@ describe('HomeLock', () => {
     const home = await tempHome();
     const lockPath = path.join(home, '.ai-video-cataloger', 'catalog.lock');
     const lock = new HomeLock({ homeDirectory: home, processName: 'cli', lockMode: 'lazy' });
-    const storeOne = new SqlJsGlobalCatalogStore({ homeDirectory: home, lock, processName: 'cli', lockMode: 'lazy' });
-    const storeTwo = new SqlJsGlobalCatalogStore({ homeDirectory: home, lock, processName: 'cli', lockMode: 'lazy' });
+    const storeOne = new SqliteGlobalCatalogStore({ homeDirectory: home, lock, processName: 'cli', lockMode: 'lazy' });
+    const storeTwo = new SqliteGlobalCatalogStore({ homeDirectory: home, lock, processName: 'cli', lockMode: 'lazy' });
 
     expect((await storeOne.acquireLease()).ok).toBe(true);
     expect(existsSync(lockPath)).toBe(true);
