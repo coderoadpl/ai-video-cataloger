@@ -1819,6 +1819,10 @@ class InMemoryFileSystemPort implements FileSystemPort {
     return Promise.resolve(ok(undefined));
   }
 
+  replaceSqliteDatabase(): Result<void, AppError> {
+    return ok(undefined);
+  }
+
   syncFile(): Promise<Result<void, AppError>> {
     return Promise.resolve(ok(undefined));
   }

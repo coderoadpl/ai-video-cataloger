@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { openFolderDatabase, openReadOnlyDatabase, sqliteSidecarPaths, verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { PHOTOS_SCHEMA_VERSION, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
@@ -69,8 +69,17 @@ describe('backup restore pipeline', () => {
       if (closed.ok) await plantStaleSidecars(fixture.targetHome);
       return closed;
     };
+    const replace = vi.spyOn(fixture.fs, 'replaceSqliteDatabase');
+    const rename = vi.spyOn(fixture.fs, 'renamePath');
+    const catalogPath = catalog.databasePath();
+    const configPath = path.join(path.dirname(catalogPath), 'config.json');
+
     const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('stale-sidecars'));
+
     expect(result).toMatchObject({ ok: true });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${catalogPath}.restore-tmp`, catalogPath);
+    expect(rename).not.toHaveBeenCalledWith(`${catalogPath}.restore-tmp`, catalogPath);
+    expect(rename).toHaveBeenCalledWith(`${configPath}.restore-tmp`, configPath);
     expectRemovedSidecars(fixture.targetHome);
     await expectCatalogCounts(fixture.targetHome, { folders: 1, files: 1 });
   });
@@ -236,7 +245,7 @@ describe('backup restore pipeline', () => {
 
   it('rolls back from the marker after a swap failure', async () => {
     const fixture = await createRestoreFixture();
-    const failingFs = new FailingRenameFs(fixture.fs, 2);
+    const failingFs = new FailingConfigRenameFs({ homeDirectory: fixture.targetHome });
     const result = await runRestore({ ...fixture.restoreDeps, fs: failingFs }, { remoteId: fixture.remoteId }, context('swap-failure'));
 
     expect(result).toMatchObject({ ok: false, error: { code: 'restore_incomplete' } });
@@ -304,7 +313,7 @@ describe('backup restore pipeline', () => {
 
   it('leaves the rollback marker and live files untouched while another live process owns the restore', async () => {
     const fixture = await createRestoreFixture();
-    const failingFs = new FailingRenameFs(fixture.fs, 2);
+    const failingFs = new FailingConfigRenameFs({ homeDirectory: fixture.targetHome });
     const owner = { pid: 424242, hostname: 'test-host' } as const;
     const result = await runRestore(
       { ...fixture.restoreDeps, fs: failingFs, owner },
@@ -441,20 +450,11 @@ class TrackingDownloadDestination extends MemoryBackupDestination {
   }
 }
 
-class FailingRenameFs extends NodeFileSystemPort {
-  private count = 0;
-
-  constructor(
-    private readonly delegate: NodeFileSystemPort,
-    private readonly failAt: number,
-  ) {
-    super({ homeDirectory: delegate.homeDirectory(), workingDirectory: delegate.cwd() });
-  }
-
+class FailingConfigRenameFs extends NodeFileSystemPort {
   override renamePath(from: string, to: string): Promise<Result<void, AppError>> {
-    this.count += 1;
-    if (this.count === this.failAt) return Promise.resolve({ ok: false, error: appError('internal', 'Injected rename failure') });
-    return this.delegate.renamePath(from, to);
+    const configPath = this.join(this.homeDirectory(), '.ai-video-cataloger', 'config.json');
+    if (to === configPath) return Promise.resolve({ ok: false, error: appError('internal', 'Injected rename failure') });
+    return super.renamePath(from, to);
   }
 }
 

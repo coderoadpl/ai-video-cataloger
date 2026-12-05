@@ -14,6 +14,7 @@ import {
 
 import {
   JOB_CANCELLED_ERROR_MESSAGE,
+  SQLITE_SIDECAR_SUFFIXES,
   type BackupDestinationPort,
   type BackupListResult,
   type FileSystemPort,
@@ -378,7 +379,7 @@ const isRestoredSqliteDatabase = (archivePath: string): boolean =>
 
 const deleteDatabaseSidecars = async (fs: FileSystemPort, databasePath: string, archivePath: string): Promise<Result<void, AppError>> => {
   if (!isRestoredSqliteDatabase(archivePath)) return ok(undefined);
-  for (const suffix of ['-wal', '-shm', '-journal']) {
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
     const removed = await fs.deleteFile(`${databasePath}${suffix}`);
     if (!removed.ok) return removed;
   }
@@ -402,12 +403,9 @@ const stageAndSwapRestoredFile = async (
     await fs.deleteFile(stagedPath);
     return fileSynced;
   }
-  const sidecars = await deleteDatabaseSidecars(fs, livePath, archivePath);
-  if (!sidecars.ok) {
-    await fs.deleteFile(stagedPath);
-    return sidecars;
-  }
-  const renamed = await fs.renamePath(stagedPath, livePath);
+  const renamed = isRestoredSqliteDatabase(archivePath)
+    ? fs.replaceSqliteDatabase(stagedPath, livePath)
+    : await fs.renamePath(stagedPath, livePath);
   if (renamed.ok) {
     const directorySynced = await fs.syncDirectory(parentPath);
     if (!directorySynced.ok) return directorySynced;

@@ -975,6 +975,8 @@ export interface FileStat {
   mtimeMs: number;
 }
 
+export const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
+
 export interface FileSystemPort {
   cwd(): string;
   resolve(path: string): string;
@@ -994,6 +996,7 @@ export interface FileSystemPort {
   linkFile(from: string, to: string): Promise<Result<void, AppError>>;
   copyFile(from: string, to: string): Promise<Result<void, AppError>>;
   renamePath(from: string, to: string): Promise<Result<void, AppError>>;
+  replaceSqliteDatabase(stagedPath: string, livePath: string): Result<void, AppError>;
   syncFile(path: string): Promise<Result<void, AppError>>;
   syncDirectory(path: string): Promise<Result<void, AppError>>;
   deleteFile(path: string): Promise<Result<void, AppError>>;
