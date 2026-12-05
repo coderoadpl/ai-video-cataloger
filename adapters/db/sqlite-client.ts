@@ -38,7 +38,7 @@ type NativeValue = null | number | string | Uint8Array;
 
 const isNativeValue = (value: unknown): value is NativeValue =>
   value === null || typeof value === 'number' || typeof value === 'string' || value instanceof Uint8Array;
-const sqliteValue = z.custom<NativeValue>(isNativeValue);
+const sqliteRow = z.custom<NativeValue[]>((row) => Array.isArray(row) && row.every(isNativeValue));
 const sqliteBindValue = z.custom<NativeValue | bigint | boolean>(
   (value) => isNativeValue(value) || typeof value === 'bigint' || typeof value === 'boolean',
   'Expected a SQLite value; undefined and unsupported types cannot be bound',
@@ -59,10 +59,9 @@ const bindParams = (params: SqliteParams | undefined): BoundParams => {
   return { named: Object.fromEntries(Object.entries(params).map(([key, value]) => [key, bindValue(value)])) };
 };
 
-const readValue = (value: unknown): SqliteValue => {
-  const parsed = sqliteValue.parse(value);
-  return parsed instanceof Uint8Array ? Buffer.from(parsed) : parsed;
-};
+const readValue = (value: NativeValue): SqliteValue => value instanceof Uint8Array ? Buffer.from(value) : value;
+
+const readRow = (row: unknown): SqliteValue[] => sqliteRow.parse(row).map(readValue);
 
 class SqliteStatement {
   private statement: sqlite.StatementSync | null;
@@ -105,10 +104,16 @@ class SqliteStatement {
       this.row = [];
       return false;
     }
-    const value: unknown = next.value;
-    if (!Array.isArray(value)) throw new Error('SQLite did not return a row in array mode');
-    this.row = value.map(readValue);
+    this.row = readRow(next.value);
     return true;
+  }
+
+  all(): SqliteValue[][] {
+    const statement = this.activeStatement();
+    this.reset();
+    const params = this.params;
+    const rows = 'positional' in params ? statement.all(...params.positional) : statement.all(params.named);
+    return rows.map(readRow);
   }
 
   get(params?: SqliteParams): SqliteValue[] {
@@ -178,8 +183,7 @@ export class SqliteClient {
       const statement = new SqliteStatement(native);
       try {
         statement.bind(params);
-        const values: SqliteValue[][] = [];
-        while (statement.step()) values.push(statement.get());
+        const values = statement.all();
         if (values.length > 0) results.push({ columns: statement.getColumnNames(), values });
       } finally {
         statement.free();

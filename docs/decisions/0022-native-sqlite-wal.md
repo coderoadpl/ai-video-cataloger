@@ -108,7 +108,8 @@ Node 22. Everything else works through a small `SqliteClient` facade (execute,
 run, prepare/step, rows modified, transaction state, close) and helper functions
 for opening, transactions, checkpoints, snapshots, private copies and sidecar
 removal. Positional parameters, named parameters and result shapes are
-normalised there; BLOBs are handed out as `Buffer`.
+normalised there; BLOBs are handed out as `Buffer`. Queries that need every row
+can read in bulk; bounded-memory callers can still step through a cursor.
 
 **D3 — Drizzle keeps working through a local synchronous session.** Drizzle
 ships no `node:sqlite` driver. `adapters/db/sqlite-drizzle.ts` builds a

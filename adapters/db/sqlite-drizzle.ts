@@ -98,11 +98,7 @@ class SqlitePreparedQuery extends SQLitePreparedQuery<PreparedConfig> {
   }
 
   override values(placeholders?: Record<string, unknown>): unknown[][] {
-    return this.withStatement(placeholders, (statement) => {
-      const rows = [];
-      while (statement.step()) rows.push(statement.get());
-      return rows;
-    });
+    return this.withStatement(placeholders, (statement) => statement.all());
   }
 
   isResponseInArrayMode(): boolean {

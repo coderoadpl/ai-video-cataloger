@@ -2284,9 +2284,10 @@ const embeddingToBlob = (embedding: readonly number[]): Buffer => {
 
 const blobToEmbedding = (value: unknown): number[] => {
   if (!(value instanceof Uint8Array)) return Array.from({ length: 128 }, () => 0);
-  const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  const floats = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-  return [...floats];
+  const floats = new Float32Array(new Uint8Array(value).buffer);
+  const embedding: number[] = [];
+  for (const component of floats) embedding.push(component);
+  return embedding;
 };
 
 const rowToDriveRun = (row: typeof driveRuns.$inferSelect): DriveRunRecord => ({

@@ -103,6 +103,18 @@ it('binds positional and prefixed named values, converts booleans and returns Bu
   expect(db.exec('SELECT count(*) FROM entries')[0]?.values).toEqual([[2]]);
 });
 
+it('reads all bound rows without leaving an active cursor', () => {
+  const db = connect(openMemoryDatabase());
+  const statement = db.prepare("SELECT $value, X'0080FF' UNION ALL SELECT 2, NULL", { $value: 1 });
+  expect(statement.step()).toBe(true);
+  expect(statement.all()).toEqual([[1, Buffer.from([0, 128, 255])], [2, null]]);
+  expect(statement.get()).toEqual([]);
+  expect(statement.step()).toBe(true);
+  expect(statement.get()).toEqual([1, Buffer.from([0, 128, 255])]);
+  statement.free();
+  expect(() => statement.all()).toThrow('SQLite statement has been freed');
+});
+
 it('steps rows, rebinds, reads objects and discards a prepared statement', () => {
   const db = connect(openMemoryDatabase());
   const stmt = db.prepare('SELECT $value AS item UNION ALL SELECT 2', { $value: 1 });
