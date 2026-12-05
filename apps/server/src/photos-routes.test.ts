@@ -1,4 +1,5 @@
-import { mkdtemp } from 'node:fs/promises';
+import { copyFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -327,9 +328,16 @@ describe('photos routes', () => {
     expect(body.error.code).toBe('file_not_found');
   });
 
-  it('flushes a variant select to photos.db without an explicit dispose', async () => {
-    const home = await mkdtemp(path.join(tmpdir(), 'avc-photos-durability-'));
-    const realPhotos = new SqlitePhotosStore({ homeDirectory: home });
+  it('flushes a variant select to photos.db without an explicit dispose', async ({ onTestFinished }) => {
+    const temp = await mkdtemp(path.join(tmpdir(), 'avc-photos-durability-'));
+    const realPhotos = new SqlitePhotosStore({ homeDirectory: path.join(temp, 'live'), nowMs: () => 0 });
+    const reopened = new SqlitePhotosStore({ homeDirectory: path.join(temp, 'copy') });
+    onTestFinished(async () => {
+      await reopened.dispose();
+      await realPhotos.dispose();
+      await rm(temp, { recursive: true, force: true });
+    });
+    await mkdir(path.dirname(reopened.databasePath()), { recursive: true });
     const fingerprint = 'ph_0000000000000002';
     const now = '2026-01-01T00:00:00.000Z';
     await realPhotos.upsertFolder({
@@ -380,7 +388,7 @@ describe('photos routes', () => {
       missingAt: null,
       selectedConfigId: 'cfg_000000000001',
     });
-    await realPhotos.flush();
+    expect(await realPhotos.flush()).toEqual({ ok: true, value: undefined });
 
     const deps: AppDeps = createInMemoryDeps();
     deps.photos = realPhotos;
@@ -393,7 +401,7 @@ describe('photos routes', () => {
     });
     expect(selected.status).toBe(200);
 
-    const reopened = new SqlitePhotosStore({ homeDirectory: home });
+    copyFileSync(realPhotos.databasePath(), reopened.databasePath());
     const persisted = await reopened.getPhoto(fingerprint);
     expect(persisted.ok && persisted.value?.selectedConfigId).toBeNull();
   });
