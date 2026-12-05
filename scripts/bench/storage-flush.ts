@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 import { catalogFileSchema, ok, type AppError, type Result } from '@core/domain/index.js';
 
-import { SqlJsGlobalCatalogStore } from '../../adapters/db/global-catalog.js';
+import { SqliteGlobalCatalogStore } from '../../adapters/db/global-catalog.js';
 
 const positiveCount = z.string().regex(/^[0-9]+$/).transform(Number).pipe(z.int().positive());
 const countsSchema = z.object({ rows: positiveCount, writes: positiveCount });
@@ -45,7 +45,7 @@ const seed = async (home: string, rows: number): Promise<void> => {
   const choose = (items: readonly string[], fallback: string): string =>
     items[Math.floor(random() * items.length)] ?? fallback;
   const text = (length: number): string => Array.from({ length }, () => choose(sentences, '')).join(' ');
-  const catalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const catalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
   const folderId = '11111111-1111-4111-8111-111111111111';
   const firstSeenAt = '2020-01-01T00:00:00.000Z';
   try {
@@ -108,7 +108,7 @@ const rssMb = (): number => process.memoryUsage.rss() / 1024 ** 2;
 const measure = async (home: string, { rows, writes }: Counts) => {
   const rssBaselineMb = rssMb();
   const startedAt = performance.now();
-  const catalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const catalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
   const writeFlushSamples: number[] = [];
   const flushSamples: number[] = [];
   let openMs: number;

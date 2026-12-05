@@ -455,7 +455,7 @@ search, the map and Osoby, and to be listed only by the "Ukryte" filter.
       both.
 - [ ] RED tests for each bullet, plus a real-store test in
       `apps/server/src/collection-real-stores.test.ts` covering the mixed
-      video+photo case against `SqlJsPhotosStore`.
+      video+photo case against `SqlitePhotosStore`.
 - [ ] Changelog (Changed): one line naming the surfaces a hidden file leaves
       and the `hidden` parameter on the three list routes.
 
@@ -1034,8 +1034,8 @@ driven by real clicks.
       only, and running a real analyzer inside this spec would make it a
       provider test. The spec therefore seeds exactly as
       `test/e2e/library.spec.ts` already does: under the isolated HOME it
-      opens `SqlJsGlobalCatalogStore({ homeDirectory })` and
-      `SqlJsPhotosStore({ homeDirectory })` directly, writes the fixture media
+      opens `SqliteGlobalCatalogStore({ homeDirectory })` and
+      `SqlitePhotosStore({ homeDirectory })` directly, writes the fixture media
       files, and inserts the folder, file/photo and analysis rows. That is an
       **analysis-result fixture**, not a substitute for a user flow: the flow
       under test — select, hide, restore, trash — is driven entirely by real

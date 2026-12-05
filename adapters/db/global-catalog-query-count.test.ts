@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogFolder } from '@core/domain/index.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
 import { observeSqliteQueries, type CapturedStatement } from './test-support/sqlite-queries.js';
 
 const queries: CapturedStatement[] = [];
@@ -33,7 +33,7 @@ const small = folderOf('01', 'drive-small');
 const large = folderOf('02', 'drive-large');
 
 const fill = async (
-  store: InstanceType<typeof SqlJsGlobalCatalogStore>,
+  store: InstanceType<typeof SqliteGlobalCatalogStore>,
   folder: CatalogFolder,
   fileCount: number,
 ): Promise<void> => {
@@ -82,7 +82,7 @@ describe('listFolderRecords query count', () => {
 
   it('costs the same number of queries for a 10-file folder and a 500-file one', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     await fill(store, small, 10);
     await fill(store, large, 500);
 
@@ -106,7 +106,7 @@ describe('listFolderRecords query count', () => {
 
   it('loads all requested analyzed file locations in one query', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     await fill(store, small, 10);
 
     queries.length = 0;

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
 import {
   libraryCollection,
   processVideoPipeline,
@@ -58,7 +58,7 @@ const tempHome = async (): Promise<string> => {
   return root;
 };
 
-const makeDeps = async (): Promise<ProcessDeps & { fs: InMemoryFileSystem; globalCatalog: SqlJsGlobalCatalogStore }> => {
+const makeDeps = async (): Promise<ProcessDeps & { fs: InMemoryFileSystem; globalCatalog: SqliteGlobalCatalogStore }> => {
   const fs = new InMemoryFileSystem('/work');
   fs.addFile(videoPath, {
     size: 1000,
@@ -80,7 +80,7 @@ const makeDeps = async (): Promise<ProcessDeps & { fs: InMemoryFileSystem; globa
     transcriber: new InMemoryTranscriber(fs),
     analyzer: new InMemoryAnalyzer(),
     spendLedger: new InMemorySpendLedger(),
-    globalCatalog: new SqlJsGlobalCatalogStore({ homeDirectory: home }),
+    globalCatalog: new SqliteGlobalCatalogStore({ homeDirectory: home }),
   };
 };
 

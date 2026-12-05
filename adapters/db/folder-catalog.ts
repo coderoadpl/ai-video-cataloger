@@ -69,7 +69,7 @@ type FolderDrizzle = SqliteDatabase<typeof schema>;
 type CatalogAccess<T> = { kind: 'read'; missing: T } | { kind: 'write' };
 type DetachedCatalog = { kind: 'memory'; client: SqliteClient } | { kind: 'copy'; directory: string; filePath: string };
 
-export interface SqlJsAdapterOptions {
+export interface SqliteAdapterOptions {
   homeDirectory?: string | undefined;
 }
 
@@ -109,7 +109,7 @@ const cancelledError = (): CatalogAppError =>
   new CatalogAppError(appError('processing_error', JOB_CANCELLED_ERROR_MESSAGE));
 
 interface CachedCatalog {
-  repository: SqlJsCatalogRepository;
+  repository: SqliteCatalogRepository;
   leases: number;
 }
 
@@ -117,7 +117,7 @@ type OpenOutcome = { kind: 'opened'; repository: CatalogRepository | null } | { 
 
 export const CATALOG_LEASE_WAIT_TIMEOUT_MS = 30_000;
 
-export class SqlJsCatalogRepositoryFactory implements CatalogRepositoryFactory {
+export class SqliteCatalogRepositoryFactory implements CatalogRepositoryFactory {
   private readonly opened = new Map<string, CachedCatalog>();
   private readonly maxOpen: number;
   private readonly waitTimeoutMs: number;
@@ -208,7 +208,7 @@ export class SqlJsCatalogRepositoryFactory implements CatalogRepositoryFactory {
         if (!closed.ok) return closed;
         this.opened.delete(idle[0]);
       }
-      const repository = new SqlJsCatalogRepository(databasePath);
+      const repository = new SqliteCatalogRepository(databasePath);
       try {
         repository.initialize();
       } catch (cause) {
@@ -285,7 +285,7 @@ class CatalogLease implements CatalogRepository {
 }
 
 export class JsonConfigStore implements ConfigStore {
-  constructor(private readonly options: SqlJsAdapterOptions = {}) {}
+  constructor(private readonly options: SqliteAdapterOptions = {}) {}
 
   async get(scope: ConfigScope, key: ConfigKey): Promise<Result<string | null, AppError>> {
     const values = await this.read(scope);
@@ -335,7 +335,7 @@ export class JsonConfigStore implements ConfigStore {
   }
 }
 
-class SqlJsCatalogRepository implements CatalogRepository {
+class SqliteCatalogRepository implements CatalogRepository {
   private closed = false;
   private schemaReady = false;
   private detached: DetachedCatalog | null = null;
@@ -624,7 +624,7 @@ const catalogDatabasePath = (folder: string): string =>
 const configPath = (root: string): string =>
   path.join(root, dbDirectoryName, configFileName);
 
-const scopeRoot = (scope: ConfigScope, options: SqlJsAdapterOptions): string => {
+const scopeRoot = (scope: ConfigScope, options: SqliteAdapterOptions): string => {
   if (scope.kind === 'folder') return path.resolve(scope.folder);
   return options.homeDirectory ?? homedir();
 };

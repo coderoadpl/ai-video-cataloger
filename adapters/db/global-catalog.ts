@@ -115,7 +115,7 @@ import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAuto
 import { closeHomeDatabase, ensureHomeDatabase, type HomeDatabaseConnection } from './home-database.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
 import { countTerm } from './search-score.js';
-import { acquireSnapshotLease } from './sql-js.js';
+import { acquireSnapshotLease } from './folder-catalog.js';
 import {
   checkpointSqlite, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue,
 } from './sqlite-client.js';
@@ -154,7 +154,7 @@ export interface GlobalCatalogAdapterOptions {
   onPersist?: (() => void) | undefined;
 }
 
-export class SqlJsGlobalCatalogStore implements GlobalCatalogStore {
+export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   private readonly filePath: string;
   private readonly lockMode: 'none' | 'lazy' | 'eager';
   private readonly lock: HomeLock;

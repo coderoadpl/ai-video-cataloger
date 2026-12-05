@@ -7,7 +7,7 @@ import path from 'node:path';
 import { openReadOnlyDatabase, sqliteSidecarPaths, verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
 import { describe, expect, it } from 'vitest';
 
-import { PHOTOS_SCHEMA_VERSION, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { PHOTOS_SCHEMA_VERSION, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { InProcessJobsPort } from '@adapters/jobs/index.js';
 import {
@@ -617,8 +617,8 @@ const createCatalogHome = async (label: string, configMarker: string): Promise<{
   home: string;
   mediaRoot: string;
   fs: NodeFileSystemPort;
-  globalCatalog: SqlJsGlobalCatalogStore;
-  photos: SqlJsPhotosStore;
+  globalCatalog: SqliteGlobalCatalogStore;
+  photos: SqlitePhotosStore;
 }> => {
   const home = await mkdtemp(path.join(tmpdir(), `avc-restore-${label}-`));
   const appRoot = path.join(home, '.ai-video-cataloger');
@@ -632,8 +632,8 @@ const createCatalogHome = async (label: string, configMarker: string): Promise<{
     home,
     mediaRoot,
     fs,
-    globalCatalog: new SqlJsGlobalCatalogStore({ homeDirectory: home }),
-    photos: new SqlJsPhotosStore({ homeDirectory: home }),
+    globalCatalog: new SqliteGlobalCatalogStore({ homeDirectory: home }),
+    photos: new SqlitePhotosStore({ homeDirectory: home }),
   };
 };
 
@@ -683,7 +683,7 @@ const expectCatalogCounts = async (
   home: string,
   expected: { folders: number; files: number },
 ): Promise<void> => {
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   const counts = await store.counts();
   expect(counts).toEqual(ok(expect.objectContaining(expected)));
   await store.dispose();

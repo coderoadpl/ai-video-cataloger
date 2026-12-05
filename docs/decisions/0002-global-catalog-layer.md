@@ -7,7 +7,7 @@ implementation · Amended 2026-07-27 with §(f) read-only folders
 
 Today the working store is per-folder: each folder holds
 `{folder}/.ai-video-cataloger/catalog.db` (a SQLite file) plus `config.json`,
-opened through `SqlJsCatalogRepositoryFactory` (`adapters/db/sql-js.ts`) keyed
+opened through `SqliteCatalogRepositoryFactory` (`adapters/db/folder-catalog.ts`) keyed
 by resolved folder path. This is the "sidecar-canonical" model recorded in
 `docs/architecture.md` Delta 3: the database that travels with the media is the
 source of truth. It works for the v1 process/scan flow but does not support the
@@ -143,17 +143,12 @@ canonical store, so nothing about a drive pass needs the folder to be writable.
 Every write into the folder is therefore optional and degrades instead of
 failing the pass.
 
-- **Catalog open never writes eagerly.** `openSqlJsDatabase`
-  (`adapters/db/sql-js.ts`) does not create `{folder}/.ai-video-cataloger/` and
-  does not persist an empty database as a side effect of opening. It loads the
-  bytes of an existing `catalog.db` when one is there, starts empty when not,
-  and treats an `EACCES`/`EROFS`/`EPERM` on the write probe as **degraded**: the
-  repository stays in memory for the process lifetime and every later persist is
-  a no-op rather than a throw. `CatalogRepository.writable()`
-  (`core/server/ports.ts`) exposes that state so use-cases can branch on it
-  instead of discovering it through an exception. Writability is decided once per
-  repository open and cached with that handle. Eviction closes the handle; opening
-  the folder again probes writability anew and can re-enter degraded mode.
+- **Catalog open never writes eagerly.** `SqliteCatalogRepositoryFactory.open`
+  (`adapters/db/folder-catalog.ts`) does not create `{folder}/.ai-video-cataloger/`
+  or persist an empty database on open. The repository uses a private copy or
+  an in-memory database for unwritable media, as specified by
+  [ADR-0022](0022-native-sqlite-wal.md) D6–D7. `CatalogRepository.writable()`
+  (`core/server/ports.ts`) exposes whether writes persist to the folder.
 - **Identity.** With no marker file writable, `resolveFolderIdentity`
   (`core/server/usecases/folder-identity.ts`) falls back to the deterministic
   path-derived id `path-<fnv1a32-hex>`, which is stable for as long as the folder

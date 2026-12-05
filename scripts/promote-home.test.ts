@@ -14,7 +14,7 @@ import {
   InMemoryMedia,
   InMemoryPhotosStore,
 } from '../test/server/usecases/test-fakes.js';
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '../adapters/db/index.js';
 import { openHomeDatabase, openReadOnlyDatabase } from '../adapters/db/sqlite-client.js';
 import { NodeFileSystemPort } from '../adapters/fs/index.js';
 
@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 const seedCatalog = async (homeDirectory: string): Promise<void> => {
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory });
   await store.upsertFolder({
     folderId: 'folder-1',
     currentPath: '/videos',
@@ -47,7 +47,7 @@ const seedCatalog = async (homeDirectory: string): Promise<void> => {
   await store.dispose();
 };
 
-const buildFacesDeps = (globalCatalog: SqlJsGlobalCatalogStore): FacesDeps => {
+const buildFacesDeps = (globalCatalog: SqliteGlobalCatalogStore): FacesDeps => {
   const downloads = new InMemoryDownloads();
   downloads.downloadedArtifacts.add('face-detector/yunet-2023mar');
   downloads.downloadedArtifacts.add('face-embedder/sface-2021dec');
@@ -124,7 +124,7 @@ describe('promote-home run()', () => {
     const source = scratchDir();
     const target = scratchDir();
     await seedCatalog(source);
-    const photos = new SqlJsPhotosStore({ homeDirectory: owner === 'source' ? source : target });
+    const photos = new SqlitePhotosStore({ homeDirectory: owner === 'source' ? source : target });
     try {
       expect((await photos.upsertFolder({
         folderId: 'path-photos',
@@ -216,7 +216,7 @@ describe('promote-home run()', () => {
     const source = scratchDir();
     const target = scratchDir();
     await seedCatalog(source);
-    const sourcePhotosStore = new SqlJsPhotosStore({ homeDirectory: source });
+    const sourcePhotosStore = new SqlitePhotosStore({ homeDirectory: source });
     await sourcePhotosStore.upsertFolder({
       folderId: 'photo-folder-1',
       currentPath: '/photos',
@@ -248,7 +248,7 @@ describe('promote-home run()', () => {
     const staleAnchoredCropPath = '/some/unrelated/old-home/.ai-video-cataloger/faces/obs/fp1/fp1-000.jpg';
     writeFileSync(path.join(sourceCropDir, 'fp1-000.jpg'), 'crop-bytes');
 
-    const seedingStore = new SqlJsGlobalCatalogStore({ homeDirectory: source });
+    const seedingStore = new SqliteGlobalCatalogStore({ homeDirectory: source });
     await seedingStore.upsertPerson({
       personId: 'person-1',
       displayName: 'Someone',
@@ -275,7 +275,7 @@ describe('promote-home run()', () => {
     const result = await run(['--source', source, '--target', target, '--yes']);
     expect(result.code).toBe(0);
 
-    const promotedStore = new SqlJsGlobalCatalogStore({ homeDirectory: target });
+    const promotedStore = new SqliteGlobalCatalogStore({ homeDirectory: target });
     const deps = buildFacesDeps(promotedStore);
     await deps.config.set({ kind: 'home' }, 'faces_enabled', 'true');
     const facesResult = await facesPeople(deps);

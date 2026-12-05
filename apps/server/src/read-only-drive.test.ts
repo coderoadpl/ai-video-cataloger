@@ -33,8 +33,8 @@ const SEARCH_EMPTY_FILTERS: SearchFiltersInput = {
   hasGps: null,
   folderId: null,
 };
-import { SqlJsCatalogRepositoryFactory, JsonConfigStore } from '@adapters/db/sql-js.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqliteCatalogRepositoryFactory, JsonConfigStore } from '@adapters/db/folder-catalog.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
 import { FfmpegMediaAdapter } from '@adapters/ffmpeg/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { scaledTimeout } from '../../../test/helpers/gate-timeout.js';
@@ -127,13 +127,13 @@ describe('drive run over a write-protected folder with the real adapter stack', 
       folder,
       analyzer,
       deps: {
-        catalogs: new SqlJsCatalogRepositoryFactory(),
+        catalogs: new SqliteCatalogRepositoryFactory(),
         config: new JsonConfigStore({ homeDirectory: home }),
         fs: new NodeFileSystemPort({ workingDirectory: root, homeDirectory: home }),
         media: new FfmpegMediaAdapter(),
         transcriber: new UnusedTranscriber(),
         analyzer,
-        globalCatalog: new SqlJsGlobalCatalogStore({ homeDirectory: home }),
+        globalCatalog: new SqliteGlobalCatalogStore({ homeDirectory: home }),
       },
     };
   };

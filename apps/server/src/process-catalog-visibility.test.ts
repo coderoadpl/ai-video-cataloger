@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
 import { API_ROUTES, looseEnvelopeSchema, processCompletedOutputSchema } from '@core/contract/index.js';
 import { ok } from '@core/domain/index.js';
 
@@ -31,7 +31,7 @@ describe('a single-file GUI analyze is findable in the same session, over the re
       (config) => {
         const deps: AppDeps = createInMemoryDeps(config);
         deps.fs = fs;
-        deps.globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'gui', lockMode: 'lazy' });
+        deps.globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home, processName: 'gui', lockMode: 'lazy' });
         deps.media.dependencies = () => Promise.resolve(ok([]));
         deps.media.extractFrames = async (input) => {
           const ensured = await fs.ensureDirectory(input.outputDirectory);

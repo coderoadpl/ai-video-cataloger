@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { InProcessJobsPort } from '@adapters/jobs/index.js';
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import {
   BACKUP_ENCRYPTION_KEY_ACCOUNT,
   appError,
@@ -557,7 +557,7 @@ const createFixture = async (destination = new MemoryBackupDestination()): Promi
   writeFileSync(path.join(appRoot, 'config.json'), '{"backup_enabled":true}\n');
   writeFileSync(path.join(mediaRoot, '.ai-video-cataloger', 'config.json'), '{}\n');
   writeFileSync(path.join(appRoot, 'photo-artifacts', 'proxies', 'photo.jpg'), 'proxy');
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
   await globalCatalog.upsertFolder({
     folderId: '22222222-2222-4222-8222-222222222222',
     currentPath: mediaRoot,
@@ -565,7 +565,7 @@ const createFixture = async (destination = new MemoryBackupDestination()): Promi
     firstSeenAt: '2026-09-02T12:00:00.000Z',
     lastSeenAt: '2026-09-02T12:00:00.000Z',
   });
-  const photos = new SqlJsPhotosStore({ homeDirectory: home });
+  const photos = new SqlitePhotosStore({ homeDirectory: home });
   await photos.upsertFolder({
     folderId: 'path-aaaaaaaa',
     currentPath: mediaRoot,

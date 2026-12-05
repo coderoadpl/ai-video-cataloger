@@ -2,7 +2,7 @@ import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
-import { SqlJsGlobalCatalogStore } from '@adapters/db/index.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/index.js';
 import { derivedFolderId, type AppError, type Result } from '@core/domain/index.js';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 
@@ -20,7 +20,7 @@ const seedCatalogVideo = async (folder: string, home: string): Promise<{ fingerp
   const fingerprint = 'fp-cli-trash-dry-run';
   const folderId = derivedFolderId(folder);
   const fs = new NodeFileSystemPort({ workingDirectory: folder, homeDirectory: home });
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   requiredValue(await store.upsertFolder({
     folderId,
     currentPath: folder,
@@ -84,7 +84,7 @@ describe('library commands', () => {
       expect(result.exitCode).toBe(0);
       expect(findEvent(events, 'completed')?.data).toMatchObject({ kind: 'plan', total: 1 });
       expect(existsSync(fixture.videoPath)).toBe(true);
-      const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+      const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
       expect(requiredValue(await store.getFile(fixture.fingerprint))?.fingerprint).toBe(fixture.fingerprint);
       requiredValue(await store.dispose());
     } finally {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../../adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '../../adapters/db/index.js';
 import { openReadOnlyDatabase } from '../../adapters/db/sqlite-client.js';
 import { derivedFolderId, type AppError, type Result } from '../../core/domain/index.js';
 import { REAL_JPEG_RED_LARGE } from '../fixtures/real-jpegs.js';
@@ -94,8 +94,8 @@ const seedCatalog = async (workdir: string): Promise<SeededLibrary> => {
   const cropPath = join(homeDirectory, '.ai-video-cataloger', 'faces', 'obs', videoSoloFingerprint, 'crop.jpg');
   for (const artifactPath of [videoSidecarFrame, videoLooseFrame, videoThumb, photoThumb, cropPath]) writeArtifact(artifactPath);
 
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory });
-  const photos = new SqlJsPhotosStore({ homeDirectory });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory });
+  const photos = new SqlitePhotosStore({ homeDirectory });
   try {
     expectResult(await globalCatalog.upsertFolder({
       folderId,

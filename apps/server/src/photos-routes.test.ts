@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { SqlJsPhotosStore } from '@adapters/db/index.js';
+import { SqlitePhotosStore } from '@adapters/db/index.js';
 
 import { buildApp } from './app.js';
 import type { AppDeps } from './composition.js';
@@ -329,7 +329,7 @@ describe('photos routes', () => {
 
   it('flushes a variant select to photos.db without an explicit dispose', async () => {
     const home = await mkdtemp(path.join(tmpdir(), 'avc-photos-durability-'));
-    const realPhotos = new SqlJsPhotosStore({ homeDirectory: home });
+    const realPhotos = new SqlitePhotosStore({ homeDirectory: home });
     const fingerprint = 'ph_0000000000000002';
     const now = '2026-01-01T00:00:00.000Z';
     await realPhotos.upsertFolder({
@@ -393,7 +393,7 @@ describe('photos routes', () => {
     });
     expect(selected.status).toBe(200);
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = new SqlitePhotosStore({ homeDirectory: home });
     const persisted = await reopened.getPhoto(fingerprint);
     expect(persisted.ok && persisted.value?.selectedConfigId).toBeNull();
   });

@@ -81,7 +81,7 @@ import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAuto
 import { closeHomeDatabase, ensureHomeDatabase, type HomeDatabaseConnection } from './home-database.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
 import { countTerm } from './search-score.js';
-import { acquireSnapshotLease } from './sql-js.js';
+import { acquireSnapshotLease } from './folder-catalog.js';
 import { checkpointSqlite, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue } from './sqlite-client.js';
 import { drizzleSqlite, type SqliteDatabase } from './sqlite-drizzle.js';
 import { normalizeStoredTagNames } from './tag-normalization-migration.js';
@@ -109,7 +109,7 @@ export interface PhotosAdapterOptions {
   onPersist?: (() => void) | undefined;
 }
 
-export class SqlJsPhotosStore implements PhotosStore {
+export class SqlitePhotosStore implements PhotosStore {
   private readonly filePath: string;
   private readonly lockMode: NonNullable<PhotosAdapterOptions['lockMode']>;
   private readonly lock: HomeLock;

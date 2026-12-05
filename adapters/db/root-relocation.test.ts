@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { derivedFolderId, type AppError, type Result } from '@core/domain/index.js';
 import type { PhotoRecord, RootRelocationInput } from '@core/server/ports.js';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
-import { SqlJsPhotosStore } from './photos-store.js';
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
+import { SqlitePhotosStore } from './photos-store.js';
 
 const OLD_ROOT = '/Volumes/test-drive';
 const NEW_ROOT = '/Volumes/fixture-drive';
@@ -85,8 +85,8 @@ afterEach(async () => {
   await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-describe('SqlJsGlobalCatalogStore root relocation', () => {
-  const seed = async (store: SqlJsGlobalCatalogStore, folderPath: string, fingerprint: string): Promise<string> => {
+describe('SqliteGlobalCatalogStore root relocation', () => {
+  const seed = async (store: SqliteGlobalCatalogStore, folderPath: string, fingerprint: string): Promise<string> => {
     const folderId = derivedFolderId(folderPath);
     value(await store.upsertFolder({ folderId, currentPath: folderPath, displayName: path.basename(folderPath), firstSeenAt: now, lastSeenAt: now }));
     value(await store.upsertFile({
@@ -116,7 +116,7 @@ describe('SqlJsGlobalCatalogStore root relocation', () => {
 
   it('moves folder ids, file references, drive runs and grid thumbnail paths in one rewrite', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     const oldId = await seed(store, `${OLD_ROOT}/trip`, 'fp-trip');
     const lookalikeId = await seed(store, LOOKALIKE_ROOT, 'fp-other');
     value(await store.setFolderDefaultVariant(oldId, 'cfg_000000000001'));
@@ -151,7 +151,7 @@ describe('SqlJsGlobalCatalogStore root relocation', () => {
     expect(value(await store.relocateRoot(input))).toEqual({ folders: 1, files: 1, driveRuns: 1, gridThumbnails: 1 });
     value(await store.dispose());
 
-    const reopened = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const reopened = new SqliteGlobalCatalogStore({ homeDirectory: home });
     expect(value(await reopened.getFolder(oldId))).toBeNull();
     expect(value(await reopened.getFolder(newId))).toMatchObject({ currentPath: `${NEW_ROOT}/trip`, displayName: 'trip' });
     expect(value(await reopened.getFolderDefaultConfigId(newId))).toBe('cfg_000000000001');
@@ -166,8 +166,8 @@ describe('SqlJsGlobalCatalogStore root relocation', () => {
   });
 });
 
-describe('SqlJsPhotosStore root relocation', () => {
-  const seed = async (store: SqlJsPhotosStore, folderPath: string, fingerprint: string): Promise<string> => {
+describe('SqlitePhotosStore root relocation', () => {
+  const seed = async (store: SqlitePhotosStore, folderPath: string, fingerprint: string): Promise<string> => {
     const folderId = derivedFolderId(folderPath);
     const photoPath = `${folderPath}/IMG_0001.jpg`;
     value(await store.upsertFolder({
@@ -185,7 +185,7 @@ describe('SqlJsPhotosStore root relocation', () => {
 
   it('rewrites folders, representative paths, sightings and runs under the old root only', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = new SqlitePhotosStore({ homeDirectory: home });
     const oldId = await seed(store, `${OLD_ROOT}/2024`, 'ph_1');
     const lookalikeId = await seed(store, `${LOOKALIKE_ROOT}/2024`, 'ph_2');
     value(await store.startPhotoRun({
@@ -205,7 +205,7 @@ describe('SqlJsPhotosStore root relocation', () => {
     expect(value(await store.relocateRoot(input))).toEqual({ folders: 1, photos: 1, paths: 1, runs: 1 });
     value(await store.dispose());
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = new SqlitePhotosStore({ homeDirectory: home });
     expect(value(await reopened.getFolder(oldId))).toBeNull();
     expect(value(await reopened.getFolder(newId))?.currentPath).toBe(`${NEW_ROOT}/2024`);
     expect(value(await reopened.getPhoto('ph_1'))).toMatchObject({ folderId: newId, currentPath: `${NEW_ROOT}/2024/IMG_0001.jpg` });
@@ -220,7 +220,7 @@ describe('SqlJsPhotosStore root relocation', () => {
 
   it('reports a sighting whose rewritten path already exists for the same content', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = new SqlitePhotosStore({ homeDirectory: home });
     const folderId = await seed(store, `${OLD_ROOT}/2024`, 'ph_1');
     value(await store.upsertSighting({
       fingerprint: 'ph_1',
@@ -237,7 +237,7 @@ describe('SqlJsPhotosStore root relocation', () => {
 
   it('rewrites representative paths and sightings stored in NFD under an NFC root', async () => {
     const home = await tempHome();
-    const seeded = new SqlJsPhotosStore({ homeDirectory: home });
+    const seeded = new SqlitePhotosStore({ homeDirectory: home });
     const oldId = await seed(seeded, `${NFC_ROOT}/trip`, 'ph_1');
     value(await seeded.startPhotoRun({
       runId: 'run-1', root: NFC_ROOT, stage: 'scan', startedAt: now, finishedAt: now, filesTotal: 1, filesDone: 1,
@@ -250,7 +250,7 @@ describe('SqlJsPhotosStore root relocation', () => {
       ['UPDATE photo_paths SET current_path = ?', [`${NFD_ROOT}/trip/IMG_0001.jpg`]],
       ['UPDATE photo_runs SET root = ?', [NFD_ROOT]],
     ]);
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = new SqlitePhotosStore({ homeDirectory: home });
     const newId = derivedFolderId(`${NEW_ROOT}/trip`);
 
     expect(value(await store.rootRelocationStats(NFC_ROOT, NEW_ROOT))).toEqual({ photos: 1, paths: 1, runs: 1, pathCollisions: [] });
@@ -262,7 +262,7 @@ describe('SqlJsPhotosStore root relocation', () => {
     }))).toEqual({ folders: 1, photos: 1, paths: 1, runs: 1 });
     value(await store.dispose());
 
-    const reopened = new SqlJsPhotosStore({ homeDirectory: home });
+    const reopened = new SqlitePhotosStore({ homeDirectory: home });
     expect(value(await reopened.getPhoto('ph_1'))).toMatchObject({ folderId: newId, currentPath: `${NEW_ROOT}/trip/IMG_0001.jpg` });
     expect(value(await reopened.listSightings('ph_1'))).toEqual([
       expect.objectContaining({ folderId: newId, currentPath: `${NEW_ROOT}/trip/IMG_0001.jpg` }),
@@ -273,7 +273,7 @@ describe('SqlJsPhotosStore root relocation', () => {
 
   it('reports a collision between an NFD sighting and an existing NFD target path', async () => {
     const home = await tempHome();
-    const seeded = new SqlJsPhotosStore({ homeDirectory: home });
+    const seeded = new SqlitePhotosStore({ homeDirectory: home });
     const folderId = await seed(seeded, `${OLD_ROOT}/Å`, 'ph_1');
     value(await seeded.upsertSighting({
       fingerprint: 'ph_1',
@@ -287,7 +287,7 @@ describe('SqlJsPhotosStore root relocation', () => {
     rewriteStoredPaths(seeded.databasePath(), [
       ['UPDATE photo_paths SET current_path = ? WHERE current_path = ?', [`${NEW_ROOT}/Å/IMG_0001.jpg`.normalize('NFD'), `${NEW_ROOT}/Å/IMG_0001.jpg`]],
     ]);
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = new SqlitePhotosStore({ homeDirectory: home });
 
     expect(value(await store.rootRelocationStats(OLD_ROOT, NEW_ROOT)).pathCollisions).toEqual([`${OLD_ROOT}/Å/IMG_0001.jpg`]);
     value(await store.dispose());
@@ -297,8 +297,8 @@ describe('SqlJsPhotosStore root relocation', () => {
 describe('read-only use of a missing database', () => {
   it('leaves no catalog or photos database behind after listing and disposing', async () => {
     const home = await tempHome();
-    const catalog = new SqlJsGlobalCatalogStore({ homeDirectory: home, processName: 'cli' });
-    const photos = new SqlJsPhotosStore({ homeDirectory: home, processName: 'cli' });
+    const catalog = new SqliteGlobalCatalogStore({ homeDirectory: home, processName: 'cli' });
+    const photos = new SqlitePhotosStore({ homeDirectory: home, processName: 'cli' });
 
     expect(value(await catalog.listFolders())).toEqual([]);
     expect(value(await catalog.rootRelocationStats({ fromRoot: OLD_ROOT, toRoot: NEW_ROOT, folders: [], pathPrefixes: [] })))

@@ -16,7 +16,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { GLOBAL_CATALOG_SCHEMA_VERSION } from '@core/domain/index.js';
-import { PHOTOS_SCHEMA_VERSION, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { PHOTOS_SCHEMA_VERSION, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import { copySqliteDatabase, openReadOnlyDatabase, sqliteSidecarPaths } from '@adapters/db/sqlite-client.js';
 
 import {
@@ -106,7 +106,7 @@ const inspectViaScratchCopy = async (
       if (version > supportedGlobalCatalogSchemaVersion) {
         catalog = { exists: true, schemaVersion: version, counts: { folders: 0, files: 0, analyses: 0 } };
       } else {
-        const store = new SqlJsGlobalCatalogStore({ homeDirectory: scratch });
+        const store = new SqliteGlobalCatalogStore({ homeDirectory: scratch });
         const counts = await store.counts();
         await store.dispose();
         if (!counts.ok) throw new Error(`could not read catalog.db under ${homeDirectory}: ${counts.error.message}`);
@@ -123,7 +123,7 @@ const inspectViaScratchCopy = async (
       if (version > supportedPhotosSchemaVersion) {
         photos = { exists: true, schemaVersion: version, photos: 0 };
       } else {
-        const store = new SqlJsPhotosStore({ homeDirectory: scratch });
+        const store = new SqlitePhotosStore({ homeDirectory: scratch });
         const counts = await store.counts(null);
         await store.dispose();
         if (!counts.ok) throw new Error(`could not read photos.db under ${homeDirectory}: ${counts.error.message}`);

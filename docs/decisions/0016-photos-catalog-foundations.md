@@ -31,9 +31,9 @@ before any of that code could be written.
   folders never duplicate their proxy, and Wave 1 writes nothing under any
   photo folder at all — a read-only-root probe enforces this from day one.
 - **A shared `HomeLock`** (`adapters/db/home-lock.ts`), extracted from
-  `SqlJsGlobalCatalogStore`'s previously-private, per-instance lock methods:
+  `SqliteGlobalCatalogStore`'s previously-private, per-instance lock methods:
   one process-wide lock owner with a single lease counter, injected into both
-  `SqlJsGlobalCatalogStore` and `SqlJsPhotosStore`. Two stores sharing one
+  `SqliteGlobalCatalogStore` and `SqlitePhotosStore`. Two stores sharing one
   lock file with independent per-instance lease counts was a confirmed
   corruption path once a second store existed in the same process.
 - **`catalog.db` schema V11** adds a single `media` column

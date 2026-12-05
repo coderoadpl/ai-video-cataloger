@@ -21,7 +21,7 @@ import {
 
 import type { CatalogSearchFilters } from '@core/server/ports.js';
 
-import { SqlJsGlobalCatalogStore, type GlobalCatalogAdapterOptions } from './global-catalog.js';
+import { SqliteGlobalCatalogStore, type GlobalCatalogAdapterOptions } from './global-catalog.js';
 import { SqliteClient, openHomeDatabase, openReadOnlyDatabase } from './sqlite-client.js';
 import {
   createGlobalCatalogSchemaSqlV1,
@@ -40,10 +40,10 @@ import {
 import { failCheckpoints } from './test-support/sqlite-queries.js';
 
 const tempRoots: string[] = [];
-const stores: SqlJsGlobalCatalogStore[] = [];
+const stores: SqliteGlobalCatalogStore[] = [];
 
-const createStore = (options: GlobalCatalogAdapterOptions): SqlJsGlobalCatalogStore => {
-  const store = new SqlJsGlobalCatalogStore(options);
+const createStore = (options: GlobalCatalogAdapterOptions): SqliteGlobalCatalogStore => {
+  const store = new SqliteGlobalCatalogStore(options);
   stores.push(store);
   return store;
 };
@@ -105,7 +105,7 @@ const file: CatalogFile = {
   place: null,
 };
 
-describe('SqlJsGlobalCatalogStore', () => {
+describe('SqliteGlobalCatalogStore', () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -1040,8 +1040,8 @@ describe('SqlJsGlobalCatalogStore', () => {
     const home = await tempHome();
     const storeModule = new URL('./global-catalog.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
-      import { SqlJsGlobalCatalogStore } from ${JSON.stringify(storeModule)};
-      const store = new SqlJsGlobalCatalogStore({ homeDirectory: process.argv[1] });
+      import { SqliteGlobalCatalogStore } from ${JSON.stringify(storeModule)};
+      const store = new SqliteGlobalCatalogStore({ homeDirectory: process.argv[1] });
       const folder = await store.upsertFolder(${JSON.stringify(folder)});
       if (!folder.ok) throw new Error(folder.error.message);
       const file = await store.upsertFile(${JSON.stringify(file)});
@@ -3087,7 +3087,7 @@ describe('SqlJsGlobalCatalogStore', () => {
   });
 });
 
-describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
+describe('SqliteGlobalCatalogStore search filters (Library spec 1)', () => {
   afterEach(async () => {
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
@@ -3325,7 +3325,7 @@ describe('SqlJsGlobalCatalogStore search filters (Library spec 1)', () => {
   });
 });
 
-describe('SqlJsGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
+describe('SqliteGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
   afterEach(async () => {
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
@@ -3496,7 +3496,7 @@ describe('SqlJsGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
   });
 });
 
-describe('SqlJsGlobalCatalogStore listPeopleForFile', () => {
+describe('SqliteGlobalCatalogStore listPeopleForFile', () => {
   afterEach(async () => {
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;

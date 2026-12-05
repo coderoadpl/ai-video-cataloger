@@ -7,12 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { configSchema, type Video } from '@core/domain/index.js';
 
-import { JsonConfigStore, SqlJsCatalogRepositoryFactory } from './sql-js.js';
+import { JsonConfigStore, SqliteCatalogRepositoryFactory } from './folder-catalog.js';
 import * as sqlite from './sqlite-client.js';
 
 const tempRoots: string[] = [];
 
-describe('SqlJsCatalogRepositoryFactory', () => {
+describe('SqliteCatalogRepositoryFactory', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
@@ -20,7 +20,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
   });
 
   it('CP-09 bounds the cache, protects leases, and closes handles on disposal', async () => {
-    const factory = new SqlJsCatalogRepositoryFactory({ maxOpen: 1, waitTimeoutMs: 20 });
+    const factory = new SqliteCatalogRepositoryFactory({ maxOpen: 1, waitTimeoutMs: 20 });
     const first = await factory.open(await tempRoot());
     if (!first.ok) throw new Error(first.error.message);
     const nextFolder = await tempRoot();
@@ -34,7 +34,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
   });
 
   it('NEW-03 waits for an idle lease instead of failing an open at capacity', async () => {
-    const factory = new SqlJsCatalogRepositoryFactory({ maxOpen: 2 });
+    const factory = new SqliteCatalogRepositoryFactory({ maxOpen: 2 });
     const held = [];
     for (const folder of [await tempRoot(), await tempRoot()]) {
       const opened = await factory.open(folder);
@@ -54,7 +54,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
   });
 
   it('NEW-03 serves nine concurrent folder opens through an eight-entry cache', async () => {
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const folders = [];
     for (let index = 0; index < 9; index += 1) folders.push(await tempRoot());
     const completed: string[] = [];
@@ -70,7 +70,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('CP-09 evicts a released repository after a locked write without persisting the failed row', async () => {
     const folder = await tempRoot();
-    const factory = new SqlJsCatalogRepositoryFactory({ maxOpen: 1 });
+    const factory = new SqliteCatalogRepositoryFactory({ maxOpen: 1 });
     const first = await factory.open(folder);
     if (!first.ok) throw new Error(first.error.message);
     expect(await first.value.clearVideos()).toEqual({ ok: true, value: { cleared: 0 } });
@@ -99,7 +99,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('openIfExists never creates a catalog database for an uncataloged folder', async () => {
     const folder = await tempRoot();
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.openIfExists(folder);
     if (!opened.ok) throw new Error(opened.error.message);
 
@@ -109,12 +109,12 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('openIfExists returns the repository once a catalog database already exists', async () => {
     const folder = await tempRoot();
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const opened = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
     const created = await opened.value.createVideo(videoInput(folder));
     if (!created.ok) throw new Error(created.error.message);
 
-    const reopened = await new SqlJsCatalogRepositoryFactory().openIfExists(folder);
+    const reopened = await new SqliteCatalogRepositoryFactory().openIfExists(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
     if (reopened.value === null) throw new Error('expected an existing repository');
     const videos = await reopened.value.listVideos();
@@ -124,7 +124,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('does not create a database directory or file on open or read', async () => {
     const folder = await tempRoot();
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
 
@@ -138,7 +138,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('closes the native connections and recreates the schema after the database disappears', async () => {
     const folder = await tempRoot();
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
     const databasePath = opened.value.databasePath();
@@ -166,7 +166,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     const root = await tempRoot();
     const folder = path.join(root, 'media');
     await mkdir(folder);
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
     await rm(folder, { recursive: true });
@@ -180,7 +180,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('creates a fresh catalog database in rollback-journal mode and persists writes to disk', async () => {
     const folder = await tempRoot();
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
 
@@ -194,7 +194,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     expect((await readFile(databasePath)).subarray(18, 20)).toEqual(Buffer.from([1, 1]));
     expect(await readdir(path.dirname(databasePath))).toEqual(['catalog.db']);
 
-    const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const reopened = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
     const videos = await reopened.value.listVideos();
     if (!videos.ok) throw new Error(videos.error.message);
@@ -211,7 +211,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('persists update, clear, and reset mutations after each write', async () => {
     const folder = await tempRoot();
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const opened = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
     const created = await opened.value.createVideo(videoInput(folder));
     if (!created.ok) throw new Error(created.error.message);
@@ -224,7 +224,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     expect(reset.value?.after.status).toBe('pending');
     expect(reset.value?.after.errorMessage).toBeNull();
 
-    const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const reopened = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
     const listed = await reopened.value.listVideos();
     if (!listed.ok) throw new Error(listed.error.message);
@@ -234,7 +234,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     if (!cleared.ok) throw new Error(cleared.error.message);
     expect(cleared.value.cleared).toBe(1);
 
-    const afterClear = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const afterClear = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!afterClear.ok) throw new Error(afterClear.error.message);
     const empty = await afterClear.value.listVideos();
     if (!empty.ok) throw new Error(empty.error.message);
@@ -243,8 +243,8 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('sees commits in both directions between two already leased repositories', async () => {
     const folder = await tempRoot();
-    const factoryA = new SqlJsCatalogRepositoryFactory();
-    const factoryB = new SqlJsCatalogRepositoryFactory();
+    const factoryA = new SqliteCatalogRepositoryFactory();
+    const factoryB = new SqliteCatalogRepositoryFactory();
     const openedA = await factoryA.open(folder);
     const openedB = await factoryB.open(folder);
     if (!openedA.ok) throw new Error(openedA.error.message);
@@ -274,7 +274,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     const aliasRoot = await tempRoot();
     const alias = path.join(aliasRoot, 'folder-alias');
     await symlink(folder, alias, 'dir');
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
 
     const direct = await factory.open(folder);
     const linked = await factory.open(alias);
@@ -291,7 +291,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
 
   it('rolls back a failed native insert even when SQLite leaves partial statement changes', async () => {
     const folder = await tempRoot();
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
     const first = await opened.value.createVideo(videoInput(folder));
@@ -316,7 +316,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     });
     expect(failed).toMatchObject({ ok: false, error: { code: 'internal' } });
 
-    const reopened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const reopened = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!reopened.ok) throw new Error(reopened.error.message);
     expect(await reopened.value.listVideos()).toEqual({ ok: true, value: [first.value] });
   });
@@ -325,7 +325,7 @@ describe('SqlJsCatalogRepositoryFactory', () => {
     const folder = await tempRoot();
     await createOldCodePathDatabase(folder);
 
-    const opened = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const opened = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
     const found = await opened.value.findVideoByPath(path.join(folder, 'old.mp4'));
     if (!found.ok) throw new Error(found.error.message);
@@ -536,7 +536,7 @@ const oldSchemaStatements = async (): Promise<string[]> => {
   return statements;
 };
 
-describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
+describe('SqliteCatalogRepositoryFactory over a read-only folder', () => {
   const readOnlyRoots: string[] = [];
   const restricted: string[] = [];
 
@@ -562,7 +562,7 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
   it('CP-09 re-probes writability after eviction', async () => {
     const folder = await readOnlyRoot();
     const otherFolder = await readOnlyRoot();
-    const factory = new SqlJsCatalogRepositoryFactory({ maxOpen: 1 });
+    const factory = new SqliteCatalogRepositoryFactory({ maxOpen: 1 });
     const first = await factory.open(folder);
     if (!first.ok) throw new Error(first.error.message);
     expect(first.value.writable()).toBe(true);
@@ -582,7 +582,7 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     const folder = await readOnlyRoot();
     await denyWrites(folder);
 
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     const opened = await factory.open(folder);
     if (!opened.ok) throw new Error(opened.error.message);
 
@@ -602,7 +602,7 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
 
   it('uses and disposes a private copy without changing the original file or leaving sidecars', async () => {
     const folder = await readOnlyRoot();
-    const seeded = await new SqlJsCatalogRepositoryFactory().open(folder);
+    const seeded = await new SqliteCatalogRepositoryFactory().open(folder);
     if (!seeded.ok) throw new Error(seeded.error.message);
     const created = await seeded.value.createVideo(videoInput(folder));
     if (!created.ok) throw new Error(created.error.message);
@@ -614,7 +614,7 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     await denyWrites(folder);
 
     const copy = vi.spyOn(sqlite, 'copySqliteDatabase');
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     try {
       const reopened = await factory.open(folder);
       if (!reopened.ok) throw new Error(reopened.error.message);
@@ -644,7 +644,7 @@ describe('SqlJsCatalogRepositoryFactory over a read-only folder', () => {
     const directory = path.join(folder, '.ai-video-cataloger');
     const databasePath = path.join(directory, 'catalog.db');
     const source = sqlite.openHomeDatabase(databasePath);
-    const factory = new SqlJsCatalogRepositoryFactory();
+    const factory = new SqliteCatalogRepositoryFactory();
     try {
       source.run("UPDATE videos SET status = 'pending'");
       expect(existsSync(`${databasePath}-wal`)).toBe(true);

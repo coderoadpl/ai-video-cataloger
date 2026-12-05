@@ -13,9 +13,9 @@ import { JsonCredentialsStore, KeychainCredentialsStore, NdjsonMigrationLog } fr
 import {
   HomeLock,
   JsonConfigStore,
-  SqlJsCatalogRepositoryFactory,
-  SqlJsGlobalCatalogStore,
-  SqlJsPhotosStore,
+  SqliteCatalogRepositoryFactory,
+  SqliteGlobalCatalogStore,
+  SqlitePhotosStore,
 } from '@adapters/db/index.js';
 import { ExifrExifAdapter } from '@adapters/exif/index.js';
 import { NodeCliPathAdapter } from '@adapters/cli-path/index.js';
@@ -230,13 +230,13 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
     lockMode: config.catalogLockMode ?? 'lazy',
   });
   const resolvedHomeDirectory = homeDirectory ?? homedir();
-  const globalCatalog = new SqlJsGlobalCatalogStore({
+  const globalCatalog = new SqliteGlobalCatalogStore({
     homeDirectory,
     lock: catalogLock,
     processName: config.processName ?? 'cli',
     lockMode: config.catalogLockMode ?? 'lazy',
   });
-  const photos = new SqlJsPhotosStore({
+  const photos = new SqlitePhotosStore({
     homeDirectory,
     lock: catalogLock,
     processName: config.processName ?? 'cli',
@@ -272,7 +272,7 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
   return {
     version: config.version ?? packageJson.version,
     cliPath: new NodeCliPathAdapter({ commandName: CLI_COMMAND_NAME, ownedInstallPaths: CLI_OWNED_INSTALL_PATHS }),
-    catalogs: new SqlJsCatalogRepositoryFactory(),
+    catalogs: new SqliteCatalogRepositoryFactory(),
     globalCatalog,
     photos,
     photoMedia: new SipsPhotoMediaAdapter(),

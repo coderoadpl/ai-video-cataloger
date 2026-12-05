@@ -25,16 +25,16 @@ import {
 } from '../../test/server/usecases/test-fakes.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
-import { SqlJsPhotosStore, type PhotosAdapterOptions } from './photos-store.js';
+import { SqlitePhotosStore, type PhotosAdapterOptions } from './photos-store.js';
 import { PHOTOS_SCHEMA_VERSION } from './photos-schema.js';
 import { SqliteClient, openReadOnlyDatabase } from './sqlite-client.js';
 import { failCheckpoints } from './test-support/sqlite-queries.js';
 
 const tempRoots: string[] = [];
-const stores: SqlJsPhotosStore[] = [];
+const stores: SqlitePhotosStore[] = [];
 
-const createStore = (options: PhotosAdapterOptions): SqlJsPhotosStore => {
-  const store = new SqlJsPhotosStore(options);
+const createStore = (options: PhotosAdapterOptions): SqlitePhotosStore => {
+  const store = new SqlitePhotosStore(options);
   stores.push(store);
   return store;
 };
@@ -135,7 +135,7 @@ const run = (overrides: Partial<PhotoRunRecord> = {}): PhotoRunRecord => ({
   ...overrides,
 });
 
-describe('SqlJsPhotosStore', () => {
+describe('SqlitePhotosStore', () => {
   it('declares every index required for query planning at 50k rows', async () => {
     const home = await tempHome();
     const store = createStore({ homeDirectory: home });
@@ -731,7 +731,7 @@ describe('SqlJsPhotosStore', () => {
   });
 
   describe('photo face index state', () => {
-    const seedProxied = async (store: SqlJsPhotosStore): Promise<void> => {
+    const seedProxied = async (store: SqlitePhotosStore): Promise<void> => {
       await store.upsertFolder(folder);
       await store.upsertPhoto(photo({ proxyState: 'done' }));
       await store.upsertSighting(sighting());
@@ -1314,7 +1314,7 @@ describe('SqlJsPhotosStore', () => {
     client.close();
   });
 
-  const analysisInput = (overrides: Partial<Parameters<SqlJsPhotosStore['recordPhotoAnalysis']>[0]> = {}) => ({
+  const analysisInput = (overrides: Partial<Parameters<SqlitePhotosStore['recordPhotoAnalysis']>[0]> = {}) => ({
     fingerprint: photo().fingerprint,
     configId: 'cfg_aaaaaaaaaaaa',
     description: 'a red bicycle leaning against a brick wall',

@@ -7,10 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GLOBAL_CATALOG_SCHEMA_VERSION, type CatalogFolder } from '@core/domain/index.js';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
 import { PHOTOS_SCHEMA_VERSION } from './photos-schema.js';
-import { SqlJsPhotosStore } from './photos-store.js';
-import { SNAPSHOT_LEASE_TIMEOUT_MS } from './sql-js.js';
+import { SqlitePhotosStore } from './photos-store.js';
+import { SNAPSHOT_LEASE_TIMEOUT_MS } from './folder-catalog.js';
 
 const roots: string[] = [];
 
@@ -28,7 +28,7 @@ afterEach(async () => {
 describe('backup database snapshots', () => {
   it('exports 25 recent global-catalog mutations into an integrity-checked snapshot', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     const target = path.join(home, 'staging', 'catalog.db');
     for (let index = 0; index < 25; index += 1) {
       expect((await store.upsertFolder(folder(index))).ok).toBe(true);
@@ -61,7 +61,7 @@ describe('backup database snapshots', () => {
       startedAt: '2026-09-02T12:00:00.000Z',
       hostname: hostname(),
     })}\n`);
-    const store = new SqlJsGlobalCatalogStore({
+    const store = new SqliteGlobalCatalogStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => writerAlive,
@@ -79,7 +79,7 @@ describe('backup database snapshots', () => {
     vi.useFakeTimers();
     const home = await tempHome();
     await writeForeignLock(home);
-    const store = new SqlJsGlobalCatalogStore({
+    const store = new SqliteGlobalCatalogStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -95,7 +95,7 @@ describe('backup database snapshots', () => {
     vi.useFakeTimers();
     const home = await tempHome();
     await writeForeignLock(home);
-    const store = new SqlJsPhotosStore({
+    const store = new SqlitePhotosStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -111,7 +111,7 @@ describe('backup database snapshots', () => {
 
   it('exports the photos database through the same snapshot contract', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = new SqlitePhotosStore({ homeDirectory: home });
     await store.upsertFolder({
       folderId: 'path-aaaaaaaa',
       currentPath: '/media/photos',

@@ -1145,7 +1145,7 @@ analyzed-only would make an unanalyzed photo unreachable from the UI. Verified
 in `core/server/usecases/collection.test.ts` (a
 scanned-not-analyzed photo is absent from the feed and does not count toward
 `photoTotal`; an analyzed one is present) and against the real
-`SqlJsPhotosStore` in `apps/server/src/collection-real-stores.test.ts`.
+`SqlitePhotosStore` in `apps/server/src/collection-real-stores.test.ts`.
 
 `PhotosStore.collectionPage` (`adapters/db/photos-store.ts`) is SQL-pushed
 and variant-aware exactly like `searchPhotos`: it reads `photo_search_documents`,

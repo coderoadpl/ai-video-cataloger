@@ -99,7 +99,7 @@ in the database into JS and uses the `idx_photo_paths_path` range instead.
 ### 1b. Locking — shared home-lock owner — DECIDED
 
 The advisory `catalog.lock` currently lives inside
-`SqlJsGlobalCatalogStore` as **instance** state: `heldLock` + `leaseCount`
+`SqliteGlobalCatalogStore` as **instance** state: `heldLock` + `leaseCount`
 per store object, and `releaseWriteLock()` unlinks the lock file when *that
 instance's* lease count reaches zero (`adapters/db/global-catalog.ts`,
 `takeWriteLock`/`releaseWriteLock`). Same-pid re-entry is adopted (EEXIST →
@@ -112,8 +112,8 @@ B4).
 Decision: **one process-wide lock owner, shared by injection.** A
 `HomeLock` object (extracted from the current private lock methods into
 `adapters/db/home-lock.ts`) owns `lockPath`, `heldLock`, the exit handler
-and a **single lease counter**; both `SqlJsGlobalCatalogStore` and
-`SqlJsPhotosStore` receive the same instance from the composition root and
+and a **single lease counter**; both `SqliteGlobalCatalogStore` and
+`SqlitePhotosStore` receive the same instance from the composition root and
 delegate `takeWriteLock` / `acquireLease` / `releaseLease` /
 `releaseWriteLock` / `snapshot` to it. The file is unlinked only when the
 *global* lease count is zero. Two lock files with an acquisition order were

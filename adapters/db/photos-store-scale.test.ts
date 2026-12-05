@@ -6,14 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PhotoFolderRecord, PhotoRecord, PhotoSightingRecord } from '@core/server/index.js';
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
-import { SqlJsPhotosStore } from './photos-store.js';
+import { SqlitePhotosStore } from './photos-store.js';
 import { observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
 
 const statements: CapturedStatement[] = [];
-const stores: SqlJsPhotosStore[] = [];
+const stores: SqlitePhotosStore[] = [];
 
-const createStore = (home: string): SqlJsPhotosStore => {
-  const store = new SqlJsPhotosStore({ homeDirectory: home });
+const createStore = (home: string): SqlitePhotosStore => {
+  const store = new SqlitePhotosStore({ homeDirectory: home });
   stores.push(store);
   return store;
 };
@@ -96,7 +96,7 @@ const sightingOf = (photo: PhotoRecord): PhotoSightingRecord => ({
 });
 
 const seed = async (
-  store: InstanceType<typeof SqlJsPhotosStore>,
+  store: InstanceType<typeof SqlitePhotosStore>,
   folder: PhotoFolderRecord,
   count: number,
 ): Promise<void> => {

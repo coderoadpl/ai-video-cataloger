@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogFile, CatalogFolder, FaceObservation, Person } from '@core/domain/index.js';
 import type { CatalogSearchFilters } from '@core/server/ports.js';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
-import { SqlJsPhotosStore } from './photos-store.js';
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
+import { SqlitePhotosStore } from './photos-store.js';
 import { observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
 
 const captured: { statements: CapturedStatement[] } = { statements: [] };
@@ -15,7 +15,7 @@ const captured: { statements: CapturedStatement[] } = { statements: [] };
 beforeEach(() => observeSqliteQueries(captured.statements));
 
 const tempRoots: string[] = [];
-const stores: (SqlJsGlobalCatalogStore | SqlJsPhotosStore)[] = [];
+const stores: (SqliteGlobalCatalogStore | SqlitePhotosStore)[] = [];
 
 const tempHome = async (): Promise<string> => {
   const home = await mkdtemp(path.join(tmpdir(), 'avc-faces-plan-'));
@@ -108,7 +108,7 @@ const lastSelect = (needle: string): CapturedStatement => {
 describe('face-filtered read paths', () => {
   it('answers a person-filtered catalog search through the covering person and fingerprint index', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     stores.push(store);
     await store.upsertFolder(folder);
     await store.upsertPerson(person);
@@ -142,7 +142,7 @@ describe('face-filtered read paths', () => {
 
   it('binds a person fingerprint allow list as one parameter instead of one per file', async () => {
     const home = await tempHome();
-    const photos = new SqlJsPhotosStore({ homeDirectory: home });
+    const photos = new SqlitePhotosStore({ homeDirectory: home });
     stores.push(photos);
     expect((await photos.upsertFolder({
       folderId: 'path-plan',
