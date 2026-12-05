@@ -154,11 +154,15 @@ describe('connections and durability', () => {
     expect(home.journalMode).toBe('wal');
     expect(folder.journalMode).toBe('delete');
     expect(connect(openHomeDatabase(':memory:')).journalMode).toBe('memory');
-    expect(home.exec('PRAGMA synchronous; PRAGMA temp_store; PRAGMA cache_size; PRAGMA busy_timeout')
-      .map((result) => result.values)).toEqual([[[1]], [[2]], [[-32768]], [[2000]]]);
+    expect(home.exec('PRAGMA synchronous; PRAGMA temp_store; PRAGMA cache_size')
+      .map((result) => result.values)).toEqual([[[1]], [[2]], [[-32768]]]);
     expect(folder.exec('PRAGMA synchronous')[0]?.values).toEqual([[2]]);
     const readonly = connect(openReadOnlyDatabase(folderPath));
     const memory = connect(openMemoryDatabase());
+    for (const db of [home, folder, readonly]) {
+      expect(db.exec('PRAGMA busy_timeout')[0]?.values).toEqual([[2000]]);
+    }
+    expect(memory.exec('PRAGMA busy_timeout')[0]?.values).toEqual([[0]]);
     for (const db of [home, folder, readonly, memory]) {
       expect(db.exec('PRAGMA foreign_keys; SELECT "literal" AS value').map((result) => result.values))
         .toEqual([[[0]], [['literal']]]);

@@ -121,13 +121,15 @@ lint rules as the rest of the tree (no casts, no `any`, no non-null assertions).
 foreign-key enforcement off and double-quoted string literals accepted, exactly
 as under `sql.js`: the schemas declare foreign keys that were never enforced,
 and turning enforcement on is a data migration of its own, outside this change.
+Every file-backed connection, including read-only connections, opens with a
+2,000 ms busy timeout before issuing any statements.
 The full-text index stays FTS4 (ADR-0002 §a): existing files hold FTS4 tables
 and older builds must keep opening them.
 
 **D5 — Home databases run in WAL.** `catalog.db` and `photos.db` in the app's
 home directory are opened once per process and kept open, with
-`journal_mode = WAL`, `synchronous = NORMAL`, a busy timeout, an in-memory temp
-store and a bounded page cache. If the journal mode cannot be changed the store
+`journal_mode = WAL`, `synchronous = NORMAL`, an in-memory temp store and a
+bounded page cache. If the journal mode cannot be changed the store
 proceeds in the mode the database reports. Consequences inside the stores:
 
 - A write is durable against a process crash at commit. Every top-level write

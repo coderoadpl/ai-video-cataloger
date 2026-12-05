@@ -5,6 +5,7 @@ import type * as sqlite from 'node:sqlite';
 import { z } from 'zod';
 
 const experimentalWarning = 'SQLite is an experimental feature and might change at any time';
+const fileBusyTimeoutMs = 2000;
 let sqliteModule: typeof sqlite | undefined;
 
 const loadSqlite = (): typeof sqlite => {
@@ -154,6 +155,7 @@ export class SqliteClient {
     const { DatabaseSync } = loadSqlite();
     this.database = new DatabaseSync(path, {
       readOnly,
+      timeout: path === ':memory:' ? 0 : fileBusyTimeoutMs,
       enableForeignKeyConstraints: false,
       enableDoubleQuotedStringLiterals: true,
     });
@@ -251,7 +253,6 @@ const sqlitePrimaryErrorCode = (error: unknown): number | undefined => {
 const isBusyCode = (code: number | undefined): boolean => code === sqliteBusy || code === sqliteLocked;
 
 export const openHomeDatabase = (path: string, beforeJournalChange?: (client: SqliteClient) => void): SqliteClient => openConfigured(path, (client) => {
-  client.run('PRAGMA busy_timeout = 2000');
   beforeJournalChange?.(client);
   try {
     client.run('PRAGMA journal_mode = WAL');
