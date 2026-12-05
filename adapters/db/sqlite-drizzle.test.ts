@@ -23,7 +23,7 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-it('runs inserts, mapped selects, updates and deletes with sql.js result shapes', () => {
+it('runs inserts, mapped selects, updates and deletes with compatible SQLite result shapes', () => {
   const logQuery = vi.fn();
   const db: SqliteDatabase<typeof schema> = drizzleSqlite(client, { schema, logger: { logQuery } });
   expect(db.insert(config).values([{ key: 'first', value: '01' }, { key: 'second', value: '02' }]).run()).toBeUndefined();

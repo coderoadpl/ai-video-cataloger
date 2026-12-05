@@ -88,7 +88,7 @@ const ADR_CLAIMS: readonly AdrClaim[] = [
       if (!/USING\s+fts4/i.test(read(CATALOG_SCHEMA)))
         return `${CATALOG_SCHEMA} no longer declares the full-text index with USING fts4.`;
       if (/fts5/i.test(read(CATALOG_SCHEMA)))
-        return `${CATALOG_SCHEMA} references fts5, but the bundled sql.js ships FTS4 only (ADR-0002 §a).`;
+        return `${CATALOG_SCHEMA} references fts5, but the catalog must retain FTS4 compatibility (ADR-0002 §a).`;
       return null;
     },
   },

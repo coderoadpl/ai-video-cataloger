@@ -172,11 +172,6 @@ const NATIVE_ASSETS: readonly NativeAsset[] = [
         'bin/napi-v6/darwin/arm64/onnxruntime_binding.node',
       ),
   },
-  {
-    label: 'sql.js wasm',
-    mode: 'readable',
-    resolve: () => join(dirname(require.resolve('sql.js')), 'sql-wasm.wasm'),
-  },
 ];
 
 const nativeAssetProblem = (asset: NativeAsset): string | null => {

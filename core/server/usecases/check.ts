@@ -43,6 +43,9 @@ export const checkNestedDatabases = async (
 
 const OWN_CATALOG_ARTIFACT_NAMES: ReadonlySet<string> = new Set([
   'catalog.db',
+  'catalog.db-wal',
+  'catalog.db-shm',
+  'catalog.db-journal',
   'catalog.ndjson',
   'config.json',
   'artifacts',

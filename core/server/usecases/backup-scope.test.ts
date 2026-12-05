@@ -62,6 +62,9 @@ const fixtureFileSystem = (): InMemoryFileSystem => {
   fs.addFile('/workspace/.ai-video-cataloger/photo-artifacts/thumbs/photo.grid.jpg', { content: 'thumb' });
   fs.addFile('/workspace/.ai-video-cataloger/photo-artifacts/thumbs/write.tmp', { content: 'temp' });
   fs.addFile('/workspace/.ai-video-cataloger/read-only-folders/folder-1/frames/frame.jpg', { content: 'frame' });
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    fs.addFile(`/workspace/.ai-video-cataloger/read-only-folders/folder-1/catalog.db${suffix}`, { content: 'sidecar' });
+  }
   fs.addFile('/workspace/.ai-video-cataloger/spend-ledger.ndjson', { content: 'spend' });
   return fs;
 };

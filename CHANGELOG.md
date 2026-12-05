@@ -23,6 +23,11 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - The global and photos catalogs use the built-in SQLite driver in WAL mode; `-wal` and `-shm` sidecars can appear beside `catalog.db` and `photos.db` while the app runs.
 - Per-folder video catalogs are created only on the first write and hold no open database handle between operations, so they do not prevent ejecting removable media.
+- The doctor command reports that the catalog database and SQLite runtime opened.
+
+### Removed
+
+- The sql.js WebAssembly asset is no longer packaged.
 
 ## [0.6.43] - 2026-10-29
 

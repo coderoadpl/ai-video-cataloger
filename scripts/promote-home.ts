@@ -43,7 +43,10 @@ const catalogEntriesOf = (homeDirectory: string): readonly string[] => {
 
 const fingerprintOf = (filePath: string): string => {
   const stats = statSync(filePath);
-  return `${String(stats.size)}:${String(stats.mtimeMs)}`;
+  const main = `${String(stats.size)}:${String(stats.mtimeMs)}`;
+  const wal = statSync(`${filePath}-wal`, { throwIfNoEntry: false });
+  if (wal === undefined || wal.size === 0) return main;
+  return `${main}|wal:${String(wal.size)}:${String(wal.mtimeMs)}`;
 };
 
 const promotedMarkerSchema = z.object({

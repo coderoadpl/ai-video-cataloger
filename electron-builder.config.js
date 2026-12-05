@@ -17,7 +17,6 @@ const config = {
     'node_modules/@ffprobe-installer/ffprobe/package.json',
     'node_modules/@ffprobe-installer/darwin-arm64/ffprobe',
     'node_modules/@ffprobe-installer/darwin-arm64/package.json',
-    'node_modules/sql.js/dist/sql-wasm.wasm',
     'node_modules/onnxruntime-node/dist/**/*',
     'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*',
     'node_modules/onnxruntime-node/package.json',
@@ -29,7 +28,6 @@ const config = {
   asarUnpack: [
     'node_modules/ffmpeg-static/ffmpeg',
     'node_modules/@ffprobe-installer/darwin-arm64/ffprobe',
-    'node_modules/sql.js/dist/sql-wasm.wasm',
     'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*',
     'node_modules/onnxruntime-common/**/*',
   ],

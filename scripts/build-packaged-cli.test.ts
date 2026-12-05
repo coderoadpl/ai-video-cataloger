@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { copyFile, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,9 +80,10 @@ describe('packaged CLI bundle', () => {
     stagedDir = await realpath(await mkdtemp(path.join(tmpdir(), 'avc-packaged-cli-')));
     home = await realpath(await mkdtemp(path.join(tmpdir(), 'avc-packaged-cli-home-')));
     folder = await realpath(await mkdtemp(path.join(tmpdir(), 'avc-packaged-cli-folder-')));
-    for (const asset of ['index.js', 'package.json', 'sql-wasm.wasm']) {
-      await copyFile(path.join(rootDir, 'dist/cli', asset), path.join(stagedDir, asset));
-    }
+    const output = path.join(rootDir, 'dist/cli');
+    const assets = (await readdir(output)).sort();
+    expect(assets).toEqual(['index.js', 'package.json']);
+    for (const asset of assets) await copyFile(path.join(output, asset), path.join(stagedDir, asset));
   }, 120_000);
 
   afterAll(async () => {

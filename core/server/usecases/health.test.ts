@@ -52,6 +52,7 @@ describe('checkReady', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value).toMatchObject({ status: 'ok', version: '1.2.3' });
+    expect(result.value.checks[0]).toMatchObject({ name: 'catalog', detail: 'Catalog database and SQLite runtime opened' });
     expect(result.value.checks.every((check) => check.ok)).toBe(true);
     expect(result.value.checks.map((check) => check.name)).toEqual(['catalog', 'lock', 'provider_config']);
   });
@@ -70,7 +71,7 @@ describe('checkReady', () => {
 
   it('returns unavailable when the catalog cannot open', async () => {
     const result = await checkReady(readyDeps({
-      counts: { ok: false, error: { code: 'read_error', message: 'wasm failed to load' } },
+      counts: { ok: false, error: { code: 'read_error', message: 'SQLite database failed to open' } },
     }));
     expect(result).toMatchObject({ ok: false, error: { code: 'unavailable' } });
   });

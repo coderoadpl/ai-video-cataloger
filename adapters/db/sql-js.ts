@@ -13,10 +13,9 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
 import {
@@ -617,45 +616,6 @@ const isReadOnlyStorageError = (cause: unknown, directory: string): boolean => {
   const sqliteCode = sqlitePrimaryCode(cause);
   return (parsed.data?.code === 'ENOENT' || sqliteCode === SQLITE_READONLY || sqliteCode === SQLITE_CANTOPEN)
     && rejectsWrites(directory);
-};
-
-export const sqlJsWasmConfig = (): { locateFile: (file: string) => string } | undefined => {
-  const wasmPath = findSqlJsWasmPath();
-  return wasmPath === null ? undefined : { locateFile: () => wasmPath };
-};
-
-const findSqlJsWasmPath = (): string | null => {
-  const bundledPath = bundledSqlJsWasmPath();
-  if (bundledPath !== null) return bundledPath;
-  const packagedPath = packagedSqlJsWasmPath();
-  if (packagedPath !== null) return packagedPath;
-  try {
-    const require = createRequire(import.meta.url);
-    const modulePath = require.resolve('sql.js');
-    const moduleDirectory = path.dirname(modulePath);
-    const candidates = [
-      path.join(moduleDirectory, 'sql-wasm.wasm'),
-      path.join(moduleDirectory, 'dist', 'sql-wasm.wasm'),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? null;
-  } catch {
-    return null;
-  }
-};
-
-const packagedSqlJsWasmPath = (): string | null => {
-  const resourcesPath = process.resourcesPath;
-  if (typeof resourcesPath !== 'string' || resourcesPath.length === 0) return null;
-  const candidates = [
-    path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
-    path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', 'sql.js', 'sql-wasm.wasm'),
-  ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
-};
-
-const bundledSqlJsWasmPath = (): string | null => {
-  const candidate = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sql-wasm.wasm');
-  return existsSync(candidate) ? candidate : null;
 };
 
 const catalogDatabasePath = (folder: string): string =>

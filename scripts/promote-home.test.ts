@@ -15,7 +15,7 @@ import {
   InMemoryPhotosStore,
 } from '../test/server/usecases/test-fakes.js';
 import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../adapters/db/index.js';
-import { openReadOnlyDatabase } from '../adapters/db/sqlite-client.js';
+import { openHomeDatabase, openReadOnlyDatabase } from '../adapters/db/sqlite-client.js';
 import { NodeFileSystemPort } from '../adapters/fs/index.js';
 
 import { run } from './promote-home.js';
@@ -184,6 +184,32 @@ describe('promote-home run()', () => {
     const second = await run(['--source', source, '--target', target, '--yes']);
     expect(second.code).toBe(1);
     expect(second.output).toContain('already promoted');
+  });
+
+  it('re-promotes and copies a committed change that exists only in the source WAL', async () => {
+    const source = scratchDir();
+    const target = scratchDir();
+    await seedCatalog(source);
+    const args = ['--source', source, '--target', target, '--yes'];
+    expect(await run(args)).toMatchObject({ code: 0 });
+
+    const sourceDbPath = path.join(source, '.ai-video-cataloger', 'catalog.db');
+    const sourceDb = openHomeDatabase(sourceDbPath);
+    try {
+      const before = readFileSync(sourceDbPath);
+      sourceDb.run('UPDATE folders SET display_name = ? WHERE folder_id = ?', ['updated', 'folder-1']);
+      expect(readFileSync(sourceDbPath)).toEqual(before);
+      expect(await run(args)).toMatchObject({ code: 0 });
+
+      const targetDb = openReadOnlyDatabase(path.join(target, '.ai-video-cataloger', 'catalog.db'));
+      try {
+        expect(targetDb.exec('SELECT display_name FROM folders')[0]?.values).toEqual([['updated']]);
+      } finally {
+        targetDb.close();
+      }
+    } finally {
+      sourceDb.close();
+    }
   });
 
   it('refuses when both source and target have a photos.db, and touches nothing', async () => {

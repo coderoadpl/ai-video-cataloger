@@ -1,7 +1,6 @@
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -52,10 +51,6 @@ await writeFile(
 );
 await chmod(stagedEntry, 0o755);
 
-const require = createRequire(import.meta.url);
-const sqlJsWasmSource = path.join(path.dirname(require.resolve('sql.js')), 'sql-wasm.wasm');
-await copyFile(sqlJsWasmSource, path.join(stageDir, 'sql-wasm.wasm'));
-
 await verifyStagedCli(stageDir);
 
 async function verifyStagedCli(sourceDir) {
@@ -65,7 +60,7 @@ async function verifyStagedCli(sourceDir) {
   const home = await realpath(await mkdtemp(path.join(tmpdir(), 'avc-pkg-cli-home-')));
   const folder = await realpath(await mkdtemp(path.join(tmpdir(), 'avc-pkg-cli-folder-')));
   try {
-    for (const asset of ['index.js', 'package.json', 'sql-wasm.wasm']) {
+    for (const asset of ['index.js', 'package.json']) {
       await copyFile(path.join(sourceDir, asset), path.join(isolated, asset));
     }
     const PREREQUISITES_FAILED = 15;
