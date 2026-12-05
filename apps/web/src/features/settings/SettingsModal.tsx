@@ -22,6 +22,7 @@ import {
 } from '@mui/material';
 
 import { SliderField } from '../../components/ui/SliderField.js';
+import { FrameSamplingSettings } from './FrameSamplingSettings.js';
 import { SettingsBackupSection } from './SettingsBackupSection.js';
 import { SettingsAnalyzerSection } from './SettingsAnalyzerSection.js';
 import {
@@ -101,6 +102,7 @@ export const SettingsModal = ({ open, folder, onClose, onSaved, onRunWizard }: S
               tiers={settings.tiers}
               provider={draft.analyzer_provider}
               frameCount={draft.frames}
+              rateMaxFrames={draft.frames_mode === 'rate' ? draft.frames_rate.max : undefined}
               apiCredential={settings.apiCredential}
               onBackendChange={(backend) => patch({ analyzer_backend: backend })}
               onLocalModelChange={(tag) => patch({ local_model: tag })}
@@ -146,16 +148,12 @@ export const SettingsModal = ({ open, folder, onClose, onSaved, onRunWizard }: S
               </Box>
             ) : null}
 
-            <SliderField
-              label={dictionary.settingsModal.frameCount}
-              valueLabel={dictionary.settingsModal.frameCountValue(draft.frames)}
-              helper={dictionary.settingsModal.frameCountHelper}
-              testId="frames-slider"
-              min={1}
-              max={10}
-              step={1}
-              value={draft.frames}
-              onChange={(value) => patch({ frames: value })}
+            <FrameSamplingSettings
+              draft={draft}
+              intervalInput={settings.frameIntervalInput}
+              intervalInvalid={settings.isFrameIntervalInvalid}
+              onIntervalChange={settings.setFrameIntervalInput}
+              onChange={patch}
             />
 
             <SliderField

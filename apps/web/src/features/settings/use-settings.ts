@@ -18,7 +18,9 @@ import {
   draftFromEffective,
   formatBudgetInput,
   parseBudgetInput,
+  rateProfileFromInput,
   serializeValue,
+  settingsSaveKeys,
   type CredentialNotice,
   type LocalAiTier,
   type SettingsDraft,
@@ -43,6 +45,8 @@ export interface SettingsState {
   whisperApiCredential: string;
   budgetInput: string;
   isBudgetInvalid: boolean;
+  frameIntervalInput: string;
+  isFrameIntervalInvalid: boolean;
   monthlySpend: MonthlySpend | null;
   isForgettingCredential: boolean;
   forgetCredentialNotice: CredentialNotice | null;
@@ -50,6 +54,7 @@ export interface SettingsState {
   setApiCredential: (credential: string) => void;
   setWhisperApiCredential: (credential: string) => void;
   setBudgetInput: (raw: string) => void;
+  setFrameIntervalInput: (raw: string) => void;
   setDraft: (patch: Partial<SettingsDraft>) => void;
   save: () => void;
   reset: () => void;
@@ -83,6 +88,7 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
   const [apiCredential, setApiCredential] = useState('');
   const [whisperApiCredential, setWhisperApiCredential] = useState('');
   const [budgetInput, setBudgetInputState] = useState('');
+  const [frameIntervalInput, setFrameIntervalInput] = useState('');
   const [forgetCredentialNotice, setForgetCredentialNotice] = useState<CredentialNotice | null>(null);
 
   const data = configQuery.data;
@@ -94,6 +100,7 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
       setApiCredential('');
       setWhisperApiCredential('');
       setBudgetInputState('');
+      setFrameIntervalInput('');
       setForgetCredentialNotice(null);
       return;
     }
@@ -102,6 +109,7 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
     setDraftState(seeded);
     setOriginal(seeded);
     setBudgetInputState(formatBudgetInput(seeded.gemini_monthly_budget_usd));
+    setFrameIntervalInput(String(seeded.frames_rate.interval_seconds));
   }, [open, data, draft]);
 
   const setDraft = useCallback((patch: Partial<SettingsDraft>) => {
@@ -115,9 +123,22 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
     setDraft({ gemini_monthly_budget_usd: parsed.kind === 'empty' ? null : parsed.amountUsd });
   }, [setDraft]);
 
+  const changeFrameInterval = useCallback((raw: string) => {
+    setFrameIntervalInput(raw);
+    setDraftState((current) => {
+      if (current === null) return current;
+      const profile = rateProfileFromInput(current.frames_rate, raw);
+      return profile === null ? current : { ...current, frames_rate: profile };
+    });
+  }, []);
+
+  const isFrameIntervalInvalid = draft?.frames_mode === 'rate'
+    && rateProfileFromInput(draft.frames_rate, frameIntervalInput) === null;
+
   const reset = useCallback(() => {
     setDraftState(original);
     setBudgetInputState(original === null ? '' : formatBudgetInput(original.gemini_monthly_budget_usd));
+    setFrameIntervalInput(original === null ? '' : String(original.frames_rate.interval_seconds));
     setSaveError(null);
   }, [original]);
 
@@ -139,8 +160,8 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
   }, [credentialRef, deleteCredential, dictionary, queryClient, guard]);
 
   const save = useCallback(() => {
-    if (draft === null || original === null || folder === null) return;
-    const keys = changedKeys(draft, original);
+    if (draft === null || original === null || folder === null || isFrameIntervalInvalid) return;
+    const keys = settingsSaveKeys(draft, original);
     if (keys.length === 0 && apiCredential.length === 0 && whisperApiCredential.length === 0) return;
     void (async () => {
       setIsSaving(true);
@@ -152,13 +173,16 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
       let allOk = true;
       let savedCredentialBackend: CredentialsBackendStatus | null = null;
       const folderOverrides = data !== undefined && 'config' in data ? data.config : null;
+      let profileWriteFailed = false;
       for (const key of keys) {
+        if (key === 'frames_mode' && draft.frames_mode === 'rate' && profileWriteFailed) continue;
         try {
           await setConfig.mutateAsync({ key, value: serializeValue(draft, key) });
           if (folderOverrides !== null && folderOverrides[key] !== null) {
             await unsetConfig.mutateAsync({ folder, key });
           }
         } catch (error) {
+          if (key === 'frames_rate') profileWriteFailed = true;
           allOk = false;
           if (guard.isMounted()) setSaveError(apiErrorMessage(error, dictionary));
         }
@@ -210,6 +234,7 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
     dictionary,
     draft,
     folder,
+    isFrameIntervalInvalid,
     onSaved,
     original,
     queryClient,
@@ -236,7 +261,7 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
     retry: () => { void configQuery.refetch(); },
     draft,
     hasChanges,
-    canSave: hasChanges && !isBudgetInvalid,
+    canSave: hasChanges && !isBudgetInvalid && !isFrameIntervalInvalid,
     isSaving,
     isSaveSlow,
     tiers: requirementsQuery.data?.tiers ?? null,
@@ -244,6 +269,8 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
     whisperApiCredential,
     budgetInput,
     isBudgetInvalid,
+    frameIntervalInput,
+    isFrameIntervalInvalid,
     monthlySpend: indexStatusQuery.data?.currentMonthSpend ?? null,
     isForgettingCredential: deleteCredential.isPending,
     forgetCredentialNotice,
@@ -251,6 +278,7 @@ export const useSettings = ({ open, folder, onSaved }: UseSettingsOptions): Sett
     setApiCredential,
     setWhisperApiCredential,
     setBudgetInput,
+    setFrameIntervalInput: changeFrameInterval,
     setDraft,
     save,
     reset,

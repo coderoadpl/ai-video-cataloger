@@ -561,6 +561,115 @@ describe('process pipeline resume behavior', () => {
   });
 });
 
+describe('duration-based frame sampling', () => {
+  const input = { ...baseInput, skipRename: true, skipRenameExplicit: true, whisper: 'skip', whisperExplicit: true } as const;
+  const sourceProbes = (media: InMemoryMedia) => media.mediaProbeInputs.filter(({ videoPath: source }) => !source.endsWith('.jpg'));
+  const summaryPath = (configId: string): string => `/work/.ai-video-cataloger/variants/hash-clip/${configId}/summary.json`;
+
+  it.each([[120, 4], [24_000, 24]] as const)('uses the right count for duration %s with one probe', async (duration, count) => {
+    const deps = makeDeps();
+    const globalCatalog = new InMemoryGlobalCatalogStore();
+    deps.media.durations.set(videoPath, duration);
+    const result = await processVideoPipeline({ ...deps, globalCatalog }, { ...input, framesMode: 'rate' });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(sourceProbes(deps.media)).toEqual([{ videoPath }]);
+    expect(deps.media.frameInputs).toMatchObject([{ videoPath, frameCount: count, durationSeconds: duration }]);
+    expect(deps.analyzer.inputs[0]?.framePaths).toHaveLength(count);
+    expect(await globalCatalog.getFile('hash-clip')).toMatchObject({ ok: true, value: { durationS: duration } });
+    const summary = await deps.fs.readTextFile(summaryPath(result.value.configId));
+    expect(summary.ok && summary.value !== null && JSON.parse(summary.value)).toHaveProperty('frameCount', count);
+  });
+
+  it('records a failed rate probe on a new clip without extracting frames', async () => {
+    const deps = { ...makeDeps(), catalogs: new InMemoryCatalogs() };
+    const failure = appError('processing_error', 'Could not probe source');
+    deps.media.probeFailures.set(videoPath, failure);
+
+    expect(await processVideoPipeline(deps, { ...input, framesMode: 'rate' })).toEqual({ ok: false, error: failure });
+    expect(await deps.catalogs.repo('/work').findVideoByPath(videoPath)).toMatchObject({
+      ok: true, value: { status: 'error', errorMessage: failure.message },
+    });
+    expect(deps.media.frameInputs).toEqual([]);
+  });
+
+  it('records the extraction error when the rate probe cannot determine a duration', async () => {
+    const deps = { ...makeDeps(), catalogs: new InMemoryCatalogs() };
+    const failure = appError('processing_error', 'Could not determine video duration');
+    deps.media.durations.set(videoPath, null);
+    deps.media.frameFailures.set(videoPath, failure);
+
+    expect(await processVideoPipeline(deps, { ...input, framesMode: 'rate' })).toEqual({ ok: false, error: failure });
+    expect(sourceProbes(deps.media)).toEqual([{ videoPath }]);
+    expect(deps.media.frameInputs).toMatchObject([{ videoPath, durationSeconds: null }]);
+    expect(await deps.catalogs.repo('/work').findVideoByPath(videoPath)).toMatchObject({
+      ok: true, value: { status: 'error', errorMessage: failure.message },
+    });
+    expect(deps.analyzer.inputs).toEqual([]);
+  });
+
+  it('reuses the sampling probe after renaming the source to index its metadata', async () => {
+    const deps = { ...makeDeps(), globalCatalog: new InMemoryGlobalCatalogStore() };
+    deps.media.durations.set(videoPath, 120);
+    deps.media.dimensions.set(videoPath, { width: 1920, height: 1080 });
+    const result = await processVideoPipeline(deps, { ...input, skipRename: false, framesMode: 'rate' });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.path).not.toBe(videoPath);
+    expect(sourceProbes(deps.media)).toEqual([{ videoPath }]);
+    expect(await deps.globalCatalog.getFile('hash-clip')).toMatchObject({
+      ok: true, value: { durationS: 120, width: 1920, height: 1080 },
+    });
+  });
+
+  it('adds a rate variant, shares the fixed sample by count, and skips before probing', async () => {
+    const deps = { ...makeDeps(), globalCatalog: new InMemoryGlobalCatalogStore() };
+    await deps.config.set({ kind: 'home' }, 'frames_mode', 'rate');
+    deps.media.durations.set(videoPath, 120);
+    const fixed = await processVideoPipeline(deps, { ...input, frames: 4, framesExplicit: true });
+    if (!fixed.ok) throw new Error(fixed.error.message);
+    const fixedSummary = await deps.fs.readTextFile(summaryPath(fixed.value.configId));
+    expect(fixedSummary.ok && fixedSummary.value !== null && JSON.parse(fixedSummary.value)).not.toHaveProperty('frameCount');
+    expect(sourceProbes(deps.media)).toEqual([{ videoPath }]);
+    expect(deps.media.frameInputs[0]).not.toHaveProperty('durationSeconds');
+
+    const rate = await processVideoPipeline(deps, input);
+    if (!rate.ok) throw new Error(rate.error.message);
+    expect(rate.value.configId).not.toBe(fixed.value.configId);
+    expect(rate.value.selectedConfigId).toBe(fixed.value.configId);
+    expect(deps.analyzer.inputs.map((call) => call.framePaths.length)).toEqual([4, 4]);
+    expect(deps.media.frameInputs).toHaveLength(1);
+    expect(sourceProbes(deps.media)).toHaveLength(2);
+    expect(await deps.globalCatalog.listVariants('hash-clip')).toMatchObject({ ok: true, value: expect.arrayContaining([
+      expect.objectContaining({ configId: fixed.value.configId, descriptor: expect.objectContaining({ frames: 4 }) }),
+      expect.objectContaining({ configId: rate.value.configId, descriptor: expect.objectContaining({ frames_mode: 'rate' }) }),
+    ]) });
+
+    const probeFailure = appError('processing_error', 'Could not probe source');
+    deps.media.probeFailures.set(videoPath, probeFailure);
+    expect(await processVideoPipeline(deps, input)).toMatchObject({ ok: true, value: { configId: rate.value.configId } });
+    expect(sourceProbes(deps.media)).toHaveLength(2);
+    expect(await processVideoPipeline(deps, { ...input, force: true })).toEqual({ ok: false, error: probeFailure });
+    expect(sourceProbes(deps.media)).toHaveLength(3);
+    expect(deps.analyzer.inputs).toHaveLength(2);
+  });
+
+  it.each([false, true])('uses name-based outputs without variant addressing (global store: %s)', async (hasGlobal) => {
+    const deps = makeDeps();
+    deps.fs.addFile(videoPath, { size: 1000 });
+    deps.media.durations.set(videoPath, 120);
+    deps.media.frameLimits.set(videoPath, 2);
+    const processingDeps = hasGlobal ? { ...deps, globalCatalog: new InMemoryGlobalCatalogStore() } : deps;
+    const rateInput = { ...input, framesMode: 'rate' } as const;
+    const result = await processVideoPipeline(processingDeps, rateInput);
+    expect(result).toMatchObject({ ok: true, value: { status: 'completed' } });
+    expect(deps.media.frameInputs).toMatchObject([{ outputDirectory: '/work/frames/Clip One', frameCount: 4 }]);
+    expect(deps.analyzer.inputs[0]?.framePaths).toHaveLength(2);
+    expect(await deps.fs.isFile('/work/summaries/Clip One.json')).toEqual({ ok: true, value: true });
+    expect(await processVideoPipeline(processingDeps, rateInput)).toMatchObject({ ok: true, value: { status: 'completed' } });
+    expect(sourceProbes(deps.media)).toEqual([{ videoPath }]);
+    expect(deps.media.frameInputs).toHaveLength(1);
+  });
+});
+
 describe('process pipeline global catalog idempotency', () => {
   const folderId = '33333333-3333-4333-8333-333333333333';
 

@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 
 import type { scanVideoSchema, variantsListOutputSchema } from '@core/contract/index.js';
+import type { FrameRate } from '@core/domain/index.js';
 
 export type VariantsData = z.output<typeof variantsListOutputSchema>;
 export type VariantData = VariantsData['variants'][number];
@@ -17,7 +18,7 @@ export type VariantLabelCopy =
 export interface VariantLabelModel {
   readonly analyzer: string | null;
   readonly transcription: VariantLabelCopy;
-  readonly frames: number | null;
+  readonly frames: number | FrameRate | null;
 }
 
 export interface AnalysisPlan {
@@ -60,30 +61,31 @@ export const variantLabelModel = (
       frames: null,
     };
   }
+  const frames = descriptor.frames_mode === 'rate' ? descriptor.frames_rate ?? null : descriptor.frames ?? null;
   switch (descriptor.whisper_mode) {
     case 'local':
       return {
         analyzer: analyzerLabel(variant),
         transcription: { key: 'localTranscription', model: descriptor.whisper_model ?? null },
-        frames: descriptor.frames ?? null,
+        frames,
       };
     case 'api':
       return {
         analyzer: analyzerLabel(variant),
         transcription: { key: 'apiTranscription', model: descriptor.whisper_api_model ?? null },
-        frames: descriptor.frames ?? null,
+        frames,
       };
     case 'skip':
       return {
         analyzer: analyzerLabel(variant),
         transcription: { key: 'transcriptionSkipped' },
-        frames: descriptor.frames ?? null,
+        frames,
       };
     case undefined:
       return {
         analyzer: analyzerLabel(variant),
         transcription: { key: 'transcriptionSkipped' },
-        frames: descriptor.frames ?? null,
+        frames,
       };
   }
 };
@@ -114,7 +116,7 @@ export const resolvedPreviewVariant = (
 
 const framePaths = (variant: VariantData, selectedVideo: DetailsVideoData): string[] | null => {
   if (variant.selected) return selectedVideo.artifacts.framePaths;
-  const count = variant.descriptor?.frames;
+  const count = variant.descriptor?.frames_mode === 'rate' ? variant.frameCount : variant.descriptor?.frames;
   const directory = variant.artifacts.framesDirectory;
   if (count === undefined || directory === null) return null;
   const base = directory.replace(/[\\/]+$/, '');

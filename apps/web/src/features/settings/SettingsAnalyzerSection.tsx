@@ -64,6 +64,7 @@ interface SettingsAnalyzerSectionProps {
   tiers: LocalAiTier[] | null;
   provider: AnalyzerProviderConfig;
   frameCount: number;
+  rateMaxFrames?: number | undefined;
   apiCredential: string;
   onBackendChange: (backend: AnalyzerBackend) => void;
   onLocalModelChange: (tag: string) => void;
@@ -80,6 +81,7 @@ export const SettingsAnalyzerSection = ({
   tiers,
   provider,
   frameCount,
+  rateMaxFrames,
   apiCredential,
   onBackendChange,
   onLocalModelChange,
@@ -232,7 +234,11 @@ export const SettingsAnalyzerSection = ({
             onChange={(event) => onProviderChange(withOutputPrice(provider, event.target.value))}
           />
           <ApiCostNotice
-            estimatedCostUsd={apiCostSignal(provider, estimateApiTokens({ transcriptCharacters: 0, frameCount })).estimatedCostUsd}
+            estimatedCostUsd={apiCostSignal(provider, estimateApiTokens({
+              transcriptCharacters: 0,
+              frameCount: rateMaxFrames ?? frameCount,
+            })).estimatedCostUsd}
+            rateMaxFrames={rateMaxFrames}
             testId="api-cost-signal"
           />
         </Box>

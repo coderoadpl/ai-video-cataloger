@@ -27,9 +27,12 @@ export const variantLabelText = (model: VariantLabelModel, dictionary: Dictionar
     return `${dictionary.details.variants.translation} / ${modelName}`;
   }
   const analyzer = model.analyzer ?? dictionary.details.unknown;
+  const { variants } = dictionary.details;
   const frames = model.frames === null
-    ? dictionary.details.variants.noFrames
-    : dictionary.details.variants.frameCount(model.frames);
+    ? variants.noFrames
+    : typeof model.frames === 'number'
+      ? variants.frameCount(model.frames)
+      : variants.frameRate(model.frames.interval_seconds, model.frames.min, model.frames.max);
   return dictionary.details.variants.configuredLabel(
     analyzer,
     transcriptionLabel(model.transcription, dictionary),

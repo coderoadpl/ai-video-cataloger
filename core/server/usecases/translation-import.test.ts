@@ -99,6 +99,36 @@ const seed = async (
 };
 
 describe('importTranslationVariants', () => {
+  it('uses the rate source summary to copy frames without the source clip', async () => {
+    const store = new InMemoryGlobalCatalogStore();
+    const fs = new InMemoryFileSystem('/work');
+    const fingerprint = 'fp-rate-source';
+    await seed(store, fs, fingerprint, 'clip.mp4');
+    const descriptor = buildConfigDescriptor({ frames_mode: 'rate', output_language: 'en' }, 1);
+    const rateId = configId(descriptor);
+    await store.upsertVariant({ ...sourceVariant(fingerprint), configId: rateId, descriptor });
+    const root = { path: folderPath, catalogDirectory: fs.join(folderPath, '.ai-video-cataloger') };
+    const source = variantArtifactPaths(fs, root, fingerprint, descriptor, 12);
+    fs.addFile(source.summaryPath, { content: 'Rate summary' });
+    fs.addFile(source.summaryJsonPath, { content: JSON.stringify({
+      schemaVersion: 1, description: 'English source description', suggestedFilename: 'clip',
+      fullAnalysis: 'Rate source', analyzedAt: '2026-08-01T10:00:00.000Z', frameCount: 12,
+    }) });
+    if (source.framesDirectory === null) throw new Error('Expected a rate frame directory');
+    fs.addFile(fs.join(source.framesDirectory, 'frame-012.jpg'), { content: 'rate frame' });
+    const ndjsonPath = '/work/rate-source.ndjson';
+    fs.addFile(ndjsonPath, { content: JSON.stringify({ ...translationRow(fingerprint, 'Polski opis'), sourceConfigId: rateId }) });
+
+    const result = await importTranslationVariants({ globalCatalog: store, fs }, { ndjsonPath, dryRun: false, select: false });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value).toMatchObject({ created: 1, invalid: 0 });
+    const importedId = result.value.rows[0]?.configId;
+    if (importedId == null) throw new Error('Expected a translation variant');
+    const outputs = variantOutputPaths(fs, root, fingerprint, importedId);
+    expect(await fs.readTextFile(fs.join(outputs.directory, 'frames', 'frame-012.jpg')))
+      .toEqual({ ok: true, value: 'rate frame' });
+  });
+
   it('creates, selects, normalizes tags, copies source data and artifacts, upserts, and skips missing sources', async () => {
     const store = new InMemoryGlobalCatalogStore();
     const fs = new InMemoryFileSystem('/work');

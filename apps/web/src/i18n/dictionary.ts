@@ -164,6 +164,7 @@ export interface Dictionary {
       apiTranscription: (model: string) => string;
       transcriptionSkipped: string;
       frameCount: (count: number) => string;
+      frameRate: (intervalSeconds: number, min: number, max: number) => string;
       noFrames: string;
       frameExtractionDisabled: string;
       useAsSelected: string;
@@ -655,6 +656,14 @@ export interface Dictionary {
     loadFailed: string;
     loading: string;
     secondsValue: (seconds: number) => string;
+    frameSamplingMode: string;
+    frameSamplingFixed: string;
+    frameSamplingRate: string;
+    frameRateInterval: string;
+    frameRateMin: string;
+    frameRateMax: string;
+    frameRateIntervalInvalid: (max: number) => string;
+    frameRateHelper: string;
     frameCount: string;
     frameCountValue: (count: number) => string;
     frameCountHelper: string;
@@ -676,6 +685,7 @@ export interface Dictionary {
     renameHelper: string;
     apiCostUsageCharged: string;
     apiCostEstimate: (cost: string) => string;
+    apiCostRateEstimate: (cost: string, max: number) => string;
     facesEnableLabel: string;
     facesHelper: string;
     facesDisableHelper: string;
@@ -1248,6 +1258,7 @@ export const en: Dictionary = {
       apiTranscription: (model) => `Whisper API (${model})`,
       transcriptionSkipped: 'No transcription',
       frameCount: (count) => `${count} ${count === 1 ? 'frame' : 'frames'}`,
+      frameRate: (interval, min, max) => `1 frame per ${interval} s (${min}–${max} frames)`,
       noFrames: 'no frames',
       frameExtractionDisabled: 'This variant does not extract frames',
       useAsSelected: 'Use as selected',
@@ -1796,6 +1807,14 @@ export const en: Dictionary = {
     loadFailed: 'Could not load settings.',
     loading: 'Loading settings…',
     secondsValue: (seconds) => `${String(seconds)} seconds`,
+    frameSamplingMode: 'Frame sampling',
+    frameSamplingFixed: 'Fixed count',
+    frameSamplingRate: 'By video duration',
+    frameRateInterval: 'Seconds per frame',
+    frameRateMin: 'Minimum frames',
+    frameRateMax: 'Maximum frames',
+    frameRateIntervalInvalid: (max) => `Enter a whole number from 1 to ${max}.`,
+    frameRateHelper: 'Frames are spread evenly across the video.',
     frameCount: 'Frame Count',
     frameCountValue: (count) => `${count} ${count === 1 ? 'frame' : 'frames'}`,
     frameCountHelper: 'Number of frames to extract from each video for analysis.',
@@ -1817,6 +1836,7 @@ export const en: Dictionary = {
     renameHelper: 'Keep the original filenames instead of the names the analyzer proposes.',
     apiCostUsageCharged: 'Usage will be charged by your API provider.',
     apiCostEstimate: (cost) => `About ${cost} per video (rough estimate).`,
+    apiCostRateEstimate: (cost, max) => `About ${cost} per video at the maximum of ${max} ${max === 1 ? 'frame' : 'frames'} (rough estimate).`,
     facesEnableLabel: 'Enable local face grouping',
     facesHelper: 'Everything stays on this Mac; face grouping is opt-in; you can delete all face data anytime.',
     facesDisableHelper: 'Turning this off pauses face indexing and hides the People tab. It keeps every person already grouped and every answer you gave; turning it back on restores them.',
@@ -2450,6 +2470,7 @@ export const pl: Dictionary = {
       apiTranscription: (model) => `Whisper API (${model})`,
       transcriptionSkipped: 'Bez transkrypcji',
       frameCount: (count) => `${count} ${plPlural(count, 'klatka', 'klatki', 'klatek')}`,
+      frameRate: (interval, min, max) => `1 klatka co ${interval} s (od ${min} do ${max} klatek)`,
       noFrames: 'bez klatek',
       frameExtractionDisabled: 'Ten wariant nie wyodrębnia klatek',
       useAsSelected: 'Użyj jako wybranego',
@@ -3004,6 +3025,14 @@ export const pl: Dictionary = {
     loadFailed: 'Nie udało się wczytać ustawień.',
     loading: 'Ładowanie ustawień…',
     secondsValue: (seconds) => `${String(seconds)} s`,
+    frameSamplingMode: 'Dobór klatek',
+    frameSamplingFixed: 'Stała liczba',
+    frameSamplingRate: 'Według długości filmu',
+    frameRateInterval: 'Sekundy na klatkę',
+    frameRateMin: 'Minimalna liczba klatek',
+    frameRateMax: 'Maksymalna liczba klatek',
+    frameRateIntervalInvalid: (max) => `Wpisz liczbę całkowitą od 1 do ${max}.`,
+    frameRateHelper: 'Klatki są pobierane z całego filmu w równych odstępach.',
     frameCount: 'Liczba klatek',
     frameCountValue: (count) => `${count} ${plPlural(count, 'klatka', 'klatki', 'klatek')}`,
     frameCountHelper: 'Liczba klatek wyodrębnianych z każdego filmu do analizy.',
@@ -3025,6 +3054,7 @@ export const pl: Dictionary = {
     renameHelper: 'Zachowaj oryginalne nazwy plików zamiast nazw proponowanych przez analizator.',
     apiCostUsageCharged: 'Za użycie naliczy opłatę Twój dostawca API.',
     apiCostEstimate: (cost) => `Około ${cost} za film (szacunek orientacyjny).`,
+    apiCostRateEstimate: (cost, max) => `Około ${cost} za film przy maksymalnie ${max} ${max === 1 ? 'klatce' : 'klatkach'} (szacunek orientacyjny).`,
     facesEnableLabel: 'Włącz lokalne grupowanie twarzy',
     facesHelper: 'Wszystko pozostaje na tym Macu; grupowanie twarzy jest opcjonalne; w każdej chwili możesz usunąć wszystkie dane twarzy.',
     facesDisableHelper: 'Wyłączenie wstrzymuje indeksowanie twarzy i ukrywa zakładkę Osoby, ale nie usuwa żadnej rozpoznanej osoby ani Twoich odpowiedzi — po ponownym włączeniu wszystko wraca.',

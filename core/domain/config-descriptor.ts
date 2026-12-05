@@ -12,6 +12,7 @@ import {
   type ConfigKey,
   type UiLanguage,
 } from './config.js';
+import { frameRateSchema } from './frame-sampling.js';
 import { whisperModelNameSchema } from './models.js';
 import {
   harnessPromptStyleSchema,
@@ -29,6 +30,8 @@ export const CONFIG_IDENTITY_CLASSIFICATION = {
   whisper_api_base_url: 'identity',
   whisper_api_model: 'identity',
   frames: 'identity',
+  frames_mode: 'identity',
+  frames_rate: 'identity',
   timeout: 'excluded',
   skip_rename: 'excluded',
   analyzer_backend: 'identity',
@@ -67,6 +70,8 @@ const configDescriptorShape = z.object({
   whisper_api_base_url: z.url().optional(),
   whisper_api_model: z.string().trim().min(1).optional(),
   frames: z.number().int().min(1).max(10).optional(),
+  frames_mode: z.literal('rate').optional(),
+  frames_rate: frameRateSchema.optional(),
   output_language: outputLanguageSchema,
   // Descriptors persisted before tag_language existed must keep parsing (their configId is
   // history); the builder omits it only when it equals the pre-key prompt text (see buildConfigDescriptor).
@@ -109,11 +114,26 @@ export const configDescriptorSchema = configDescriptorShape.superRefine((descrip
     }
   }
 
+  const hasFrames = Object.hasOwn(descriptor, 'frames');
+  const hasMode = Object.hasOwn(descriptor, 'frames_mode');
+  const hasRate = Object.hasOwn(descriptor, 'frames_rate');
+  if (descriptor.family === 'translation' || descriptor.family === 'gemini-native') {
+    if (hasFrames || hasMode || hasRate) {
+      context.addIssue({ code: 'custom', path: ['frames'], message: 'Frame sampling is not valid for this family' });
+    }
+  } else if (hasMode || hasRate) {
+    if (hasFrames || descriptor.frames_mode !== 'rate' || descriptor.frames_rate === undefined) {
+      context.addIssue({ code: 'custom', path: ['frames_rate'], message: 'Rate sampling requires a mode and profile instead of frames' });
+    }
+  } else if (descriptor.frames === undefined) {
+    context.addIssue({ code: 'custom', path: ['frames'], message: 'frames is required' });
+  }
+
   if (descriptor.family === 'translation') {
     if (descriptor.sourceConfigId === undefined) {
       context.addIssue({ code: 'custom', path: ['sourceConfigId'], message: 'sourceConfigId is required for translation' });
     }
-    for (const field of ['whisper_mode', 'whisper_model', 'whisper_language', 'whisper_api_base_url', 'whisper_api_model', 'frames'] as const) {
+    for (const field of ['whisper_mode', 'whisper_model', 'whisper_language', 'whisper_api_base_url', 'whisper_api_model'] as const) {
       if (descriptor[field] !== undefined) {
         context.addIssue({ code: 'custom', path: [field], message: `${field} is not valid for translation` });
       }
@@ -126,7 +146,7 @@ export const configDescriptorSchema = configDescriptorShape.superRefine((descrip
   }
 
   if (descriptor.family === 'gemini-native') {
-    for (const field of ['whisper_mode', 'whisper_model', 'whisper_language', 'whisper_api_base_url', 'whisper_api_model', 'frames'] as const) {
+    for (const field of ['whisper_mode', 'whisper_model', 'whisper_language', 'whisper_api_base_url', 'whisper_api_model'] as const) {
       if (descriptor[field] !== undefined) {
         context.addIssue({ code: 'custom', path: [field], message: `${field} is not valid for gemini-native` });
       }
@@ -136,9 +156,6 @@ export const configDescriptorSchema = configDescriptorShape.superRefine((descrip
 
   if (descriptor.whisper_mode === undefined) {
     context.addIssue({ code: 'custom', path: ['whisper_mode'], message: 'whisper_mode is required' });
-  }
-  if (descriptor.frames === undefined) {
-    context.addIssue({ code: 'custom', path: ['frames'], message: 'frames is required' });
   }
   // Descriptors persisted before whisper_language existed must keep parsing (their
   // configId is history); the builder materializes the default for every new one.
@@ -250,6 +267,9 @@ export const buildConfigDescriptor = (input: ConfigInput, promptVersion: number)
     promptVersion,
   };
   const provider = config.analyzer_provider;
+  const frameIdentity = config.frames_mode === 'rate'
+    ? { frames_mode: config.frames_mode, frames_rate: config.frames_rate }
+    : { frames: config.frames };
   switch (provider.family) {
     case 'api':
       return configDescriptorSchema.parse({
@@ -258,7 +278,7 @@ export const buildConfigDescriptor = (input: ConfigInput, promptVersion: number)
         model: provider.model,
         maxImageDetail: provider.maxImageDetail,
         ...transcriptionIdentity(config),
-        frames: config.frames,
+        ...frameIdentity,
         ...common,
       });
     case 'harness':
@@ -269,7 +289,7 @@ export const buildConfigDescriptor = (input: ConfigInput, promptVersion: number)
         ...(provider.model === undefined ? {} : { model: provider.model }),
         ...(provider.reasoningEffort === undefined ? {} : { reasoningEffort: provider.reasoningEffort }),
         ...transcriptionIdentity(config),
-        frames: config.frames,
+        ...frameIdentity,
         ...common,
       });
     case 'local':
@@ -278,7 +298,7 @@ export const buildConfigDescriptor = (input: ConfigInput, promptVersion: number)
         providerId: provider.providerId,
         modelTag: provider.modelTag,
         ...transcriptionIdentity(config),
-        frames: config.frames,
+        ...frameIdentity,
         ...common,
       });
     case 'gemini-native':

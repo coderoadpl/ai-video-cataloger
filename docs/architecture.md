@@ -410,6 +410,28 @@ always resolved home-scoped and ignore folder overrides. The GUI Prerequisites m
 configured-readiness section from `/api/readiness` with the selected folder;
 the doctor contract stays unchanged.
 
+Video frame sampling follows the same layering. Fixed is the default and
+keeps the existing `frames` setting and descriptor shape (`frames` only).
+The unchanged descriptor bytes preserve all existing identities. Only
+frame-consuming analyzers can use the second descriptor shape,
+`frames_mode: 'rate'` with no `frames` and a strict, atomic JSON
+`frames_rate` profile. Defaults are 30 seconds, minimum 3, maximum 24; neither
+new key is written by a read or upgrade. An explicit legacy frame count
+selects fixed. Native Gemini, including Batch, does not sample JPEGs.
+
+After the identity-based skip decision, rate analysis probes the clip and
+uses `min(max, max(min, ceil(duration / interval_seconds)))` for a positive
+finite duration. A failed rate probe fails the job. If the duration cannot be
+determined when frames must be extracted, both modes fail with
+`processing_error` (`Could not determine video duration`). The count calculator
+returns the profile minimum for unusable durations to stay total, not to
+recover extraction. The ceiling of 24 bounds the number of images per request,
+not their total bytes: frames retain source resolution, so a local model or a
+size-limited endpoint may need a lower maximum. The policy enters the
+descriptor, but the realized count does not enter `configId`. The existing frame
+cache is shared by count across both modes, and rate `summary.json` records that count as
+`frameCount` for offline artifact lookup. See [ADR-0010](decisions/0010-analysis-variant-identity-artifacts-and-dedup.md).
+
 Analyzer output-language resolution happens when each provider request is
 built. `output_language: 'auto'` resolves to the effective app-global
 `ui_language`, with `en` as the fallback when that value is absent; the same

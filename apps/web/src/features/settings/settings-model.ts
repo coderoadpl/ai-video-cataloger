@@ -5,7 +5,9 @@ import {
   CONFIG_KEYS,
   WHISPER_MODEL_NAMES,
   configSchema,
+  frameRateSchema,
   type AppConfig,
+  type FrameRate,
   type ConfigKey,
   type CredentialDeletion,
   type CredentialsBackendStatus,
@@ -33,6 +35,8 @@ export const draftFromStored = (config: StoredConfig, defaults: StoredDefaults):
     whisper_language: config.whisper_language ?? defaults.whisper_language,
     whisper_mode: config.whisper_mode ?? defaults.whisper_mode,
     frames: config.frames ?? defaults.frames,
+    frames_mode: config.frames_mode ?? defaults.frames_mode,
+    frames_rate: config.frames_rate ?? defaults.frames_rate,
     timeout: config.timeout ?? defaults.timeout,
     skip_rename: config.skip_rename ?? defaults.skip_rename,
     analyzer_backend: config.analyzer_backend ?? defaults.analyzer_backend,
@@ -55,8 +59,25 @@ export const draftFromEffective = (effective: StoredDefaults): SettingsDraft => 
   return parsed.success ? parsed.data : CONFIG_DEFAULTS;
 };
 
+const sameRateProfile = (left: FrameRate, right: FrameRate): boolean =>
+  left.interval_seconds === right.interval_seconds && left.min === right.min && left.max === right.max;
+
 export const changedKeys = (draft: SettingsDraft, original: SettingsDraft): ConfigKey[] =>
-  CONFIG_KEYS.filter((key) => draft[key] !== original[key]);
+  CONFIG_KEYS.filter((key) => key === 'frames_rate'
+    ? draft.frames_mode === 'rate' && !sameRateProfile(draft.frames_rate, original.frames_rate)
+    : draft[key] !== original[key]);
+
+export const settingsSaveKeys = (draft: SettingsDraft, original: SettingsDraft): ConfigKey[] => {
+  const keys = changedKeys(draft, original);
+  if (draft.frames_mode !== 'rate' || original.frames_mode === 'rate') return keys;
+  return [...keys.filter((key) => key !== 'frames_rate' && key !== 'frames_mode'), 'frames_rate', 'frames_mode'];
+};
+
+export const rateProfileFromInput = (profile: FrameRate, rawInterval: string): FrameRate | null => {
+  if (rawInterval.length === 0 || /[^0-9]/u.test(rawInterval)) return null;
+  const parsed = frameRateSchema.safeParse({ ...profile, interval_seconds: Number(rawInterval) });
+  return parsed.success ? parsed.data : null;
+};
 
 export const analyzerCredentialRef = (draft: SettingsDraft): string | null => {
   const provider = draft.analyzer_provider;

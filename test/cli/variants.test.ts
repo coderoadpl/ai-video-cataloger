@@ -29,7 +29,10 @@ const requiredValue = <T>(result: Result<T, AppError>): T => {
   return result.value;
 };
 
-const seedVariants = async (folder: string, home: string): Promise<VariantFixture> => {
+const rateProfile = { interval_seconds: 10, min: 2, max: 24 };
+const rateCount = 12;
+
+const seedVariants = async (folder: string, home: string, rate = false): Promise<VariantFixture> => {
   const videoPath = join(folder, 'clip.mp4');
   writeFileSync(videoPath, Buffer.alloc(2048, 1));
   const fs = new NodeFileSystemPort({ workingDirectory: folder, homeDirectory: home });
@@ -47,8 +50,10 @@ const seedVariants = async (folder: string, home: string): Promise<VariantFixtur
     output_language: 'en',
     promptVersion: 1,
   });
+  const { frames, ...descriptorWithoutFrames } = firstDescriptor;
   const secondDescriptor = configDescriptorSchema.parse({
-    ...firstDescriptor,
+    ...descriptorWithoutFrames,
+    ...(rate ? { frames_mode: 'rate', frames_rate: rateProfile } : { frames }),
     output_language: 'pl',
   });
   const firstConfigId = configId(firstDescriptor);
@@ -109,10 +114,19 @@ const seedVariants = async (folder: string, home: string): Promise<VariantFixtur
   const root = { path: folder, catalogDirectory: join(folder, '.ai-video-cataloger') };
   for (const variant of variants) {
     if (variant.descriptor === null) throw new Error('Expected a descriptor');
-    const paths = variantArtifactPaths(fs, root, fingerprint, variant.descriptor);
+    const frameCount = variant.descriptor.frames_mode === 'rate' ? rateCount : undefined;
+    const paths = variantArtifactPaths(fs, root, fingerprint, variant.descriptor, frameCount);
     mkdirSync(paths.directory, { recursive: true });
     writeFileSync(paths.summaryPath, variant.description ?? '');
-    writeFileSync(paths.summaryJsonPath, JSON.stringify({ description: variant.description }));
+    writeFileSync(paths.summaryJsonPath, JSON.stringify(frameCount === undefined ? { description: variant.description } : {
+      schemaVersion: 1,
+      description: variant.description,
+      suggestedFilename: 'clip.mp4',
+      fullAnalysis: 'Analysis',
+      tags: variant.tags,
+      analyzedAt: variant.createdAt,
+      frameCount,
+    }));
     if (paths.framesDirectory !== null) {
       mkdirSync(paths.framesDirectory, { recursive: true });
       writeFileSync(join(paths.framesDirectory, 'frame-001.jpg'), Buffer.from([1]));
@@ -170,6 +184,30 @@ describe('variants commands', () => {
     expect(human.stdout).toContain('SELECTED\tCONFIG\tANALYZER\tMODEL\tCREATED\tESTIMATED COST (USD)');
     expect(human.stdout).toContain(fixture.firstConfigId);
     expect(human.stdout).toContain(fixture.secondConfigId);
+  });
+
+  it('adds the persisted frame count only to the rate NDJSON row', async () => {
+    const fixture = await seedVariants(folder, home, true);
+    const json = await runCli(['variants', 'list', fixture.videoPath, '--json'], { cwd: folder, env: { HOME: home } });
+    const rows = parseJsonEvents(json.stdout).filter((event) => typeof event.configId === 'string');
+    const commonDescriptor = {
+      family: 'local', providerId: 'local', modelTag: 'gemma3:12b',
+      whisper_mode: 'local', whisper_model: 'base', whisper_language: 'auto', promptVersion: 1,
+    };
+    expect(json.exitCode).toBe(0);
+    expect(rows).toEqual([
+      {
+        configId: fixture.secondConfigId,
+        descriptor: { ...commonDescriptor, output_language: 'pl', frames_mode: 'rate', frames_rate: rateProfile },
+        frameCount: rateCount,
+        selected: false, createdAt: '2026-08-02T11:00:00.000Z', analyzer: 'local', model: 'gemma3:12b', estimatedCostUsd: 0.0123,
+      },
+      {
+        configId: fixture.firstConfigId,
+        descriptor: { ...commonDescriptor, output_language: 'en', frames: 3 },
+        selected: true, createdAt: '2026-08-02T10:00:00.000Z', analyzer: 'local', model: 'gemma3:12b',
+      },
+    ]);
   });
 
   it('selects a variant and maps a missing variant to exit code 45', async () => {

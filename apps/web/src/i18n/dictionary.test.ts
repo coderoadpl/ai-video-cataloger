@@ -21,6 +21,15 @@ describe('dictionary', () => {
     expect(keyPaths(pl).sort()).toEqual(keyPaths(en).sort());
   });
 
+  it('formats the sampling interval, bounds, and cost assumption in both languages', () => {
+    expect(en.details.variants.frameRate(30, 3, 24)).toBe('1 frame per 30 s (3–24 frames)');
+    expect(pl.details.variants.frameRate(30, 3, 24)).toBe('1 klatka co 30 s (od 3 do 24 klatek)');
+    expect(en.settingsModal.apiCostRateEstimate('$0.25', 24)).toBe('About $0.25 per video at the maximum of 24 frames (rough estimate).');
+    expect(en.settingsModal.apiCostRateEstimate('$0.25', 1)).toBe('About $0.25 per video at the maximum of 1 frame (rough estimate).');
+    expect(pl.settingsModal.apiCostRateEstimate('0,25 $', 24)).toBe('Około 0,25 $ za film przy maksymalnie 24 klatkach (szacunek orientacyjny).');
+    expect(pl.settingsModal.apiCostRateEstimate('0,25 $', 1)).toBe('Około 0,25 $ za film przy maksymalnie 1 klatce (szacunek orientacyjny).');
+  });
+
   it('has no empty strings in either locale', () => {
     for (const dictionary of [en, pl]) {
       for (const value of leafValues(dictionary)) {

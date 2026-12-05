@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildConfigDescriptor, configId } from '@core/domain/index.js';
+import { CONFIG_DEFAULTS, CONFIG_KEYS, buildConfigDescriptor, configId } from '@core/domain/index.js';
 
 import {
   API_ROUTES,
@@ -45,11 +45,63 @@ import {
   searchOutputSchema,
   tagsSuggestAliasesOutputSchema,
   variantsListOutputSchema,
+  variantDetailsSchema,
   catalogLocationsOutputSchema,
   libraryFacetsOutputSchema,
 } from './routes.js';
 
 describe('route schemas', () => {
+  it.each([
+    [API_ROUTES.process.input, { videoPath: '/videos/clip.mp4' }],
+    [API_ROUTES.processDrive.input, { root: '/videos' }],
+  ] as const)('validates frame sampling overrides and accepts reparsing', (schema, input) => {
+    const framesRate = { interval_seconds: 45, min: 2, max: 24 };
+    const normalized = schema.parse({ ...input, framesMode: 'rate', framesRate });
+    expect(normalized).toMatchObject({ framesMode: 'rate', framesRate, frames: 3, framesExplicit: false });
+    expect(schema.parse(normalized)).toStrictEqual(normalized);
+    expect(schema.parse({ ...input, framesMode: 'rate' })).not.toHaveProperty('framesRate');
+    expect(schema.parse({ ...input, framesMode: 'fixed', frames: 8 })).toMatchObject({ frames: 8, framesExplicit: true });
+    for (const invalid of [
+      { framesMode: 'rate', frames: 3 },
+      { framesMode: 'rate', framesExplicit: true },
+      { framesMode: 'fixed', framesRate },
+      { framesRate },
+      { framesMode: 'rate', framesRate: { ...framesRate, max: 25 } },
+      { framesMode: 'rate', framesRate: { ...framesRate, interval_seconds: 1.5 } },
+      { framesMode: 'rate', framesRate: { interval_seconds: 15, min: 2 } },
+    ]) {
+      expect(schema.safeParse({ ...input, ...invalid }).success).toBe(false);
+    }
+  });
+
+  it('carries frame sampling keys through config response envelopes', () => {
+    const defaults = Object.fromEntries(CONFIG_KEYS.map((key) => {
+      const value = CONFIG_DEFAULTS[key];
+      return [key, typeof value === 'object' ? JSON.stringify(value) : String(value)];
+    }));
+    const response = {
+      config: { ...Object.fromEntries(CONFIG_KEYS.map((key) => [key, null])), frames_mode: 'rate' },
+      defaults,
+      effective: { ...defaults, frames_mode: 'rate', frames_rate: '{"interval_seconds":10,"min":1,"max":5}' },
+      sources: { ...Object.fromEntries(CONFIG_KEYS.map((key) => [key, 'default'])), frames_mode: 'folder', frames_rate: 'home' },
+    };
+    expect(API_ROUTES.configGet.output.parse(response)).toStrictEqual(response);
+  });
+
+  it('carries an optional persisted count on rate variant rows only', () => {
+    const descriptor = buildConfigDescriptor({ frames_mode: 'rate' }, 4);
+    const row = {
+      configId: configId(descriptor), descriptor, label: 'Claude Code', createdAt: '2026-08-02T10:00:00.000Z',
+      analyzer: 'claude-code', model: null, usage: null, estimatedCostUsd: null, selected: true,
+      finalName: null, description: null, transcript: null, language: null, tags: [],
+      artifacts: { framesDirectory: null, transcriptPath: null, summaryPath: '/videos/summary.txt' },
+    };
+    expect(variantDetailsSchema.parse(row)).not.toHaveProperty('frameCount');
+    expect(variantDetailsSchema.parse({ ...row, frameCount: 24 })).toHaveProperty('frameCount', 24);
+    expect(variantDetailsSchema.safeParse({ ...row, frameCount: 25 }).success).toBe(false);
+    expect(variantDetailsSchema.safeParse({ ...row, descriptor: buildConfigDescriptor({}, 4), frameCount: 3 }).success).toBe(false);
+  });
+
   it('requires the backup status OAuth availability flag', () => {
     const status = {
       enabled: false,

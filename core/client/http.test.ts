@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AppError, Result } from '@core/domain/index.js';
+import { CONFIG_DEFAULTS, CONFIG_KEYS, type AppError, type Result } from '@core/domain/index.js';
 
 import { ApiError, createApiClient, unwrap } from './http.js';
 
@@ -67,27 +67,17 @@ describe('createApiClient route calls', () => {
         });
       }
       if (init?.method === 'GET') {
+        const defaults = Object.fromEntries(CONFIG_KEYS.map((key) => {
+          const value = CONFIG_DEFAULTS[key];
+          return [key, typeof value === 'object' ? JSON.stringify(value) : String(value)];
+        }));
         return jsonResponse({
           ok: true,
           data: {
-            config: {
-              whisper_model: null,
-              whisper_mode: null,
-              frames: null,
-              timeout: null,
-              skip_rename: null,
-              analyzer_backend: null,
-              local_model: null,
-            },
-            defaults: {
-              whisper_model: 'base',
-              whisper_mode: 'local',
-              frames: '3',
-              timeout: '120',
-              skip_rename: 'false',
-              analyzer_backend: 'claude',
-              local_model: 'gemma3:12b',
-            },
+            config: Object.fromEntries(CONFIG_KEYS.map((key) => [key, null])),
+            defaults,
+            effective: { ...defaults, frames_mode: 'rate' },
+            sources: { ...Object.fromEntries(CONFIG_KEYS.map((key) => [key, 'default'])), frames_mode: 'home' },
           },
         });
       }
@@ -96,7 +86,10 @@ describe('createApiClient route calls', () => {
     const client = createApiClient({ baseUrl: '', fetchImpl });
 
     await client.status({ folder: '/videos/A B' });
-    await client.config({ folder: '/videos/A B', key: null });
+    await expect(client.config({ folder: '/videos/A B', key: null })).resolves.toMatchObject({
+      ok: true,
+      value: { effective: { frames_mode: 'rate', frames_rate: '{"interval_seconds":30,"min":3,"max":24}' } },
+    });
     await client.resetAll({ folder: '/videos/A B', force: true });
 
     expect(seen).toEqual([

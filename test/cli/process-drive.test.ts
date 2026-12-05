@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync } from 'nod
 import { join } from 'node:path';
 
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { estimateApiTokens } from '@core/domain/index.js';
 import { framesKey } from '@core/server/index.js';
 
 import { createFailingClaudeBinary, createFakeVideoFile } from '../helpers/fixtures.js';
@@ -126,6 +127,41 @@ describe('process-drive command', () => {
     expect(findEvent(events, 'run-summary')).toMatchObject({ faces: { ran: false, skippedReason: 'flag' } });
     cleanupTestDir(home);
   });
+
+  it.each([
+    ['--frames-mode=rate', '--frames-min=1'],
+    ['--frames-mode=rate', '--frames=2'],
+    ['--frames-mode=fixed', '--frames-max=2'],
+  ].map((flags) => ({ flags })))('rejects invalid rate flags $flags before starting', async ({ flags }) => {
+    const result = await runCli(['process-drive', testDir, ...flags, '--json'], { cwd: testDir });
+    expect(result.exitCode).toBe(2);
+    expect(parseJsonEvents(result.stdout)).toEqual([expect.objectContaining({ type: 'error', code: 'VALIDATION' })]);
+  });
+
+  it('carries the full rate override to extraction and estimates using its maximum', async () => {
+    const home = createTestDir();
+    try {
+      const folder = join(testDir, 'clips');
+      mkdirSync(folder);
+      copyFileSync(join(getProjectRoot(), 'test', 'BigBuckBunny480p30s.mp4'), join(folder, 'clip.mp4'));
+      const result = await runCli([
+        'process-drive', testDir, '--whisper', 'skip', '--analyzer', 'api', '--skip-faces', '--frames-mode', 'rate',
+        '--frames-interval-seconds', '12', '--frames-min', '1', '--frames-max', '16', '--json',
+      ], { cwd: testDir, env: { HOME: home } });
+      const events = parseJsonEvents(result.stdout);
+      expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(findEvent(events, 'started')).toMatchObject({ data: { options: {
+        framesMode: 'rate', framesRate: { interval_seconds: 12, min: 1, max: 16 },
+      } } });
+      expect(events.find((event) => event.step === 'api_cost_notice')).toMatchObject({ data: {
+        message: expect.stringContaining('profile maximum of 16 frames'),
+        estimate: estimateApiTokens({ transcriptCharacters: 0, frameCount: 16 }),
+      } });
+      expect(readdirSync(storedFramesDirectory(join(folder, '.ai-video-cataloger'), 3))).toHaveLength(3);
+    } finally {
+      cleanupTestDir(home);
+    }
+  }, scaledTimeout(30_000));
 
   it('defers unpassed --frames to config and lets explicit --frames win', async () => {
     const home = createTestDir();

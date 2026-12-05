@@ -157,12 +157,24 @@ backup key, add `--recovery-key`: the key is read from the
 hidden terminal prompt. The key is never passed as a command-line argument, so
 it stays out of `ps` output and shell history.
 
+In Settings, choose a fixed frame count (the default) or sample by video
+length. The default rate profile is one frame per 30 seconds, with a minimum
+of 3 and a maximum of 24. To configure it from the CLI, run
+`config set frames_rate '{"interval_seconds":30,"min":3,"max":24}'`, then
+`config set frames_mode rate`. The profile is one JSON value.
+
+Both `process` and `process-drive` accept `--frames-mode fixed|rate`.
+`--frames-mode rate` uses the saved profile unless you pass all three of
+`--frames-interval-seconds`, `--frames-min`, and `--frames-max` together.
+`-f` / `--frames` selects a fixed count and cannot be combined with explicit
+rate mode. Gemini native analyzes the video directly and ignores frame sampling.
+
 Each file handled by `process` or `process-drive` uses one resolved
 configuration; an invocation does not request a configuration matrix. Running
-the same content with a different analyzer, transcription source, frame count,
-output language, or prompt version adds an analysis variant. Repeating the same
-content and configuration is skipped, while `--force` replaces only that
-variant.
+the same content with a different analyzer, transcription source, frame
+sampling policy, output language, or prompt version adds an analysis variant.
+Repeating the same content and configuration is skipped, while `--force`
+replaces only that variant.
 
 Use `variants list` to inspect every stored configuration for a video.
 `variants select` chooses the variant used by search and by the name-based
@@ -220,7 +232,8 @@ Verbose processing can emit `artifact_reused` with `kind` (`frames` or
 `transcript`), `configId`, and `sourceConfigId`. `variants list --json` writes
 one NDJSON row per variant with `configId`, `descriptor`, `selected`,
 `createdAt`, analyzer, model, and `estimatedCostUsd` when known, followed by its
-normal `completed` envelope. The per-folder `catalog.ndjson` snapshot records
+normal `completed` envelope. Rate rows also include `frameCount` when available.
+The per-folder `catalog.ndjson` snapshot records
 an `analyses` array with nullable resolved output/tag-language provenance and
 `selectedConfigId`; older variant rows without that provenance and older
 single-analysis snapshots remain importable.

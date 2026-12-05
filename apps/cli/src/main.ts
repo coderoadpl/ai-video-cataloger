@@ -23,6 +23,7 @@ import {
 import {
   ANALYZER_PROVIDER_IDS,
   CONFIG_KEYS,
+  DEFAULT_FRAME_RATE,
   HARNESS_REASONING_EFFORTS,
   WHISPER_MODEL_NAMES,
   apiCostSignal,
@@ -31,14 +32,20 @@ import {
   estimateApiTokens,
   appError,
   configKeySchema,
+  configValueSchema,
   CREDENTIALS_BACKEND_LABELS,
   err,
+  frameRateSchema,
+  frameSamplingModeSchema,
+  ok,
   remoteBackupSchema,
   whisperLanguageSchema,
   type AnalyzerProviderConfig,
   type AnalyzerProviderId,
   type AppError,
   type BackupTier,
+  type FrameRate,
+  type FrameSamplingMode,
   type LibrarySelectionScope,
   type Result,
   type WhisperLanguage,
@@ -99,6 +106,10 @@ interface ForceJsonOption extends JsonOption {
 
 interface ProcessOptions extends JsonOption {
   frames: number;
+  framesMode?: string | undefined;
+  framesIntervalSeconds?: string | undefined;
+  framesMin?: string | undefined;
+  framesMax?: string | undefined;
   skipRename?: boolean | undefined;
   verbose?: boolean | undefined;
   timeout: number;
@@ -269,6 +280,48 @@ const analyzerSelection = (options: ProcessOptions): AnalyzerSelection => ({
 
 const optionWasPassed = (command: Command, name: string): boolean =>
   command.getOptionValueSource(name) === 'cli';
+
+interface FrameSamplingOverrides {
+  framesMode?: FrameSamplingMode;
+  framesRate?: FrameRate;
+}
+
+const samplingFlags = (name: string, argument: string): Command => program.command(name)
+  .argument(argument)
+  .option('-f, --frames <number>', 'number of frames', numberOption, 3)
+  .option('--frames-mode <fixed|rate>', 'choose a fixed count or sample by video duration')
+  .option('--frames-interval-seconds <integer>', 'seconds per frame in rate mode')
+  .option('--frames-min <integer>', 'minimum frames in rate mode')
+  .option('--frames-max <integer>', 'maximum frames in rate mode');
+
+const decimalInteger = (value: string | undefined): number | undefined =>
+  value !== undefined && value.length > 0 && !/[^0-9]/u.test(value) ? Number(value) : undefined;
+
+const frameSamplingOverrides = (
+  options: ProcessOptions,
+  explicitFrames: boolean,
+): Result<FrameSamplingOverrides, AppError> => {
+  const mode = frameSamplingModeSchema.optional().safeParse(options.framesMode);
+  if (!mode.success) return err(appError('validation', '--frames-mode must be fixed or rate'));
+  if (mode.data === 'rate' && explicitFrames) {
+    return err(appError('validation', '--frames cannot be combined with --frames-mode rate'));
+  }
+  const overrides = mode.data === undefined ? {} : { framesMode: mode.data };
+  const { framesIntervalSeconds, framesMin, framesMax } = options;
+  if (framesIntervalSeconds === undefined && framesMin === undefined && framesMax === undefined) return ok(overrides);
+  if (mode.data !== 'rate' || framesIntervalSeconds === undefined || framesMin === undefined || framesMax === undefined) {
+    return err(appError('validation', 'Use --frames-interval-seconds, --frames-min and --frames-max together with --frames-mode rate'));
+  }
+  const profile = frameRateSchema.safeParse({
+    interval_seconds: decimalInteger(framesIntervalSeconds),
+    min: decimalInteger(framesMin),
+    max: decimalInteger(framesMax),
+  });
+  if (!profile.success) {
+    return err(appError('validation', `Invalid rate profile: ${profile.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`));
+  }
+  return ok({ ...overrides, framesRate: profile.data });
+};
 
 const conflictingAnalyzerSelection = (options: ProcessOptions): AppError | null =>
   options.analyzer === undefined || options.provider === undefined
@@ -789,10 +842,7 @@ program
     emitCompleted(json, result.value, `Reset ${filename}`);
   });
 
-program
-  .command('process')
-  .argument('<path>')
-  .option('-f, --frames <number>', 'number of frames', numberOption, 3)
+samplingFlags('process', '<path>')
   .option('-s, --skip-rename', 'skip renaming', false)
   .option('-v, --verbose', 'verbose output', false)
   .option('-t, --timeout <seconds>', 'analysis timeout', timeoutOption, 120)
@@ -824,8 +874,15 @@ program
       emitError(json, validatedPath.error, validatedPath.data);
       return;
     }
+    const explicitFrames = optionWasPassed(command, 'frames');
+    const sampling = frameSamplingOverrides(options, explicitFrames);
+    if (!sampling.ok) {
+      emitError(json, sampling.error);
+      return;
+    }
     const commandOptions = {
       frames: options.frames,
+      ...sampling.value,
       skipRename: options.skipRename === true,
       timeout: options.timeout,
       whisper: options.whisper,
@@ -833,7 +890,7 @@ program
       whisperLanguage: options.whisperLanguage,
     };
     emitStarted(json, 'process_single', { videoPath: validatedPath.value, options: commandOptions });
-    await emitApiCostNotice(json, analyzerSelection(options), options.frames);
+    await emitApiCostNotice(json, analyzerSelection(options), path.dirname(validatedPath.value), options.frames, explicitFrames, sampling.value);
     let whisperModel: WhisperModelName | undefined;
     if (options.whisper === 'local') {
       const model = parseWhisperModel(options.whisperModel);
@@ -845,7 +902,8 @@ program
     }
     const result = await api.processVideo({
       videoPath: validatedPath.value,
-      ...(optionWasPassed(command, 'frames') ? { frames: options.frames } : {}),
+      ...(explicitFrames ? { frames: options.frames } : {}),
+      ...sampling.value,
       ...(optionWasPassed(command, 'skipRename') ? { skipRename: options.skipRename === true } : {}),
       verbose: options.verbose === true,
       ...(optionWasPassed(command, 'timeout') ? { timeout: options.timeout } : {}),
@@ -864,10 +922,7 @@ program
     await waitForJobAndEmit(json, result.value.jobId, (data) => processHuman(data));
   });
 
-program
-  .command('process-drive')
-  .argument('<root>')
-  .option('-f, --frames <number>', 'number of frames', numberOption, 3)
+samplingFlags('process-drive', '<root>')
   .option('-s, --skip-rename', 'skip renaming', false)
   .option('-v, --verbose', 'verbose output', false)
   .option('-t, --timeout <seconds>', 'analysis timeout', timeoutOption, 120)
@@ -906,8 +961,15 @@ program
       emitError(json, validatedRoot.error, validatedRoot.data);
       return;
     }
+    const explicitFrames = optionWasPassed(command, 'frames');
+    const sampling = frameSamplingOverrides(options, explicitFrames);
+    if (!sampling.ok) {
+      emitError(json, sampling.error);
+      return;
+    }
     const commandOptions = {
       frames: options.frames,
+      ...sampling.value,
       skipRename: options.skipRename === true,
       timeout: options.timeout,
       whisper: options.whisper,
@@ -916,7 +978,7 @@ program
       force: options.force === true,
     };
     emitStarted(json, 'process_drive', { root: validatedRoot.value, options: commandOptions });
-    await emitApiCostNotice(json, analyzerSelection(options), options.frames);
+    await emitApiCostNotice(json, analyzerSelection(options), validatedRoot.value, options.frames, explicitFrames, sampling.value);
     let whisperModel: WhisperModelName | undefined;
     if (options.whisper === 'local') {
       const model = parseWhisperModel(options.whisperModel);
@@ -930,7 +992,8 @@ program
     try {
       const result = await api.processDrive({
         root: validatedRoot.value,
-        ...(optionWasPassed(command, 'frames') ? { frames: options.frames } : {}),
+        ...(explicitFrames ? { frames: options.frames } : {}),
+        ...sampling.value,
         ...(optionWasPassed(command, 'skipRename') ? { skipRename: options.skipRename === true } : {}),
         verbose: options.verbose === true,
         ...(optionWasPassed(command, 'timeout') ? { timeout: options.timeout } : {}),
@@ -2222,14 +2285,32 @@ const apiProviderForNotice = async (selection: AnalyzerSelection): Promise<ApiAn
   return selection.analyzer === 'api' ? DEFAULT_API_PROVIDER : null;
 };
 
+const rateProfileForNotice = async (folder: string, sampling: FrameSamplingOverrides): Promise<FrameRate | null> => {
+  if (sampling.framesMode === 'fixed') return null;
+  if (sampling.framesRate !== undefined) return sampling.framesRate;
+  const config = await api.config({ folder, key: null });
+  const effective = config.ok && 'effective' in config.value ? config.value.effective : undefined;
+  if ((sampling.framesMode ?? effective?.frames_mode) !== 'rate') return null;
+  const profile = configValueSchema.shape.frames_rate.safeParse(effective?.frames_rate);
+  return profile.success ? profile.data : DEFAULT_FRAME_RATE;
+};
+
 const emitApiCostNotice = async (
   json: boolean,
   selection: AnalyzerSelection,
-  frameCount: number,
+  folder: string,
+  frames: number,
+  explicitFrames: boolean,
+  sampling: FrameSamplingOverrides,
 ): Promise<void> => {
   const selected = await apiProviderForNotice(selection);
   if (selected === null) return;
-  const signal = apiCostSignal(selected, estimateApiTokens({ transcriptCharacters: 0, frameCount }));
+  const rateProfile = explicitFrames ? null : await rateProfileForNotice(folder, sampling);
+  const estimate = apiCostSignal(selected, estimateApiTokens({ transcriptCharacters: 0, frameCount: rateProfile?.max ?? frames }));
+  const signal = rateProfile === null ? estimate : {
+    ...estimate,
+    message: `${estimate.message} Duration-based estimate uses the profile maximum of ${rateProfile.max} frames.`,
+  };
   if (json) {
     emitProgress(true, { step: 'api_cost_notice', data: signal });
     return;
@@ -2512,6 +2593,7 @@ const libraryTrashErrorHuman = (error: AppError): string | null => {
 const variantNdjsonRow = (variant: VariantListItem) => ({
   configId: variant.configId,
   descriptor: variant.descriptor,
+  ...(variant.frameCount === undefined ? {} : { frameCount: variant.frameCount }),
   selected: variant.selected,
   createdAt: variant.createdAt,
   analyzer: variant.analyzer,

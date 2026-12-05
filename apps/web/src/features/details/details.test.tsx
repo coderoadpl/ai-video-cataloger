@@ -63,6 +63,16 @@ const firstDescriptor = {
 } as const;
 const secondDescriptor = { ...firstDescriptor, output_language: 'pl' } as const;
 const thirdDescriptor = { ...firstDescriptor, modelTag: 'gemma3:27b' } as const;
+const rateDescriptor = {
+  family: 'local',
+  providerId: 'local',
+  modelTag: 'gemma3:27b',
+  whisper_mode: 'skip',
+  frames_mode: 'rate',
+  frames_rate: { interval_seconds: 10, min: 2, max: 24 },
+  output_language: 'en',
+  promptVersion: 1,
+} as const;
 const geminiDescriptor = {
   family: 'gemini-native',
   providerId: 'gemini',
@@ -776,6 +786,38 @@ describe('details panel', () => {
     expect(within(geminiColumn).getByText('gemini-3.6-flash - native transcript - no frames')).toBeDefined();
     const placeholder = within(geminiColumn).getByTestId(`variant-no-frames-${geminiConfigId}`);
     expect(placeholder.textContent).toBe('This variant does not extract frames');
+  });
+
+  it.each([undefined, 12])('labels an inactive rate variant and uses only its recorded frame count (%s)', async (frameCount) => {
+    const rate = variant(secondConfigId, rateDescriptor, false, 'Rate summary');
+    server.use(http.get('/api/variants', () => HttpResponse.json(variantsResponse([
+      variant(firstConfigId, firstDescriptor, true, 'Fixed summary'),
+      { ...rate, ...(frameCount === undefined ? {} : { frameCount }) },
+    ]))));
+    const video = makeVideo({
+      artifacts: { ...makeVideo().artifacts, framePaths: ['/selected/frame-001.jpg', '/selected/frame-002.jpg'] },
+    });
+    renderThemed(<DetailsPanel video={video} analyzing={false} />);
+    await screen.findByTestId('variant-switcher');
+    fireEvent.click(screen.getByTestId('compare-variants'));
+
+    const fixedColumn = within(screen.getByTestId(`variant-compare-column-${firstConfigId}`));
+    expect(fixedColumn.getByText('gemma3:12b - Local Whisper (base) - 2 frames')).toBeDefined();
+    const rateColumn = within(screen.getByTestId(`variant-compare-column-${secondConfigId}`));
+    expect(rateColumn.getByText('gemma3:27b - No transcription - 1 frame per 10 s (2–24 frames)')).toBeDefined();
+    if (frameCount === undefined) {
+      expect(rateColumn.queryByRole('img')).toBeNull();
+      expect(rateColumn.queryByTestId(`variant-no-frames-${secondConfigId}`)).toBeNull();
+      return;
+    }
+    expect(rateColumn.getByTestId('active-frame').getAttribute('src')).toBe(
+      `media://local/${encodeURIComponent(`${rate.artifacts.framesDirectory}/frame-001.jpg`)}`,
+    );
+    fireEvent.click(rateColumn.getByRole('button', { name: 'Frame 12' }));
+    expect(rateColumn.getByTestId('active-frame').getAttribute('src')).toBe(
+      `media://local/${encodeURIComponent(`${rate.artifacts.framesDirectory}/frame-012.jpg`)}`,
+    );
+    expect(rateColumn.queryByRole('button', { name: 'Frame 13' })).toBeNull();
   });
 
   it('states when analysis creates a variant and sets the current configuration as folder default', async () => {

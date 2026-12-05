@@ -6,6 +6,8 @@ const CONFIG_KEYS = [
   'whisper_api_base_url',
   'whisper_api_model',
   'frames',
+  'frames_mode',
+  'frames_rate',
   'timeout',
   'skip_rename',
   'analyzer_backend',

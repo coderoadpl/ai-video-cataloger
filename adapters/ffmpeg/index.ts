@@ -157,7 +157,9 @@ export class FfmpegMediaAdapter implements MediaPort {
     const configured = await this.configure();
     if (!configured.ok) return configured;
     if (input.frameCount < 1) return { ok: false, error: appError('validation', 'Frame count must be at least 1') };
-    const duration = await probeDuration(this.runtime, input.videoPath);
+    const duration = input.durationSeconds === undefined
+      ? await probeDuration(this.runtime, input.videoPath)
+      : validateExtractionDuration(input.durationSeconds);
     if (!duration.ok) return duration;
 
     try {
@@ -465,7 +467,10 @@ const probeMetadata = (runtime: FfmpegRuntime, videoPath: string): Promise<Resul
 const probeDuration = async (runtime: FfmpegRuntime, videoPath: string): Promise<Result<number, AppError>> => {
   const metadata = await probeMetadata(runtime, videoPath);
   if (!metadata.ok) return metadata;
-  const duration = metadata.value.format.duration;
+  return validateExtractionDuration(metadata.value.format.duration);
+};
+
+const validateExtractionDuration = (duration: number | null | undefined): Result<number, AppError> => {
   if (typeof duration !== 'number' || !Number.isFinite(duration)) {
     return { ok: false, error: appError('processing_error', 'Could not determine video duration') };
   }
