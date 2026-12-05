@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 const directoryFiles = (directory: string) => readdirSync(directory).sort()
-  .map((file) => [file, readFileSync(path.join(directory, file))] as const);
+  .map((file) => [file, readFileSync(path.join(directory, file), 'hex')] as const);
 
 const damageTablePage = (filePath: string): void => {
   const client = openFolderDatabase(filePath);
@@ -227,9 +227,9 @@ describe('promote-home run()', () => {
     const sourceDb = openHomeDatabase(sourceDbPath);
     try {
       sourceDb.run('PRAGMA wal_autocheckpoint = 0');
-      const beforeCommit = readFileSync(sourceDbPath);
+      const beforeCommit = readFileSync(sourceDbPath, 'hex');
       sourceDb.run('UPDATE folders SET display_name = ? WHERE folder_id = ?', ['updated', 'folder-1']);
-      expect(readFileSync(sourceDbPath)).toEqual(beforeCommit);
+      expect(readFileSync(sourceDbPath, 'hex')).toBe(beforeCommit);
       expect(statSync(`${sourceDbPath}-wal`).size).toBeGreaterThan(0);
       const before = directoryFiles(sourceDirectory);
 
