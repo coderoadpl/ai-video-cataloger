@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { openReadOnlyDatabase, sqliteSidecarPaths, verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
+import { openFolderDatabase, openReadOnlyDatabase, sqliteSidecarPaths, verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
 import { describe, expect, it } from 'vitest';
 
 import { PHOTOS_SCHEMA_VERSION, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
@@ -100,6 +100,38 @@ describe('backup restore pipeline', () => {
     } finally {
       client.close();
     }
+  });
+
+  it('removes a restored mirror catalog journal but preserves non-database neighbours', async () => {
+    const mirror = path.join('.ai-video-cataloger', 'read-only-folders', 'folder-1');
+    const fixture = await createRestoreFixture({
+      seedOptionalFiles: async (home) => {
+        const source = path.join(home, mirror);
+        mkdirSync(source, { recursive: true });
+        const client = openFolderDatabase(path.join(source, 'catalog.db'));
+        try {
+          client.run('PRAGMA user_version = 1');
+        } finally {
+          client.close();
+        }
+        await writeFile(path.join(source, 'preview.jpg'), 'restored preview');
+      },
+    });
+    const target = path.join(fixture.targetHome, mirror);
+    mkdirSync(target, { recursive: true });
+    const catalogPath = path.join(target, 'catalog.db');
+    const journal = `${catalogPath}-journal`;
+    const previewPath = path.join(target, 'preview.jpg');
+    await writeFile(journal, 'stale journal');
+    await writeFile(`${previewPath}-journal`, 'unrelated neighbour');
+
+    const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('mirror-sidecars'));
+
+    expect(result).toMatchObject({ ok: true });
+    expect(existsSync(journal)).toBe(false);
+    expect(await sqliteIntegrity(catalogPath)).toBe(true);
+    expect(await readFile(previewPath, 'utf8')).toBe('restored preview');
+    expect(await readFile(`${previewPath}-journal`, 'utf8')).toBe('unrelated neighbour');
   });
 
   it('refuses a manifest hash mismatch before touching live files', async () => {
@@ -476,7 +508,10 @@ const restorePhotoFolder = {
   defaultConfigId: null,
 };
 
-const createRestoreFixture = async ({ includePhotos = false } = {}): Promise<{
+const createRestoreFixture = async ({ includePhotos = false, seedOptionalFiles }: {
+  includePhotos?: boolean;
+  seedOptionalFiles?(home: string): Promise<void>;
+} = {}): Promise<{
   targetHome: string;
   destination: MemoryBackupDestination;
   remoteId: string;
@@ -544,7 +579,9 @@ const createRestoreFixture = async ({ includePhotos = false } = {}): Promise<{
     archive: (entries, targetPath, createdAt, signal) => writeTarZstd(entries, targetPath, createdAt, { signal }),
     encrypt: encryptBackupEnvelope,
   };
-  const backedUp = await runBackup(backupDeps, { tier: 'critical', keepLast: 7, keepWeekly: 8 }, context('seed-backup'));
+  await seedOptionalFiles?.(source.home);
+  const tier = seedOptionalFiles === undefined ? 'critical' : 'optional';
+  const backedUp = await runBackup(backupDeps, { tier, keepLast: 7, keepWeekly: 8 }, context('seed-backup'));
   await source.photos.dispose();
   if (!backedUp.ok) throw new Error(backedUp.error.message);
 

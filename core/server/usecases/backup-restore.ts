@@ -373,8 +373,11 @@ const restorePlan = (
       : [{ archivePath: file.path, restoredPath: fs.join(extractedDirectory, ...file.path.split('/')), livePath }];
   });
 
+const isRestoredSqliteDatabase = (archivePath: string): boolean =>
+  archivePath === 'catalog.db' || archivePath === 'photos.db' || /^read-only-folders\/[^/]+\/catalog\.db$/.test(archivePath);
+
 const deleteDatabaseSidecars = async (fs: FileSystemPort, databasePath: string, archivePath: string): Promise<Result<void, AppError>> => {
-  if (archivePath !== 'catalog.db' && archivePath !== 'photos.db') return ok(undefined);
+  if (!isRestoredSqliteDatabase(archivePath)) return ok(undefined);
   for (const suffix of ['-wal', '-shm', '-journal']) {
     const removed = await fs.deleteFile(`${databasePath}${suffix}`);
     if (!removed.ok) return removed;

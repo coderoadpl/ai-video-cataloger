@@ -30,6 +30,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - A read-only per-folder catalog database now uses index-only mode even in a writable folder, leaving the original database untouched.
 - `promote-home` refuses a source home whose database keeps changing while it is being copied.
+- Backup restore removes stale SQLite sidecars from replaced catalogs, including per-folder mirrors.
 
 ### Removed
 
