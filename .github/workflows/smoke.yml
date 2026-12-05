@@ -24,6 +24,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Boots the real in-process app in a temp HOME/folder and drives
-      # doctor/scan/config/status through the CLI; local-first (SQLite), so no
+      # doctor/scan/config/status through the CLI; local-first (sql.js), so no
       # database service is needed.
       - run: pnpm run smoke

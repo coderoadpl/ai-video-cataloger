@@ -67,7 +67,7 @@ jobs:
         `CLAUDE.md`, `docs/architecture.md`, and the relevant
         `docs/decisions/*.md`. Enforce:
           - Layer boundaries: `core/**` is pure TypeScript (no hono / react / mui /
-            drizzle / node:sqlite / commander / electron); `apps/**` import `core/client`
+            drizzle / sql.js / commander / electron); `apps/**` import `core/client`
             only, never `core/server` or `adapters/**`; island cores under
             `apps/web/src/features/*/core/**` stay DOM- and framework-free and are
             reached only through their `index.web.ts` binding.
