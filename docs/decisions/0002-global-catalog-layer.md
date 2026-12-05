@@ -38,7 +38,7 @@ indexes (FTS, later embeddings). All reads and writes in `CatalogRepository`
 
 The full-text index is **FTS4**, not FTS5 (`search_documents_fts` in
 `adapters/db/global-catalog-schema.ts`). The store was built on `sql.js`
-(SQLite compiled to WebAssembly), whose bundled build ships with FTS3/FTS4
+(SQLite compiled to WebAssembly), whose bundled build shipped with FTS3/FTS4
 enabled but not the FTS5 module, so FTS4 was the empirically available full-text
 option. The driver is now `node:sqlite`
 ([ADR-0022](0022-native-sqlite-wal.md)), which offers both, and the index stays

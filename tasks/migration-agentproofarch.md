@@ -9,6 +9,10 @@ foundation. Investigation ran as a multi-agent workflow (baseline
 verification + four area catalogs + consolidated impact map); every
 load-bearing claim below was re-verified against both repos.
 
+The storage references below describe the app at the time of this migration.
+[ADR-0022](../docs/decisions/0022-native-sqlite-wal.md) records the later switch
+from `sql.js` to `node:sqlite`.
+
 **Owner decisions (2026-07-25):**
 
 1. **Island cores i18n ruling accepted**: cores emit typed dictionary keys;

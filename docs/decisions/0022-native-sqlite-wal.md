@@ -12,11 +12,11 @@ conventions), [ADR-0006](0006-package-manager-pnpm.md) (no install scripts) and
 
 Every database of the app — the global catalog, the photos catalog and the
 per-folder catalogs — ran on `sql.js`, SQLite compiled to WebAssembly. That
-driver keeps the whole database in process memory and persists by exporting the
+driver kept the whole database in process memory and persisted by exporting the
 whole file, writing it to a temporary file, syncing and renaming it. The cost of
-one persisted row therefore grows with the size of the library, not with the
-size of the change, and so does the resident memory of every process that opens
-the catalog. The architecture named this from the start ("`better-sqlite3` is
+one persisted row therefore grew with the size of the library, not with the
+size of the change, as did the resident memory of each process that opened the
+catalog. The architecture named this from the start ("`better-sqlite3` is
 the named alternative if sql.js performance ever hurts") and the photos design
 accepted it as write amplification worked around by batching.
 
@@ -74,8 +74,21 @@ under Electron 41, both as the main process and run-as-node (bundled SQLite
   | `sql.js`, whole-file rewrite | 22.5–25.6 ms | 43–50 ms | +110–134 MB at peak |
   | `node:sqlite`, WAL commit + checkpoint | 0.11–0.48 ms | 0.2–2.5 ms | +3.7 MB at peak |
 
-  The store-level numbers of the shipped implementation are recorded with the
-  change that lands it (`pnpm run bench:storage`).
+- **Store-level benchmark:** `pnpm run bench:storage` (defaults: 50 000 rows,
+  25 single-row updates with a flush each), Node 22.23.1, range across three runs.
+
+  | Measurement | Before (`sql.js`) | After (`node:sqlite` with WAL) |
+  |---|---:|---:|
+  | Catalog rows | 50 000 | 50 000 |
+  | Database size (bytes) | 152 477 696 | 151 789 568 |
+  | Open (ms) | 44.96–166.08 | 5.23–5.66 |
+  | Write + flush median (ms) | 86.27–154.59 | 0.57–0.74 |
+  | Write + flush p95 (ms) | 165.50–343.58 | 0.88–1.96 |
+  | Write + flush max (ms) | 168.79–409.43 | 1.35–3.36 |
+  | Flush median (ms) | 85.21–153.51 | 0.36–0.52 |
+  | RSS after open (MiB) | 308.4–342.6 | 153.0–190.3 |
+  | Peak sampled RSS (MiB) | 557.8–609.5 | 154.9–192.1 |
+  | Process RSS high-water mark (MiB) | 557.8–609.5 | 165.3–192.2 |
 
 No probe found a blocker, so the fallback to a native addon is not taken.
 

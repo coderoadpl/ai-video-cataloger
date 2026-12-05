@@ -1070,7 +1070,7 @@ driven by real clicks.
       so the two tiles are then **re-selected for real** — Cmd-click on each, or
       one click on "Zaznacz wszystko" — before "Przywróć zaznaczone" is
       clicked and both are asserted back in the default view. Secondary invariant, only
-      after the UI assertions: `catalog.db` read via sql.js shows `hidden_at`
+      after the UI assertions: a SQLite read of `catalog.db` shows `hidden_at`
       set and then cleared.
 - [ ] **Person leg:** the seed additionally inserts one `people` row with a
       generic name and one `face_observations` row per seeded file pointing at
@@ -1091,7 +1091,7 @@ driven by real clicks.
       the reference (US-A6). Assert: the tile disappears, the file is no longer
       at its path, the recorded path equals the fixture path, and the artifact
       directories for that fingerprint are gone. Secondary invariant, after the
-      UI assertions: `catalog.db` read via sql.js has no `files`, `analyses` or
+      UI assertions: a SQLite read of `catalog.db` finds no `files`, `analyses` or
       `face_observations` row for that fingerprint. The macOS Trash itself is
       **not** asserted — the run uses an isolated HOME and the stub unlinks
       instead of trashing. No pre-seeding of `folder-store.json`, no

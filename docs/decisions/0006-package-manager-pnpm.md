@@ -22,8 +22,9 @@ couplings to `node_modules`**:
 
 - `electron-builder.config.js` names `node_modules/ffmpeg-static/ffmpeg`,
   `node_modules/@ffprobe-installer/darwin-arm64/ffprobe`,
-  `node_modules/sql.js/dist/sql-wasm.wasm` and the `onnxruntime-node` darwin
-  binding directly, in both `files` and `asarUnpack`;
+  and the `onnxruntime-node` darwin binding directly in both `files` and
+  `asarUnpack`. At the time it also named the SQLite WebAssembly asset, removed
+  by [ADR-0022](0022-native-sqlite-wal.md);
 - the staged CLI (`scripts/build-packaged-cli.mjs`, the `afterPack` symlink)
   resolves `onnxruntime-node` out of the packaged `node_modules`;
 - round 1 had already been burned once on this exact ground — a bare npm 11

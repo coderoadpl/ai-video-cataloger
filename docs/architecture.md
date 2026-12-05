@@ -62,10 +62,10 @@ server. The lock records the owning process (pid/hostname/name) and is
 acquired per `lockMode` — `none` (CLI reads), `lazy` (acquire on first
 write), or `eager` (acquire at startup) — with a process-alive check that
 lets a live peer block and a dead peer's stale lock be taken over. A running
-job holds the lease for its whole run; one-off mutations flush without
-dropping it. A flush that fails to persist keeps its dirty rows in memory and
-keeps the lock, because dropping it would let a peer write the file that the
-retry is about to overwrite; the failure is reported through
+job holds the lease for its whole run; one-off mutations do not release an
+active lease. Writes commit to the WAL; a flush checkpoints them into the main
+database file. A failed checkpoint leaves the committed writes in the WAL,
+keeps the writer lock for a later retry, and is reported through
 `durabilityStatus()` (`degraded`, `pendingWrites`, `lastErrorCode`), which the
 bottom bar, `index status` and `photos status` surface, while the write itself
 still reports success. When the lock can't be acquired the renderer drops to a
@@ -173,7 +173,7 @@ invalid rows and missing `(fingerprint, sourceConfigId)` analyses without
 aborting valid rows, copies the source transcript verbatim into the new
 analysis, normalizes imported tags through `normalizeTagList`, and upserts the
 translation variant. All catalog mutations for the entire NDJSON batch are
-enclosed in one sql.js transaction. Search-document writes are deferred during
+enclosed in one SQLite transaction. Search-document writes are deferred during
 that batch and each affected fingerprint is rebuilt once after its final
 selection is known.
 Dry runs perform the same parsing, source lookup, identity derivation, and
@@ -1153,9 +1153,9 @@ which `syncPhotoSearchDocument` already keeps in sync with the selected
 variant on every write, so a filter or sort by tag/description honors the
 resolved variant, not an arbitrary one. Browse mode pushes `WHERE`/`ORDER
 BY`/`LIMIT`/`OFFSET`/`COUNT(*)` to SQLite; match mode reuses the same
-JS-scored, load-all-then-slice FTS approach `searchPhotos` already uses (no
-real `bm25()` push-down in the sql.js FTS5 build) — an accepted, pre-existing
-bound, not a new one introduced here.
+JS-scored, load-all-then-slice FTS approach `searchPhotos` already uses. The
+index stays on FTS4 for file compatibility
+([ADR-0022](decisions/0022-native-sqlite-wal.md)), so FTS5's `bm25()` is not used.
 
 `core/client/queries.ts` (`libraryCollectionQuery`) and `apps/web/src/api.ts`
 (`actions.libraryCollection`) wire the route with a registered query key,
@@ -1474,12 +1474,12 @@ already reads that projection to build person views. `POST
 through the existing `GlobalCatalogStore.mergePeople` write under the same
 `withCatalogWriteLock` every other faces write uses, with both inside one
 `withBatch` transaction. It calls the store method rather than the `facesMerge`
-use-case because `facesMerge` flushes right after merging, and a sql.js flush
-inside an open batch closes and reopens the database handle, rolling the
-transaction back; flushing is `withCatalogWriteLock`'s job, after the batch has
-committed. `POST /api/faces/pairs/undo` removes the most recent user-sourced
-`different` or `skip` row (an imported corpus row is never undoable by a
-keystroke); a merge is not undoable and the route says so in a successful envelope
+use-case because `facesMerge` also flushes, and checkpoints are only allowed
+after the batch commits ([ADR-0022](decisions/0022-native-sqlite-wal.md)). Here,
+`withCatalogWriteLock` flushes after the commit. `POST /api/faces/pairs/undo`
+removes the most recent user-sourced `different` or `skip` row (an imported
+corpus row is never undoable by a keystroke); a merge is not undoable and the
+route says so in a successful envelope
 (`reason: 'merge_not_undoable'`) rather than through a new error kind. `POST
 /api/faces/pairs/import` turns the ADR-0018 D4 labelled-pairs corpus into
 decisions in one pass — the CLI parses the file and posts the parsed pairs, so

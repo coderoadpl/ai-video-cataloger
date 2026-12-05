@@ -13,11 +13,12 @@ before any of that code could be written.
 
 ## Decision
 
-- **A separate `~/.ai-video-cataloger/photos.db`**, on the same drizzle-over-sql.js
-  driver stack as `catalog.db`, rather than nullable-everything video tables.
-  Persistence is batch-checkpointed (500 files per persist) instead of the
-  video catalog's per-25-mutation auto-flush, because a 50k-photo scan would
-  otherwise perform thousands of full-database rewrites.
+- **A separate `~/.ai-video-cataloger/photos.db`**, on the same SQLite driver
+  stack as `catalog.db`, rather than nullable-everything video tables. At the
+  time, the sql.js driver rewrote the whole database at every flush, so scans
+  grouped writes into 500-file batches instead of flushing every 25 mutations.
+  The scan still batches writes, but both databases now use `node:sqlite` in
+  WAL mode ([ADR-0022](0022-native-sqlite-wal.md)).
 - **`ph_` + first 16 hex of a full-content SHA-256** as the photo fingerprint.
   Photos are read in full anyway for EXIF, and a full-content hash removes
   the one real collision risk video's partial hash doesn't have: burst-mode

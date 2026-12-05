@@ -467,7 +467,7 @@ core/domain       pure domain types, config, model catalogs, Result/AppError
 core/contract     zod routes, envelopes, HTTP and CLI exit mappings, desktop bridge contract
 core/server       use-cases and ports
 core/client       typed client descriptors and fetch client
-adapters          sql.js/drizzle, ffmpeg, whisper, analyzers, Ollama runtime, jobs, fs
+adapters          node:sqlite/Drizzle, ffmpeg, whisper, analyzers, Ollama runtime, jobs, fs
 apps/server       Hono app and createApp composition factory
 apps/desktop      Electron main/preload composition root
 apps/web          React 19 renderer

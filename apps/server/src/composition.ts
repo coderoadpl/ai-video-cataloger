@@ -146,11 +146,14 @@ export interface AppDeps {
   readiness: ReadinessCache;
 }
 
+const dbDriverSchema = z.enum(['sqlite', 'memory']);
+type DbDriver = z.infer<typeof dbDriverSchema>;
+
 export interface AppConfig {
   version?: string;
   workingDirectory?: string;
   homeDirectory?: string;
-  dbDriver?: 'sql-js' | 'memory';
+  dbDriver?: DbDriver;
   isPackaged?: boolean;
   processName?: CatalogLockProcessName | undefined;
   catalogLockMode?: 'lazy' | 'eager' | undefined;
@@ -520,11 +523,9 @@ class ProviderRoutingAnalyzerAdapter implements AnalyzerPort {
   }
 }
 
-const dbDriverSchema = z.enum(['sql-js', 'memory']);
-
-const dbDriverFromEnv = (value: string | undefined): 'sql-js' | 'memory' => {
+const dbDriverFromEnv = (value: string | undefined): DbDriver => {
   const parsed = dbDriverSchema.safeParse(value);
-  return parsed.success ? parsed.data : 'sql-js';
+  return parsed.success ? parsed.data : 'sqlite';
 };
 
 export const inMemoryDbRequested = (): boolean => dbDriverFromEnv(process.env.DB_DRIVER) === 'memory';

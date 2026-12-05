@@ -340,10 +340,10 @@ the CLI consume the same partition.
 
 ## Technical Considerations
 
-- **DB driver**: drizzle over a synchronous SQLite driver; current app uses
-  sql.js (wasm). Choose sql.js-compatible reading of existing files vs
-  better-sqlite3 (native rebuild for Electron) in the scaffold ADR; the
-  file-format compat test (US-301) is the gate either way.
+- **DB driver**: the rewrite originally chose Drizzle over sql.js to keep
+  reading existing SQLite files without a native-addon rebuild for Electron.
+  [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md) now uses the built-in
+  `node:sqlite` driver and preserves that file-format compatibility (US-301).
 - **Known old-app quirks — deliberate deviations** (fix-forward, each noted
   in docs and release notes; everything else is bug-for-bug parity):
   1. `process` ignores per-folder `frames`/`whisper_mode`/`whisper_model`/
