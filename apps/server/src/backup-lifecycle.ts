@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import initSqlJs from 'sql.js';
 
-import { PHOTOS_SCHEMA_VERSION, sqlJsWasmConfig } from '@adapters/db/index.js';
+import { PHOTOS_SCHEMA_VERSION } from '@adapters/db/index.js';
+import { verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
 import { BackupStateFile } from '@adapters/backup/state-store.js';
 import {
   backupKeyFingerprint,
@@ -139,7 +138,7 @@ export const createBackupLifecycle = (options: BackupLifecycleOptions): BackupLi
       now,
       loadEncryptionKey: () => loadBackupEncryptionKey(options.secrets),
       parseRecoveryKey,
-      verifyDatabase: verifySqliteIntegrity,
+      verifyDatabase: verifyRestoreDatabase,
       decrypt: decryptBackupEnvelope,
       extract: extractTarZstd,
     });
@@ -247,21 +246,13 @@ export const createBackupLifecycle = (options: BackupLifecycleOptions): BackupLi
   };
 };
 
-const verifySqliteIntegrity = async (
+const verifyRestoreDatabase = async (
   databasePath: string,
   archivePath: string,
 ): Promise<Result<void, AppError>> => {
   try {
-    const SQL = await initSqlJs(sqlJsWasmConfig());
-    const client = new SQL.Database(readFileSync(databasePath));
-    try {
-      if (client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0] !== 'ok') {
-        return { ok: false, error: appError('backup_integrity_failed', `Backup database failed integrity_check: ${archivePath}`) };
-      }
-      return ok(undefined);
-    } finally {
-      client.close();
-    }
+    verifySqliteIntegrity(databasePath);
+    return ok(undefined);
   } catch {
     return { ok: false, error: appError('backup_integrity_failed', `Backup database failed integrity_check: ${archivePath}`) };
   }

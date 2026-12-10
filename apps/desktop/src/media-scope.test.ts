@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { SqlJsPhotosStore } from '../../../adapters/db/photos-store.js';
+import { SqlitePhotosStore } from '../../../adapters/db/photos-store.js';
 
 import {
   catalogMediaRoots,
@@ -344,7 +344,7 @@ describe('resolveRevealPath', () => {
     const target = path.join(photoRoot, 'trip', 'photo.jpg');
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, 'photo', 'utf8');
-    const store = new SqlJsPhotosStore({ homeDirectory: current });
+    const store = new SqlitePhotosStore({ homeDirectory: current });
     await store.startPhotoRun({
       runId: 'photo-run-reveal',
       root: photoRoot,

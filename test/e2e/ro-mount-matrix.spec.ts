@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
-import { SqlJsGlobalCatalogStore } from '../../adapters/db/index.js';
+import { SqliteGlobalCatalogStore } from '../../adapters/db/index.js';
 import { type AppError, type Result } from '../../core/domain/index.js';
 import { addSampleTo, runCli } from './helpers.js';
 import { matrixAllowsSkip, missingLegMessage, systemOllamaModelMissingReason } from './matrix-support.js';
@@ -137,7 +137,7 @@ const seedTrashCatalog = async (home: string, entries: readonly {
   fingerprint: string;
   fileName: string;
 }[]): Promise<void> => {
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
   try {
     for (const entry of entries) {
       expectResult(await globalCatalog.upsertFolder({
@@ -185,7 +185,7 @@ const seedTrashCatalog = async (home: string, entries: readonly {
 };
 
 const catalogFileExists = async (home: string, fingerprint: string): Promise<boolean> => {
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
   try {
     const file = await globalCatalog.getFile(fingerprint);
     expectResult(file);

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readdir, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -41,6 +42,26 @@ if (info === null || !info.isDirectory()) {
 }
 
 const files = await walk(appPath);
+
+const legacySqliteAsset = 'sql-wasm.wasm';
+const legacySqliteAssets = files
+  .filter((file) => path.basename(file) === legacySqliteAsset)
+  .map((file) => path.relative(appPath, file));
+const archive = path.join('Contents', 'Resources', 'app.asar');
+try {
+  const require = createRequire(import.meta.url);
+  const builderRequire = createRequire(require.resolve('electron-builder'));
+  const appBuilderRequire = createRequire(builderRequire.resolve('app-builder-lib'));
+  const { listPackage } = appBuilderRequire('@electron/asar');
+  for (const entry of listPackage(path.join(appPath, archive))) {
+    if (path.basename(entry) === legacySqliteAsset) legacySqliteAssets.push(`${archive}${entry}`);
+  }
+} catch (error) {
+  fail(`cannot inspect ${archive}: ${error.message}`);
+}
+if (legacySqliteAssets.length > 0) {
+  fail(`found legacy SQLite WebAssembly assets:\n${legacySqliteAssets.join('\n')}`);
+}
 
 const onnxBindings = files.filter((file) => file.endsWith(path.join('onnxruntime-node', 'bin', 'napi-v6', 'darwin', 'arm64', 'onnxruntime_binding.node')));
 if (onnxBindings.length !== 1) {

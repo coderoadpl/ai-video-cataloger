@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SqlJsGlobalCatalogStore } from '../../adapters/db/index.js';
+import { SqliteGlobalCatalogStore } from '../../adapters/db/index.js';
 import { type AppError, type Result } from '../../core/domain/index.js';
 import { ensureE2eFaceModels } from './face-models.js';
 import { awaitPeopleGridUnfolded, copyPhotoFixtures, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, stubOpenDialog } from './helpers.js';
@@ -155,7 +155,7 @@ const seedMergeCatalog = async (workdir: string): Promise<{ workspacePath: strin
 
   expectOk(await ensureE2eFaceModels({ homeDirectory }));
 
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory });
   try {
     expectOk(await globalCatalog.upsertFolder({
       folderId: MERGE_FOLDER_ID,

@@ -1,44 +1,21 @@
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-import type initSqlJs from 'sql.js';
-import type { SqlValue } from 'sql.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { CatalogFile, CatalogFolder, FaceObservation, Person } from '@core/domain/index.js';
 import type { CatalogSearchFilters } from '@core/server/ports.js';
 
-interface CapturedStatement {
-  sql: string;
-  params: Record<string, SqlValue> | undefined;
-}
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
+import { SqlitePhotosStore } from './photos-store.js';
+import { observeSqliteQueries, sqlitePlanLines as planLines, type CapturedStatement } from './test-support/sqlite-queries.js';
 
-const captured = vi.hoisted((): { statements: CapturedStatement[] } => ({ statements: [] }));
+const captured: { statements: CapturedStatement[] } = { statements: [] };
 
-vi.mock('sql.js', async () => {
-  const actual = await vi.importActual<{ default: typeof initSqlJs }>('sql.js');
-  return {
-    default: async (config: Parameters<typeof actual.default>[0]) => {
-      const SQL = await actual.default(config);
-      const exec = SQL.Database.prototype.exec;
-      SQL.Database.prototype.exec = function patched(
-        this: InstanceType<typeof SQL.Database>,
-        ...args: [string, Record<string, SqlValue> | undefined]
-      ) {
-        captured.statements.push({ sql: args[0], params: args[1] });
-        return exec.apply(this, args);
-      };
-      return SQL;
-    },
-  };
-});
-
-const { SqlJsGlobalCatalogStore } = await import('./global-catalog.js');
-const { SqlJsPhotosStore } = await import('./photos-store.js');
+beforeEach(() => observeSqliteQueries(captured.statements));
 
 const tempRoots: string[] = [];
+const stores: (SqliteGlobalCatalogStore | SqlitePhotosStore)[] = [];
 
 const tempHome = async (): Promise<string> => {
   const home = await mkdtemp(path.join(tmpdir(), 'avc-faces-plan-'));
@@ -47,7 +24,9 @@ const tempHome = async (): Promise<string> => {
 };
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   captured.statements.length = 0;
+  for (const store of stores.splice(0).reverse()) await store.dispose();
   while (tempRoots.length > 0) {
     const home = tempRoots.pop();
     if (home !== undefined) await rm(home, { recursive: true, force: true });
@@ -126,21 +105,11 @@ const lastSelect = (needle: string): CapturedStatement => {
   return match;
 };
 
-const planLines = async (databasePath: string, statement: CapturedStatement): Promise<string[]> => {
-  const SQL = await vi.importActual<{ default: typeof initSqlJs }>('sql.js').then((actual) => actual.default());
-  const client = new SQL.Database(readFileSync(databasePath));
-  try {
-    const result = client.exec(`EXPLAIN QUERY PLAN ${statement.sql}`, statement.params);
-    return (result[0]?.values ?? []).map((row) => String(row[3]));
-  } finally {
-    client.close();
-  }
-};
-
 describe('face-filtered read paths', () => {
   it('answers a person-filtered catalog search through the covering person and fingerprint index', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
+    stores.push(store);
     await store.upsertFolder(folder);
     await store.upsertPerson(person);
     await store.withBatch(async () => {
@@ -173,7 +142,8 @@ describe('face-filtered read paths', () => {
 
   it('binds a person fingerprint allow list as one parameter instead of one per file', async () => {
     const home = await tempHome();
-    const photos = new SqlJsPhotosStore({ homeDirectory: home });
+    const photos = new SqlitePhotosStore({ homeDirectory: home });
+    stores.push(photos);
     expect((await photos.upsertFolder({
       folderId: 'path-plan',
       currentPath: '/media/plan',
@@ -203,6 +173,7 @@ describe('face-filtered read paths', () => {
     expect(page.ok).toBe(true);
 
     const boundParameters = captured.statements.map((statement) => Object.keys(statement.params ?? {}).length);
+    expect(boundParameters.length).toBeGreaterThan(0);
     expect(Math.max(...boundParameters)).toBeLessThan(8);
   });
 });

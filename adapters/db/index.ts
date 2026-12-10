@@ -1,9 +1,8 @@
 export {
   JsonConfigStore,
-  SqlJsCatalogRepositoryFactory,
-  sqlJsWasmConfig,
-  type SqlJsAdapterOptions,
-} from './sql-js.js';
+  SqliteCatalogRepositoryFactory,
+  type SqliteAdapterOptions,
+} from './folder-catalog.js';
 export {
   config,
   createCatalogSchemaSql,
@@ -12,7 +11,7 @@ export {
   videos,
 } from './schema.js';
 export {
-  SqlJsGlobalCatalogStore,
+  SqliteGlobalCatalogStore,
   type GlobalCatalogAdapterOptions,
 } from './global-catalog.js';
 export {
@@ -22,7 +21,7 @@ export {
   type HomeLockOptions,
 } from './home-lock.js';
 export {
-  SqlJsPhotosStore,
+  SqlitePhotosStore,
   photosDbPath,
   type PhotosAdapterOptions,
 } from './photos-store.js';

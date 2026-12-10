@@ -62,10 +62,10 @@ server. The lock records the owning process (pid/hostname/name) and is
 acquired per `lockMode` — `none` (CLI reads), `lazy` (acquire on first
 write), or `eager` (acquire at startup) — with a process-alive check that
 lets a live peer block and a dead peer's stale lock be taken over. A running
-job holds the lease for its whole run; one-off mutations flush without
-dropping it. A flush that fails to persist keeps its dirty rows in memory and
-keeps the lock, because dropping it would let a peer write the file that the
-retry is about to overwrite; the failure is reported through
+job holds the lease for its whole run; one-off mutations do not release an
+active lease. Writes commit to the WAL; a flush checkpoints them into the main
+database file. A failed checkpoint leaves the committed writes in the WAL,
+keeps the writer lock for a later retry, and is reported through
 `durabilityStatus()` (`degraded`, `pendingWrites`, `lastErrorCode`), which the
 bottom bar, `index status` and `photos status` surface, while the write itself
 still reports success. When the lock can't be acquired the renderer drops to a
@@ -82,11 +82,16 @@ an identity concept without a new ADR.
 ## Delta 3 — persistence
 
 SQLite (drizzle) behind repository ports; the composition root picks the
-driver (foundation's `DB_DRIVER` pattern). Default driver: **sql.js** (wasm,
-via `drizzle-orm/sql-js`) — the old app already ships it, the files are
-ordinary SQLite so compatibility is structural, and it avoids native-module
-rebuilds in Electron packaging; `better-sqlite3` is the named alternative if
-sql.js performance ever hurts (that swap is exactly what the port is for).
+driver (foundation's `DB_DRIVER` pattern). Default driver: **`node:sqlite`**,
+the SQLite built into the pinned Node and Electron runtimes, behind a local
+synchronous Drizzle session
+([ADR-0022](decisions/0022-native-sqlite-wal.md)). The files are ordinary
+SQLite, so compatibility with databases written by the earlier `sql.js` driver
+is structural, and a built-in module needs no native-module rebuild in Electron
+packaging; `better-sqlite3` is the named fallback if a runtime ever drops the
+built-in module. The home databases run in WAL and are kept open; per-folder
+databases stay in rollback-journal mode and are opened per operation, so no
+handle is held on removable media.
 Two scopes remain, with catalog ownership revised by
 [ADR-0002](decisions/0002-global-catalog-layer.md):
 
@@ -125,30 +130,19 @@ Two scopes remain, with catalog ownership revised by
   managed runtime files, whisper models, provider credentials, and the
   append-only spend ledger and read-only mirror below.
 
-**`GET /api/scan` no longer creates a per-folder `catalog.db` (dated
-2026-08-03, W34a).** `CatalogRepositoryFactory.open` is a create-if-missing
-funnel (schema init + an eager persist), which made `scanFolder`/
-`cachedScanFolder` — pure reads — write a legacy `catalog.db` for a folder
-never processed before, violating the CQRS split this section otherwise
-documents. `openIfExists` is the read-path counterpart: it returns the open
-repository when `{folder}/.ai-video-cataloger/catalog.db` already exists on
-disk, `null` otherwise, and never creates one; `scanFolder`/`cachedScanFolder`
-use it, while `process`/`process-drive`/`status`/`reset` — the paths that
-actually own catalog writes — keep calling `open`, unchanged. Folder-identity
-marker creation on a first scan (`{folder}/.ai-video-cataloger/folder-id`,
-W35a) is a separate, already-sanctioned write and is unaffected. Scan's
-`writable` signal for artifact-root resolution still comes from
-`CatalogRepository.writable()` whenever a catalog exists — the same signal
-`process` uses, so the two never disagree about where a folder's artifacts
-live — and falls back to the marker write's own result only for a folder that
-has no catalog at all, where the old code would have created one. A read-only
-folder that still carries a marker from a writable era therefore stays in
-index-only mode instead of reading as untracked. The
-hybrid is not fully closed: scanning a folder that already has a legacy
-`catalog.db` still rewrites that file on open (`persistWhereWritable` runs
-unconditionally inside `open`) — a pre-existing characteristic of the sql.js
-adapter, not new here, and out of scope for this pass; only *creating* one
-newly is fixed.
+**A per-folder `catalog.db` is created only on the first write.**
+`CatalogRepositoryFactory.open` returns a repository even if the file is absent;
+reads on a missing catalog return empty results. `scanFolder` and
+`cachedScanFolder` use `openIfExists` to distinguish a missing catalog from an
+existing one. Folder-identity marker creation on a first scan
+(`{folder}/.ai-video-cataloger/folder-id`, W35a) is a separate write and is
+unaffected. Scan uses `CatalogRepository.writable()` for artifact-root
+resolution whenever it has a repository, matching `process`. If there is no
+catalog, it uses the folder identity's persistence signal instead. If either the
+catalog directory or the existing database file rejects writes, the repository
+runs in index-only mode with a private copy of the database and its SQLite
+sidecars, or in memory if no database exists
+([ADR-0022](decisions/0022-native-sqlite-wal.md)).
 
 `files` and the photos store's `photos` each carry a nullable
 `hidden_at INTEGER` (migrations V17 / v7), the browse-visibility annotation
@@ -180,7 +174,7 @@ invalid rows and missing `(fingerprint, sourceConfigId)` analyses without
 aborting valid rows, copies the source transcript verbatim into the new
 analysis, normalizes imported tags through `normalizeTagList`, and upserts the
 translation variant. All catalog mutations for the entire NDJSON batch are
-enclosed in one sql.js transaction. Search-document writes are deferred during
+enclosed in one SQLite transaction. Search-document writes are deferred during
 that batch and each affected fingerprint is rebuilt once after its final
 selection is known.
 Dry runs perform the same parsing, source lookup, identity derivation, and
@@ -218,9 +212,9 @@ GeoNames snapshot, never a render-time geocoder. See
 [ADR-0015](decisions/0015-timeline-gps-provenance-and-offline-places.md) for
 the schema and the still-pending production dataset.
 
-A source folder that cannot be written to (write-protected external drive,
-`chmod -w`) is not a failure: opening its catalog degrades to an in-memory
-repository (`CatalogRepository.writable()` reports it), artifacts are mirrored
+A source folder or catalog file that cannot be written to is not a failure:
+opening its catalog degrades to a private copy or an in-memory repository
+(`CatalogRepository.writable()` reports it), artifacts are mirrored
 to `~/.ai-video-cataloger/read-only-folders/{folderId}/`, renaming is forced
 off, the NDJSON snapshot is skipped with a `catalog_snapshot_skipped` warning
 per file, and the analysis still lands in the canonical global index. See
@@ -1179,7 +1173,7 @@ analyzed-only would make an unanalyzed photo unreachable from the UI. Verified
 in `core/server/usecases/collection.test.ts` (a
 scanned-not-analyzed photo is absent from the feed and does not count toward
 `photoTotal`; an analyzed one is present) and against the real
-`SqlJsPhotosStore` in `apps/server/src/collection-real-stores.test.ts`.
+`SqlitePhotosStore` in `apps/server/src/collection-real-stores.test.ts`.
 
 `PhotosStore.collectionPage` (`adapters/db/photos-store.ts`) is SQL-pushed
 and variant-aware exactly like `searchPhotos`: it reads `photo_search_documents`,
@@ -1187,9 +1181,9 @@ which `syncPhotoSearchDocument` already keeps in sync with the selected
 variant on every write, so a filter or sort by tag/description honors the
 resolved variant, not an arbitrary one. Browse mode pushes `WHERE`/`ORDER
 BY`/`LIMIT`/`OFFSET`/`COUNT(*)` to SQLite; match mode reuses the same
-JS-scored, load-all-then-slice FTS approach `searchPhotos` already uses (no
-real `bm25()` push-down in the sql.js FTS5 build) — an accepted, pre-existing
-bound, not a new one introduced here.
+JS-scored, load-all-then-slice FTS approach `searchPhotos` already uses. The
+index stays on FTS4 for file compatibility
+([ADR-0022](decisions/0022-native-sqlite-wal.md)), so FTS5's `bm25()` is not used.
 
 `core/client/queries.ts` (`libraryCollectionQuery`) and `apps/web/src/api.ts`
 (`actions.libraryCollection`) wire the route with a registered query key,
@@ -1508,12 +1502,12 @@ already reads that projection to build person views. `POST
 through the existing `GlobalCatalogStore.mergePeople` write under the same
 `withCatalogWriteLock` every other faces write uses, with both inside one
 `withBatch` transaction. It calls the store method rather than the `facesMerge`
-use-case because `facesMerge` flushes right after merging, and a sql.js flush
-inside an open batch closes and reopens the database handle, rolling the
-transaction back; flushing is `withCatalogWriteLock`'s job, after the batch has
-committed. `POST /api/faces/pairs/undo` removes the most recent user-sourced
-`different` or `skip` row (an imported corpus row is never undoable by a
-keystroke); a merge is not undoable and the route says so in a successful envelope
+use-case because `facesMerge` also flushes, and checkpoints are only allowed
+after the batch commits ([ADR-0022](decisions/0022-native-sqlite-wal.md)). Here,
+`withCatalogWriteLock` flushes after the commit. `POST /api/faces/pairs/undo`
+removes the most recent user-sourced `different` or `skip` row (an imported
+corpus row is never undoable by a keystroke); a merge is not undoable and the
+route says so in a successful envelope
 (`reason: 'merge_not_undoable'`) rather than through a new error kind. `POST
 /api/faces/pairs/import` turns the ADR-0018 D4 labelled-pairs corpus into
 decisions in one pass — the CLI parses the file and posts the parsed pairs, so

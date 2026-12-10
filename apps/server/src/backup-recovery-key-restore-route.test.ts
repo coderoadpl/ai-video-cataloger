@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createBackupEncryptionKey } from '@adapters/backup/envelope.js';
 import { MemoryBackupDestination } from '@adapters/backup/memory-destination.js';
-import { JsonConfigStore, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { JsonConfigStore, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { API_ROUTES, looseEnvelopeSchema } from '@core/contract/index.js';
 import { BACKUP_ENCRYPTION_KEY_ACCOUNT, ok, type AppError, type Result } from '@core/domain/index.js';
@@ -56,8 +56,8 @@ describe('POST /api/backup/restore on a Mac whose Keychain holds no backup key',
         homeDirectory: home,
         appVersion: '0.6.25',
         fs: new NodeFileSystemPort({ homeDirectory: home, workingDirectory: home }),
-        globalCatalog: new SqlJsGlobalCatalogStore({ homeDirectory: home }),
-        photos: new SqlJsPhotosStore({ homeDirectory: home }),
+        globalCatalog: new SqliteGlobalCatalogStore({ homeDirectory: home }),
+        photos: new SqlitePhotosStore({ homeDirectory: home }),
         config: configStore,
         secrets,
         jobs: deps.jobs,

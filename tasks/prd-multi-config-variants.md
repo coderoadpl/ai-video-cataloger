@@ -454,10 +454,10 @@ everywhere, and to set a folder's default without touching every file.
   `legacy` it can never be re-derived into a real configId (the inputs were never
   recorded). This is why the migration records the per-file `analyzer`/`model` it
   does have into the variant row, so the label stays informative.
-- **Composite-key migration in SQLite** is a table rebuild, and the app's driver
-  is sql.js (Delta 3): the rebuild must run inside one transaction with foreign
-  keys deferred, and the fixture test must open the result with the same driver
-  the app ships, not a native one.
+- **Composite-key migration in SQLite** is a table rebuild: the rebuild must
+  run inside one transaction with foreign keys deferred, and the fixture test
+  must open the result with the driver that the app ships (sql.js at the time;
+  now `node:sqlite`, [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
 - **Selection and the FTS row must not drift.** The single most likely bug class
   here is a selection write that does not reach `search_documents`. The
   use-case, not the callers, owns both writes, and the test asserts through the

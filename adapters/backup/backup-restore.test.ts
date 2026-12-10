@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
-import { describe, expect, it } from 'vitest';
+import { openFolderDatabase, openReadOnlyDatabase, sqliteSidecarPaths, verifySqliteIntegrity } from '@adapters/db/sqlite-client.js';
+import { describe, expect, it, vi } from 'vitest';
 
-import { PHOTOS_SCHEMA_VERSION, SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '@adapters/db/index.js';
+import { PHOTOS_SCHEMA_VERSION, SqliteGlobalCatalogStore, SqlitePhotosStore } from '@adapters/db/index.js';
 import { NodeFileSystemPort } from '@adapters/fs/index.js';
 import { InProcessJobsPort } from '@adapters/jobs/index.js';
 import {
@@ -58,6 +58,89 @@ describe('backup restore pipeline', () => {
       lastRestoreAt: '2026-09-02T13:00:00.000Z',
     }));
     expect(existsSync(path.join(fixture.targetHome, '.ai-video-cataloger', 'backup-staging', 'restore-job'))).toBe(false);
+  });
+
+  it('removes stale SQLite sidecars before replacing a live database', async () => {
+    const fixture = await createRestoreFixture();
+    const catalog = fixture.restoreDeps.globalCatalog;
+    const dispose = catalog.dispose.bind(catalog);
+    catalog.dispose = async () => {
+      const closed = await dispose();
+      if (closed.ok) await plantStaleSidecars(fixture.targetHome);
+      return closed;
+    };
+    const replace = vi.spyOn(fixture.fs, 'replaceSqliteDatabase');
+    const rename = vi.spyOn(fixture.fs, 'renamePath');
+    const catalogPath = catalog.databasePath();
+    const configPath = path.join(path.dirname(catalogPath), 'config.json');
+
+    const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('stale-sidecars'));
+
+    expect(result).toMatchObject({ ok: true });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`${catalogPath}.restore-tmp`, catalogPath);
+    expect(rename).not.toHaveBeenCalledWith(`${catalogPath}.restore-tmp`, catalogPath);
+    expect(rename).toHaveBeenCalledWith(`${configPath}.restore-tmp`, configPath);
+    expectRemovedSidecars(fixture.targetHome);
+    await expectCatalogCounts(fixture.targetHome, { folders: 1, files: 1 });
+  });
+
+  it('replaces the live photos WAL with the photos snapshot and removes stale sidecars', async () => {
+    const fixture = await createRestoreFixture({ includePhotos: true });
+    const photos = fixture.restoreDeps.photos;
+    const photosPath = photos.databasePath();
+    const localFolder = { ...restorePhotoFolder, displayName: 'current target' };
+    expect(await photos.upsertFolder(localFolder)).toEqual(ok(undefined));
+    expect(photos.durabilityStatus().pendingWrites).toBe(true);
+    const sidecars = sqliteSidecarPaths(photosPath);
+    const dispose = photos.dispose.bind(photos);
+    photos.dispose = async () => {
+      const closed = await dispose();
+      if (closed.ok) await Promise.all(sidecars.map((sidecar) => writeFile(sidecar, 'stale sidecar')));
+      return closed;
+    };
+
+    const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('stale-photo-sidecars'));
+    expect(result).toMatchObject({ ok: true });
+    expect(sidecars.filter(existsSync)).toEqual([]);
+    const client = openReadOnlyDatabase(photosPath);
+    try {
+      expect(client.journalMode).toBe('delete');
+      expect(client.exec('SELECT display_name FROM photo_folders')[0]?.values).toEqual([[restorePhotoFolder.displayName]]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('removes a restored mirror catalog journal but preserves non-database neighbours', async () => {
+    const mirror = path.join('.ai-video-cataloger', 'read-only-folders', 'folder-1');
+    const fixture = await createRestoreFixture({
+      seedOptionalFiles: async (home) => {
+        const source = path.join(home, mirror);
+        mkdirSync(source, { recursive: true });
+        const client = openFolderDatabase(path.join(source, 'catalog.db'));
+        try {
+          client.run('PRAGMA user_version = 1');
+        } finally {
+          client.close();
+        }
+        await writeFile(path.join(source, 'preview.jpg'), 'restored preview');
+      },
+    });
+    const target = path.join(fixture.targetHome, mirror);
+    mkdirSync(target, { recursive: true });
+    const catalogPath = path.join(target, 'catalog.db');
+    const journal = `${catalogPath}-journal`;
+    const previewPath = path.join(target, 'preview.jpg');
+    await writeFile(journal, 'stale journal');
+    await writeFile(`${previewPath}-journal`, 'unrelated neighbour');
+
+    const result = await runRestore(fixture.restoreDeps, { remoteId: fixture.remoteId }, context('mirror-sidecars'));
+
+    expect(result).toMatchObject({ ok: true });
+    expect(existsSync(journal)).toBe(false);
+    expect(await sqliteIntegrity(catalogPath)).toBe(true);
+    expect(await readFile(previewPath, 'utf8')).toBe('restored preview');
+    expect(await readFile(`${previewPath}-journal`, 'utf8')).toBe('unrelated neighbour');
   });
 
   it('refuses a manifest hash mismatch before touching live files', async () => {
@@ -162,18 +245,20 @@ describe('backup restore pipeline', () => {
 
   it('rolls back from the marker after a swap failure', async () => {
     const fixture = await createRestoreFixture();
-    const failingFs = new FailingRenameFs(fixture.fs, 2);
+    const failingFs = new FailingConfigRenameFs({ homeDirectory: fixture.targetHome });
     const result = await runRestore({ ...fixture.restoreDeps, fs: failingFs }, { remoteId: fixture.remoteId }, context('swap-failure'));
 
     expect(result).toMatchObject({ ok: false, error: { code: 'restore_incomplete' } });
     const marker = path.join(fixture.targetHome, '.ai-video-cataloger', 'restore-incomplete.json');
     expect(existsSync(marker)).toBe(true);
+    await plantStaleSidecars(fixture.targetHome);
     expect(await performRestoreStartupRecovery({
       fs: fixture.fs,
       homeDirectory: fixture.targetHome,
       isOwnerAlive: () => false,
     })).toEqual(ok({ pendingOwner: null }));
     expect(existsSync(marker)).toBe(false);
+    expectRemovedSidecars(fixture.targetHome);
     expect(readFileSync(path.join(fixture.targetHome, '.ai-video-cataloger', 'config.json'), 'utf8')).toContain('current-target');
     await expectCatalogCounts(fixture.targetHome, { folders: 0, files: 0 });
   });
@@ -228,7 +313,7 @@ describe('backup restore pipeline', () => {
 
   it('leaves the rollback marker and live files untouched while another live process owns the restore', async () => {
     const fixture = await createRestoreFixture();
-    const failingFs = new FailingRenameFs(fixture.fs, 2);
+    const failingFs = new FailingConfigRenameFs({ homeDirectory: fixture.targetHome });
     const owner = { pid: 424242, hostname: 'test-host' } as const;
     const result = await runRestore(
       { ...fixture.restoreDeps, fs: failingFs, owner },
@@ -365,20 +450,11 @@ class TrackingDownloadDestination extends MemoryBackupDestination {
   }
 }
 
-class FailingRenameFs extends NodeFileSystemPort {
-  private count = 0;
-
-  constructor(
-    private readonly delegate: NodeFileSystemPort,
-    private readonly failAt: number,
-  ) {
-    super({ homeDirectory: delegate.homeDirectory(), workingDirectory: delegate.cwd() });
-  }
-
+class FailingConfigRenameFs extends NodeFileSystemPort {
   override renamePath(from: string, to: string): Promise<Result<void, AppError>> {
-    this.count += 1;
-    if (this.count === this.failAt) return Promise.resolve({ ok: false, error: appError('internal', 'Injected rename failure') });
-    return this.delegate.renamePath(from, to);
+    const configPath = this.join(this.homeDirectory(), '.ai-video-cataloger', 'config.json');
+    if (to === configPath) return Promise.resolve({ ok: false, error: appError('internal', 'Injected rename failure') });
+    return super.renamePath(from, to);
   }
 }
 
@@ -423,7 +499,19 @@ class FailingBackupState {
   }
 }
 
-const createRestoreFixture = async (): Promise<{
+const restorePhotoFolder = {
+  folderId: 'path-restore-photos',
+  currentPath: '/media/photos',
+  displayName: 'from backup',
+  firstSeenAt: '2026-09-02T12:00:00.000Z',
+  lastSeenAt: '2026-09-02T12:00:00.000Z',
+  defaultConfigId: null,
+};
+
+const createRestoreFixture = async ({ includePhotos = false, seedOptionalFiles }: {
+  includePhotos?: boolean;
+  seedOptionalFiles?(home: string): Promise<void>;
+} = {}): Promise<{
   targetHome: string;
   destination: MemoryBackupDestination;
   remoteId: string;
@@ -469,6 +557,10 @@ const createRestoreFixture = async (): Promise<{
     place: null,
   });
   if (!seededFile.ok) throw new Error(seededFile.error.message);
+  if (includePhotos) {
+    const photoFolder = await source.photos.upsertFolder(restorePhotoFolder);
+    if (!photoFolder.ok) throw new Error(photoFolder.error.message);
+  }
   const destination = new MemoryBackupDestination();
   const state = new BackupStateFile({ homeDirectory: source.home });
   const key = Buffer.alloc(32, 7);
@@ -487,7 +579,10 @@ const createRestoreFixture = async (): Promise<{
     archive: (entries, targetPath, createdAt, signal) => writeTarZstd(entries, targetPath, createdAt, { signal }),
     encrypt: encryptBackupEnvelope,
   };
-  const backedUp = await runBackup(backupDeps, { tier: 'critical', keepLast: 7, keepWeekly: 8 }, context('seed-backup'));
+  await seedOptionalFiles?.(source.home);
+  const tier = seedOptionalFiles === undefined ? 'critical' : 'optional';
+  const backedUp = await runBackup(backupDeps, { tier, keepLast: 7, keepWeekly: 8 }, context('seed-backup'));
+  await source.photos.dispose();
   if (!backedUp.ok) throw new Error(backedUp.error.message);
 
   const remote = backedUp.value;
@@ -559,8 +654,8 @@ const createCatalogHome = async (label: string, configMarker: string): Promise<{
   home: string;
   mediaRoot: string;
   fs: NodeFileSystemPort;
-  globalCatalog: SqlJsGlobalCatalogStore;
-  photos: SqlJsPhotosStore;
+  globalCatalog: SqliteGlobalCatalogStore;
+  photos: SqlitePhotosStore;
 }> => {
   const home = await mkdtemp(path.join(tmpdir(), `avc-restore-${label}-`));
   const appRoot = path.join(home, '.ai-video-cataloger');
@@ -574,8 +669,8 @@ const createCatalogHome = async (label: string, configMarker: string): Promise<{
     home,
     mediaRoot,
     fs,
-    globalCatalog: new SqlJsGlobalCatalogStore({ homeDirectory: home }),
-    photos: new SqlJsPhotosStore({ homeDirectory: home }),
+    globalCatalog: new SqliteGlobalCatalogStore({ homeDirectory: home }),
+    photos: new SqlitePhotosStore({ homeDirectory: home }),
   };
 };
 
@@ -625,10 +720,21 @@ const expectCatalogCounts = async (
   home: string,
   expected: { folders: number; files: number },
 ): Promise<void> => {
-  const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+  const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
   const counts = await store.counts();
   expect(counts).toEqual(ok(expect.objectContaining(expected)));
   await store.dispose();
+};
+
+const catalogSidecarPaths = (home: string): string[] => ['-wal', '-shm', '-journal']
+  .map((suffix) => path.join(home, '.ai-video-cataloger', `catalog.db${suffix}`));
+
+const plantStaleSidecars = async (home: string): Promise<void> => {
+  await Promise.all(catalogSidecarPaths(home).map((sidecar) => writeFile(sidecar, 'stale sidecar')));
+};
+
+const expectRemovedSidecars = (home: string): void => {
+  expect(catalogSidecarPaths(home).filter(existsSync)).toEqual([]);
 };
 
 const sqliteIntegrity = async (databasePath: string): Promise<boolean> => {
@@ -638,15 +744,8 @@ const sqliteIntegrity = async (databasePath: string): Promise<boolean> => {
 
 const sqliteIntegrityResult = async (databasePath: string, archivePath: string): Promise<Result<void, AppError>> => {
   try {
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(readFileSync(databasePath));
-    try {
-      return client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0] === 'ok'
-        ? ok(undefined)
-        : { ok: false, error: appError('backup_integrity_failed', `Backup database failed integrity_check: ${archivePath}`) };
-    } finally {
-      client.close();
-    }
+    verifySqliteIntegrity(databasePath);
+    return ok(undefined);
   } catch {
     return { ok: false, error: appError('backup_integrity_failed', `Backup database failed integrity_check: ${archivePath}`) };
   }

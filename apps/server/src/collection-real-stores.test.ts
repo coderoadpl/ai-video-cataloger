@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { CatalogAnalysis, CatalogFile, CatalogFolder } from '@core/domain/index.js';
 import { libraryCollection, type CollectionFiltersInput, type PhotoFolderRecord, type PhotoRecord } from '@core/server/index.js';
 
-import { SqlJsGlobalCatalogStore } from '@adapters/db/global-catalog.js';
-import { SqlJsPhotosStore } from '@adapters/db/photos-store.js';
+import { SqliteGlobalCatalogStore } from '@adapters/db/global-catalog.js';
+import { SqlitePhotosStore } from '@adapters/db/photos-store.js';
 import { InMemoryFileSystem, InMemoryMedia } from '../../../test/server/usecases/test-fakes.js';
 
 const tempRoots: string[] = [];
@@ -124,7 +124,7 @@ const photo = (fingerprint: string, capturedAt: string | null, fileName: string)
   selectedConfigId: null,
 });
 
-const analyzePhoto = async (photos: SqlJsPhotosStore, fingerprint: string): Promise<void> => {
+const analyzePhoto = async (photos: SqlitePhotosStore, fingerprint: string): Promise<void> => {
   await photos.upsertAnalysisConfig({
     configId: 'cfg_test',
     descriptorJson: '{"kind":"photo"}',
@@ -149,8 +149,8 @@ const analyzePhoto = async (photos: SqlJsPhotosStore, fingerprint: string): Prom
 
 const buildDeps = async () => {
   const home = await tempHome();
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory: home });
-  const photos = new SqlJsPhotosStore({ homeDirectory: home });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: home });
+  const photos = new SqlitePhotosStore({ homeDirectory: home });
   const fs = new InMemoryFileSystem('/media');
   fs.addDirectory(videoFolder.currentPath);
   fs.addDirectory(photoFolder.currentPath);
@@ -158,7 +158,7 @@ const buildDeps = async () => {
   return { deps: { globalCatalog, photos, fs, media }, globalCatalog, photos };
 };
 
-describe('libraryCollection against real SqlJsGlobalCatalogStore + SqlJsPhotosStore', () => {
+describe('libraryCollection against real SqliteGlobalCatalogStore + SqlitePhotosStore', () => {
   it('finds a freshly analyzed photo by a word that only its description carries', async () => {
     const { deps, globalCatalog, photos } = await buildDeps();
     await globalCatalog.upsertFolder(videoFolder);

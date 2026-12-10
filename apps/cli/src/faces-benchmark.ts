@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 
-import initSqlJs from 'sql.js';
 import { z } from 'zod';
 
 import {
@@ -11,17 +10,16 @@ import {
   err,
   labelledPairSchema,
   matchReferenceToNative,
-  nativeObservationSchema,
   ok,
   referencePartitionRecordSchema,
   runBenchmark,
   type AppError,
   type BenchmarkReport,
   type LabelledPair,
-  type NativeObservation,
   type ReferencePartitionRecord,
   type Result,
 } from '@core/domain/index.js';
+import { readFacesBenchmarkCatalog } from '@server/src/faces-benchmark-catalog.js';
 
 const benchmarkSourcesSchema = z.object({
   reference: z.string().min(1),
@@ -34,14 +32,6 @@ const benchmarkSourcesSchema = z.object({
 
 export type BenchmarkSources = z.input<typeof benchmarkSourcesSchema>;
 
-const sqlRowSchema = z.tuple([
-  z.string().min(1),
-  z.string().min(1),
-  z.string(),
-  z.instanceof(Uint8Array),
-  z.number(),
-]);
-
 export const runFromOptions = async (input: BenchmarkSources): Promise<Result<BenchmarkReport, AppError>> => {
   try {
     const options = benchmarkSourcesSchema.safeParse(input);
@@ -52,8 +42,9 @@ export const runFromOptions = async (input: BenchmarkSources): Promise<Result<Be
     const thresholds = sources.thresholds ?? defaultThresholdSweep();
     const strongFractions = sources.strongFractions;
     if (sources.catalog !== undefined) {
-      const native = await readNativeObservations(sources.catalog);
-      return ok(runBenchmark(matchReferenceToNative(reference, native, pairs), thresholds, strongFractions));
+      const native = readFacesBenchmarkCatalog(sources.catalog);
+      if (!native.ok) return native;
+      return ok(runBenchmark(matchReferenceToNative(reference, native.value, pairs), thresholds, strongFractions));
     }
     const observations = sources.observations === undefined
       ? reference
@@ -113,29 +104,4 @@ const mergeReferenceObservations = (
 ): ReferencePartitionRecord[] => {
   const observationsById = new Map(observations.map((observation) => [observation.obsId ?? observation.observationId, observation]));
   return reference.map((record) => ({ ...observationsById.get(record.observationId), ...record }));
-};
-
-const readNativeObservations = async (catalogPath: string): Promise<NativeObservation[]> => {
-  const SQL = await initSqlJs();
-  const client = new SQL.Database(await readFile(catalogPath));
-  const result = client.exec('SELECT obs_id, fingerprint, bbox_json, embedding, quality FROM face_observations WHERE media = \'photo\' ORDER BY obs_id');
-  const rows = result[0]?.values ?? [];
-  return rows.map((row) => nativeFromSqlRow(sqlRowSchema.parse(row)));
-};
-
-const nativeFromSqlRow = (row: z.output<typeof sqlRowSchema>): NativeObservation => {
-  const [obsId, fingerprint, bboxJson, embeddingBlob, quality] = row;
-  const bbox = nativeObservationSchema.shape.bbox.parse(JSON.parse(bboxJson));
-  return nativeObservationSchema.parse({
-    obsId,
-    fingerprint,
-    bbox,
-    embedding: blobToEmbedding(embeddingBlob),
-    quality,
-  });
-};
-
-const blobToEmbedding = (value: Uint8Array): number[] => {
-  const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  return [...new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))];
 };

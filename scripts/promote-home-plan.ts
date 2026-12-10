@@ -42,8 +42,12 @@ export interface PromotionPlan {
   sourceCounts: HomeSnapshot['counts'];
 }
 
+export type HomeDatabaseFile = typeof CATALOG_DB_FILE | typeof PHOTOS_DB_FILE;
+
 export type PromotionBlockReason =
   | { kind: 'source_catalog_missing'; sourceHomeDirectory: string }
+  | { kind: 'source_database_changing'; db: HomeDatabaseFile }
+  | { kind: 'source_database_unreadable'; db: HomeDatabaseFile; detail: string }
   | { kind: 'source_schema_too_new'; db: 'catalog' | 'photos'; found: number; supported: number }
   | { kind: 'photos_conflict' }
   | { kind: 'already_promoted'; promotedAt: string };
@@ -133,6 +137,10 @@ export const describeBlockReason = (reason: PromotionBlockReason): string => {
   switch (reason.kind) {
     case 'source_catalog_missing':
       return `no catalog.db found under ${reason.sourceHomeDirectory}/${CATALOG_DIR_NAME}/ — nothing to promote.`;
+    case 'source_database_changing':
+      return `source ${reason.db} kept changing during the copy — close the app using the source home and retry.`;
+    case 'source_database_unreadable':
+      return `could not verify source ${reason.db}: ${reason.detail}`;
     case 'source_schema_too_new':
       return `source ${reason.db}.db schema version ${String(reason.found)} is newer than the `
         + `supported version ${String(reason.supported)} — upgrade the app before promoting.`;

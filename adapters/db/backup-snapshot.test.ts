@@ -2,14 +2,15 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 
-import initSqlJs from 'sql.js';
+import { openReadOnlyDatabase } from './sqlite-client.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GLOBAL_CATALOG_SCHEMA_VERSION, type CatalogFolder } from '@core/domain/index.js';
 
-import { SqlJsGlobalCatalogStore } from './global-catalog.js';
-import { SqlJsPhotosStore } from './photos-store.js';
-import { SNAPSHOT_LEASE_TIMEOUT_MS } from './sql-js.js';
+import { SqliteGlobalCatalogStore } from './global-catalog.js';
+import { PHOTOS_SCHEMA_VERSION } from './photos-schema.js';
+import { SqlitePhotosStore } from './photos-store.js';
+import { SNAPSHOT_LEASE_TIMEOUT_MS } from './folder-catalog.js';
 
 const roots: string[] = [];
 
@@ -27,7 +28,7 @@ afterEach(async () => {
 describe('backup database snapshots', () => {
   it('exports 25 recent global-catalog mutations into an integrity-checked snapshot', async () => {
     const home = await tempHome();
-    const store = new SqlJsGlobalCatalogStore({ homeDirectory: home });
+    const store = new SqliteGlobalCatalogStore({ homeDirectory: home });
     const target = path.join(home, 'staging', 'catalog.db');
     for (let index = 0; index < 25; index += 1) {
       expect((await store.upsertFolder(folder(index))).ok).toBe(true);
@@ -35,11 +36,18 @@ describe('backup database snapshots', () => {
     const result = await store.snapshotTo(target);
 
     expect(result).toEqual({ ok: true, value: { sizeBytes: expect.any(Number), schemaVersion: GLOBAL_CATALOG_SCHEMA_VERSION } });
-    const SQL = await initSqlJs();
-    const client = new SQL.Database(await readFile(target));
-    expect(client.exec('SELECT COUNT(*) FROM folders')[0]?.values[0]?.[0]).toBe(25);
-    expect(client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0]).toBe('ok');
-    client.close();
+    const client = openReadOnlyDatabase(target);
+    try {
+      expect(client.journalMode).toBe('delete');
+      expect(client.exec('SELECT COUNT(*) FROM folders')[0]?.values[0]?.[0]).toBe(25);
+      expect(client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0]).toBe('ok');
+    } finally {
+      client.close();
+    }
+    const repeated = path.join(home, 'staging', 'repeated.db');
+    expect(await store.snapshotTo(repeated)).toEqual(result);
+    expect(await readFile(repeated)).toEqual(await readFile(target));
+    expect(await store.dispose()).toMatchObject({ ok: true });
   });
 
   it('waits for a live writer lease and snapshots after it is released', async () => {
@@ -53,7 +61,7 @@ describe('backup database snapshots', () => {
       startedAt: '2026-09-02T12:00:00.000Z',
       hostname: hostname(),
     })}\n`);
-    const store = new SqlJsGlobalCatalogStore({
+    const store = new SqliteGlobalCatalogStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => writerAlive,
@@ -71,7 +79,7 @@ describe('backup database snapshots', () => {
     vi.useFakeTimers();
     const home = await tempHome();
     await writeForeignLock(home);
-    const store = new SqlJsGlobalCatalogStore({
+    const store = new SqliteGlobalCatalogStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -87,7 +95,7 @@ describe('backup database snapshots', () => {
     vi.useFakeTimers();
     const home = await tempHome();
     await writeForeignLock(home);
-    const store = new SqlJsPhotosStore({
+    const store = new SqlitePhotosStore({
       homeDirectory: home,
       processName: 'cli',
       isProcessAlive: () => true,
@@ -103,7 +111,7 @@ describe('backup database snapshots', () => {
 
   it('exports the photos database through the same snapshot contract', async () => {
     const home = await tempHome();
-    const store = new SqlJsPhotosStore({ homeDirectory: home });
+    const store = new SqlitePhotosStore({ homeDirectory: home });
     await store.upsertFolder({
       folderId: 'path-aaaaaaaa',
       currentPath: '/media/photos',
@@ -113,9 +121,23 @@ describe('backup database snapshots', () => {
       defaultConfigId: null,
     });
 
-    const result = await store.snapshotTo(path.join(home, 'staging', 'photos.db'));
+    const target = path.join(home, 'staging', 'photos.db');
+    const result = await store.snapshotTo(target);
 
-    expect(result).toEqual({ ok: true, value: { sizeBytes: expect.any(Number), schemaVersion: 7 } });
+    expect(result).toEqual({ ok: true, value: { sizeBytes: expect.any(Number), schemaVersion: PHOTOS_SCHEMA_VERSION } });
+    const client = openReadOnlyDatabase(target);
+    try {
+      expect(client.journalMode).toBe('delete');
+      expect(client.exec('SELECT folder_id FROM photo_folders')[0]?.values).toEqual([['path-aaaaaaaa']]);
+      expect(client.exec('PRAGMA integrity_check')[0]?.values[0]?.[0]).toBe('ok');
+    } finally {
+      client.close();
+    }
+    expect(await store.snapshotTo(store.databasePath())).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    const repeated = path.join(home, 'staging', 'repeated-photos.db');
+    expect(await store.snapshotTo(repeated)).toEqual(result);
+    expect(await readFile(repeated)).toEqual(await readFile(target));
+    expect((await store.dispose()).ok).toBe(true);
   });
 });
 

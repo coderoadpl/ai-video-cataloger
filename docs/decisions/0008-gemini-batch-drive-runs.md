@@ -95,10 +95,11 @@ fails without a definitive rejection (a dropped connection, a timeout) keeps the
 persisted display name, because a job may exist that only that name can find;
 only a 4xx with an error body — the API refusing before it created anything —
 clears the batch state. The persist is followed by an explicit
-catalog **flush**: the sql.js store buffers writes until one, and a run killed
-while waiting for the job would otherwise wake up with nothing to re-attach to
-and pay for a second job. Measured live before the flush existed — the resumed
-run submitted `batches/kuo7…` while `batches/pr9u…` was still running.
+catalog **flush**. At the time, the sql.js store buffered writes until a
+flush, so a killed run could lose the job identity and pay for a second job.
+That duplicate submission was observed before the flush was added. With
+[ADR-0022](0022-native-sqlite-wal.md), the identity commits to the WAL, and
+this flush checkpoints it before the run waits for the remote job.
 
 **5a. One run adopts exactly one job, and says so when it leaves others
 behind.** Several unfinished runs for the same root can each hold a live batch

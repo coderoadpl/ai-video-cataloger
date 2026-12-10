@@ -43,7 +43,12 @@ export interface EnsureE2eFaceModelsOutput {
   downloadAttempts: number;
 }
 
-const nodeFaceModelsFs: FaceModelsFs = { copyFile, mkdir, readFile, stat };
+const nodeFaceModelsFs: FaceModelsFs = {
+  copyFile,
+  mkdir: async (path, options) => { await mkdir(path, options); },
+  readFile,
+  stat,
+};
 
 const scratchEnvironmentSchema = z.record(z.string(), z.string().optional());
 

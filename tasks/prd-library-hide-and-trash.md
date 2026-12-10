@@ -455,7 +455,7 @@ search, the map and Osoby, and to be listed only by the "Ukryte" filter.
       both.
 - [ ] RED tests for each bullet, plus a real-store test in
       `apps/server/src/collection-real-stores.test.ts` covering the mixed
-      video+photo case against `SqlJsPhotosStore`.
+      video+photo case against `SqlitePhotosStore`.
 - [ ] Changelog (Changed): one line naming the surfaces a hidden file leaves
       and the `hidden` parameter on the three list routes.
 
@@ -1034,8 +1034,8 @@ driven by real clicks.
       only, and running a real analyzer inside this spec would make it a
       provider test. The spec therefore seeds exactly as
       `test/e2e/library.spec.ts` already does: under the isolated HOME it
-      opens `SqlJsGlobalCatalogStore({ homeDirectory })` and
-      `SqlJsPhotosStore({ homeDirectory })` directly, writes the fixture media
+      opens `SqliteGlobalCatalogStore({ homeDirectory })` and
+      `SqlitePhotosStore({ homeDirectory })` directly, writes the fixture media
       files, and inserts the folder, file/photo and analysis rows. That is an
       **analysis-result fixture**, not a substitute for a user flow: the flow
       under test — select, hide, restore, trash — is driven entirely by real
@@ -1070,7 +1070,7 @@ driven by real clicks.
       so the two tiles are then **re-selected for real** — Cmd-click on each, or
       one click on "Zaznacz wszystko" — before "Przywróć zaznaczone" is
       clicked and both are asserted back in the default view. Secondary invariant, only
-      after the UI assertions: `catalog.db` read via sql.js shows `hidden_at`
+      after the UI assertions: a SQLite read of `catalog.db` shows `hidden_at`
       set and then cleared.
 - [ ] **Person leg:** the seed additionally inserts one `people` row with a
       generic name and one `face_observations` row per seeded file pointing at
@@ -1091,7 +1091,7 @@ driven by real clicks.
       the reference (US-A6). Assert: the tile disappears, the file is no longer
       at its path, the recorded path equals the fixture path, and the artifact
       directories for that fingerprint are gone. Secondary invariant, after the
-      UI assertions: `catalog.db` read via sql.js has no `files`, `analyses` or
+      UI assertions: a SQLite read of `catalog.db` finds no `files`, `analyses` or
       `face_observations` row for that fingerprint. The macOS Trash itself is
       **not** asserted — the run uses an isolated HOME and the stub unlinks
       instead of trashing. No pre-seeding of `folder-store.json`, no

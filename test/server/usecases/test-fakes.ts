@@ -143,7 +143,7 @@ import type {
   TranscriptionOutput,
   TranscriberPort,
 } from '../../../core/server/ports.js';
-import { JOB_CANCELLED_ERROR_MESSAGE } from '../../../core/server/ports.js';
+import { JOB_CANCELLED_ERROR_MESSAGE, SQLITE_SIDECAR_SUFFIXES } from '../../../core/server/ports.js';
 import { isReadOnlyWriteError } from '../../../core/server/usecases/folder-identity.js';
 
 export interface FakeFile {
@@ -335,13 +335,22 @@ export class InMemoryFileSystem implements FileSystemPort {
   }
 
   renamePath(from: string, to: string): Promise<Result<void, AppError>> {
+    return Promise.resolve(this.rename(from, to));
+  }
+
+  replaceSqliteDatabase(stagedPath: string, livePath: string): Result<void, AppError> {
+    for (const suffix of SQLITE_SIDECAR_SUFFIXES) this.files.delete(this.normalize(`${livePath}${suffix}`));
+    return this.rename(stagedPath, livePath);
+  }
+
+  private rename(from: string, to: string): Result<void, AppError> {
     const normalizedFrom = this.normalize(from);
     const normalizedTo = this.normalize(to);
     if (this.isUnderReadOnly(normalizedFrom) || this.isUnderReadOnly(normalizedTo)) {
-      return Promise.resolve(this.readOnlyFailure(normalizedTo));
+      return this.readOnlyFailure(normalizedTo);
     }
     if (this.directories.has(normalizedTo)) {
-      return Promise.resolve({ ok: false, error: appError('conflict', `Path already exists: ${normalizedTo}`) });
+      return { ok: false, error: appError('conflict', `Path already exists: ${normalizedTo}`) };
     }
     const file = this.files.get(normalizedFrom);
     if (file !== undefined) {
@@ -349,7 +358,7 @@ export class InMemoryFileSystem implements FileSystemPort {
       this.files.delete(normalizedFrom);
       this.files.set(normalizedTo, file);
       this.onDiskForms.set(normalizedTo, path.normalize(to));
-      return Promise.resolve(ok(undefined));
+      return ok(undefined);
     }
     if (this.directories.has(normalizedFrom)) {
       this.addDirectory(path.dirname(normalizedTo));
@@ -369,9 +378,9 @@ export class InMemoryFileSystem implements FileSystemPort {
         this.files.set(movedKey, movedFile);
         this.onDiskForms.set(movedKey, movedKey);
       }
-      return Promise.resolve(ok(undefined));
+      return ok(undefined);
     }
-    return Promise.resolve({ ok: false, error: appError('file_not_found', `File not found: ${normalizedFrom}`) });
+    return { ok: false, error: appError('file_not_found', `File not found: ${normalizedFrom}`) };
   }
 
   syncFile(value: string): Promise<Result<void, AppError>> {

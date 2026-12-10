@@ -18,12 +18,12 @@ import {
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { pipeline } from 'node:stream/promises';
+import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import initSqlJs from 'sql.js';
 import { z } from 'zod';
 
+import { openFolderDatabase, openReadOnlyDatabase } from '../../adapters/db/sqlite-client.js';
 import { checkInstalledRuntime } from '../../scripts/installed-runtime.js';
 
 import type { SampleSource, VideoSample } from './samples.js';
@@ -219,10 +219,11 @@ function sha256Of(filePath: string): string {
 async function downloadTo(url: string, dest: string): Promise<void> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Download failed (${String(response.status)}) for ${url}`);
+  if (response.body === null) throw new Error(`Download returned no body for ${url}`);
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${String(process.pid)}-${String(Date.now())}`;
   try {
-    await pipeline(response.body, createWriteStream(tmp));
+    await response.body.pipeTo(Writable.toWeb(createWriteStream(tmp)));
     renameSync(tmp, dest);
   } finally {
     if (existsSync(tmp)) rmSync(tmp);
@@ -354,18 +355,12 @@ export interface CatalogRow {
 export async function readCatalog(workdir: string): Promise<CatalogRow[]> {
   const dbPath = join(workdir, '.ai-video-cataloger', 'catalog.db');
   if (!existsSync(dbPath)) throw new Error(`catalog.db not found in ${workdir}`);
-  const SQL = await initSqlJs();
-  const db = new SQL.Database(readFileSync(dbPath));
+  const db = openReadOnlyDatabase(dbPath);
   try {
     const result = db.exec('SELECT original_name, new_name, status FROM videos');
-    if (result.length === 0) return [];
-    const table = result[0];
-    if (table === undefined) return [];
-    return table.values.map((row) => ({
-      original_name: String(row[0]),
-      new_name: row[1] === null ? null : String(row[1]),
-      status: String(row[2]),
-    }));
+    return z.array(z.tuple([z.string(), z.string().nullable(), z.string()]))
+      .parse(result[0]?.values ?? [])
+      .map(([original_name, new_name, status]) => ({ original_name, new_name, status }));
   } finally {
     db.close();
   }
@@ -541,11 +536,10 @@ export async function createPreFeatureInstallationFixture(dir: string): Promise<
     createdAt: '2026-01-01T00:00:00.000Z',
   }, null, 2), 'utf8');
 
-  const SQL = await initSqlJs();
-  const db = new SQL.Database();
-  for (const statement of oldSchemaStatements()) db.run(statement);
-  db.run(
-    `INSERT INTO videos (
+  const db = openFolderDatabase(join(dbDir, 'catalog.db'));
+  try {
+    for (const statement of oldSchemaStatements()) db.run(statement);
+    const insertVideo = `INSERT INTO videos (
       original_path,
       original_name,
       new_name,
@@ -554,8 +548,8 @@ export async function createPreFeatureInstallationFixture(dir: string): Promise<
       created_at,
       updated_at,
       error_message
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+    db.run(insertVideo, [
       resumePath,
       resumeName,
       null,
@@ -564,20 +558,8 @@ export async function createPreFeatureInstallationFixture(dir: string): Promise<
       '2026-07-12 10:11:12',
       '2026-07-12 10:12:13',
       'Legacy interrupted run',
-    ],
-  );
-  db.run(
-    `INSERT INTO videos (
-      original_path,
-      original_name,
-      new_name,
-      file_hash,
-      status,
-      created_at,
-      updated_at,
-      error_message
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
+    ]);
+    db.run(insertVideo, [
       analyzedPath,
       'legacy-catalog-source.mp4',
       analyzedName,
@@ -586,37 +568,39 @@ export async function createPreFeatureInstallationFixture(dir: string): Promise<
       '2026-01-02 03:04:05',
       '2026-01-02 03:04:05',
       null,
-    ],
-  );
-  writeFileSync(join(dbDir, 'catalog.db'), Buffer.from(db.export()));
-  db.close();
+    ]);
+  } finally {
+    db.close();
+  }
 
-  const globalDb = new SQL.Database();
-  globalDb.run(readFileSync(join(REPO_ROOT, 'adapters', 'db', 'fixtures', 'global-catalog-v8.sql'), 'utf8'));
-  globalDb.run('DELETE FROM files WHERE fingerprint = ?', ['fixture-v8-unprocessed']);
-  globalDb.run('UPDATE folders SET current_path = ?, display_name = ? WHERE folder_id = ?', [dir, 'pre-feature fixture', folderId]);
-  globalDb.run(
-    `UPDATE files
-      SET fingerprint = ?, file_name = ?, size = ?, processed_at = ?
-      WHERE fingerprint = ?`,
-    [fingerprint, analyzedName, statSync(analyzedPath).size, '2026-01-02T03:04:05.678Z', 'fixture-v8-analysis'],
-  );
-  globalDb.run(
-    `UPDATE analyses
-      SET fingerprint = ?, final_name = ?, description = ?, transcript = ?
-      WHERE fingerprint = ?`,
-    [fingerprint, analyzedName, analysisDescription, analysisTranscript, 'fixture-v8-analysis'],
-  );
-  globalDb.run('UPDATE file_tags SET fingerprint = ? WHERE fingerprint = ?', [fingerprint, 'fixture-v8-analysis']);
-  globalDb.run(
-    `UPDATE search_documents
-      SET fingerprint = ?, file_name = ?, final_name = ?, description = ?, transcript = ?
-      WHERE fingerprint = ?`,
-    [fingerprint, analyzedName, analyzedName, analysisDescription, analysisTranscript, 'fixture-v8-analysis'],
-  );
   const globalPath = join(isolatedHome(dir), '.ai-video-cataloger', 'catalog.db');
-  writeFileSync(globalPath, Buffer.from(globalDb.export()));
-  globalDb.close();
+  const globalDb = openFolderDatabase(globalPath);
+  try {
+    globalDb.run(readFileSync(join(REPO_ROOT, 'adapters', 'db', 'fixtures', 'global-catalog-v8.sql'), 'utf8'));
+    globalDb.run('DELETE FROM files WHERE fingerprint = ?', ['fixture-v8-unprocessed']);
+    globalDb.run('UPDATE folders SET current_path = ?, display_name = ? WHERE folder_id = ?', [dir, 'pre-feature fixture', folderId]);
+    globalDb.run(
+      `UPDATE files
+        SET fingerprint = ?, file_name = ?, size = ?, processed_at = ?
+        WHERE fingerprint = ?`,
+      [fingerprint, analyzedName, statSync(analyzedPath).size, '2026-01-02T03:04:05.678Z', 'fixture-v8-analysis'],
+    );
+    globalDb.run(
+      `UPDATE analyses
+        SET fingerprint = ?, final_name = ?, description = ?, transcript = ?
+        WHERE fingerprint = ?`,
+      [fingerprint, analyzedName, analysisDescription, analysisTranscript, 'fixture-v8-analysis'],
+    );
+    globalDb.run('UPDATE file_tags SET fingerprint = ? WHERE fingerprint = ?', [fingerprint, 'fixture-v8-analysis']);
+    globalDb.run(
+      `UPDATE search_documents
+        SET fingerprint = ?, file_name = ?, final_name = ?, description = ?, transcript = ?
+        WHERE fingerprint = ?`,
+      [fingerprint, analyzedName, analyzedName, analysisDescription, analysisTranscript, 'fixture-v8-analysis'],
+    );
+  } finally {
+    globalDb.close();
+  }
 
   const snapshot = [
     {

@@ -202,15 +202,12 @@ a *valid* database, not a half-written file.
 - [ ] `GlobalCatalogStore` and `PhotosStore` gain
       `snapshotTo(targetPath: string): Promise<Result<{ sizeBytes: number;
       schemaVersion: number }, AppError>>`.
-- [ ] The sql.js implementation reuses the store's **own** persistence path: it
-      takes the `HomeLock` write lock, calls `flush()`, then writes
-      `client.export()` to `${targetPath}.tmp`, `fsyncSync`, `renameSync` — the
-      same sequence `persistDatabase` uses — and releases the lock. It **never**
-      copies `catalog.db` / `photos.db` with a raw `cp`, and it never reads the
-      file while another process may be mid-`rename`.
-- [ ] If the store is not currently open in this process, `snapshotTo` opens it
-      read-only under the same lock, exports, and closes.
-- [ ] `sqlite integrity_check` (executed through sql.js on the snapshot) is run
+- [ ] The store takes a `HomeLock` lease, checkpoints the WAL, and uses
+      `VACUUM INTO` to write a self-contained snapshot to a temporary file.
+      It verifies the snapshot and renames it into place before releasing the
+      lease. It never uses a raw copy of the main file
+      ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
+- [ ] `PRAGMA integrity_check` (through a read-only SQLite connection) is run
       on every snapshot before it enters the archive; a failure aborts the
       backup with `backup_integrity_failed` and leaves no remote artifact.
 - [ ] `core/server/usecases/backup-scope.ts` returns the **critical** file set
@@ -410,7 +407,7 @@ a list and get my data back, with no chance of ending up with nothing.
       prints the "restart the app" instruction and exits `0`.
 - [ ] Schema migration: after the swap, the restored databases are migrated by
       the app's **normal** forward-only migration path on first open. Documented
-      constraint: sql.js migrations are forward-only and
+      constraint: the app's schema migrations are forward-only and
       `migrateGlobalCatalog` **rejects** a database newer than
       `GLOBAL_CATALOG_SCHEMA_VERSION`, which is why step 2 refuses up-front
       rather than failing mid-restore.
@@ -537,7 +534,7 @@ without a single popup.
       round trip against the local fake Google endpoint with real clicks — run a
       backup from the UI, delete a catalog row out of band, click Restore,
       confirm, wait for the app to relaunch, and assert **in the UI** that the
-      row is back. The catalog.db read via sql.js is a secondary invariant only.
+      row is back. A read of `catalog.db` through SQLite is a secondary invariant only.
 
 #### US-015: Dictionary, documentation and owner runbook
 
@@ -790,13 +787,11 @@ Google setup written down for a non-developer.
   the `googleapis` dependency tree entirely and keeps `minimumReleaseAge` and
   `onlyBuiltDependencies` untouched. Tar stays the container so a decrypted
   archive is inspectable with the system `tar`.
-- **TC-3: Consistent snapshot is the whole ballgame.** `catalog.db` and
-  `photos.db` are sql.js databases persisted by `persistDatabase` as
-  *write-temp → fsync → rename*, with up to 25 mutations batched in memory
-  before a flush. A raw `cp` of `catalog.db` can therefore capture a file that
-  is both stale (un-flushed mutations) and mid-rename. `snapshotTo` must take
-  the `HomeLock` write lock, `flush()`, then `client.export()` into the staging
-  directory using the same temp+fsync+rename sequence.
+- **TC-3: Take a self-contained snapshot.** At the time, the sql.js stores
+  exported a whole database under the write lock. Now `catalog.db` and
+  `photos.db` use WAL, so copying just the main file can miss committed writes.
+  `snapshotTo` takes a lease and stages a verified `VACUUM INTO` snapshot
+  ([ADR-0022](../docs/decisions/0022-native-sqlite-wal.md)).
 - **TC-4: Forward-only migrations.** `migrateGlobalCatalog` refuses a database
   whose `schema_meta` version exceeds `GLOBAL_CATALOG_SCHEMA_VERSION`, and
   `PHOTOS_SCHEMA_VERSION` behaves the same. That is why the manifest records

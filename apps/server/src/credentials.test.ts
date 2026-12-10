@@ -86,7 +86,7 @@ describe('credential route', () => {
       JSON.stringify({ openai: 'sk-good', gemini: { value: 'sk-mangled', state: 'nonsense' } }),
       { mode: 0o600 },
     );
-    const deps = createDeps({ homeDirectory: home, dbDriver: 'sql-js' });
+    const deps = createDeps({ homeDirectory: home, dbDriver: 'sqlite' });
 
     expect(await deps.credentials.unreadableCredentialEntries?.()).toEqual({ ok: true, value: ['gemini'] });
   });

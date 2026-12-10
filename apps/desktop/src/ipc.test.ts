@@ -65,11 +65,11 @@ describe('deferred api-request gate', () => {
   });
 
   it('rejects with the composition error when composition fails', async () => {
-    const composition = Promise.reject(new Error('sql.js WASM init failed'));
+    const composition = Promise.reject(new Error('SQLite initialization failed'));
     void composition.catch(() => undefined);
 
     await expect(dispatchApiRequest(composition, { url: '/status', method: 'GET' })).rejects.toThrow(
-      'sql.js WASM init failed',
+      'SQLite initialization failed',
     );
   });
 });

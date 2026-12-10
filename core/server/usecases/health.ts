@@ -47,7 +47,7 @@ export const checkReady = async (deps: ReadyDeps): Promise<Result<ReadyStatus, A
   const lock = catalog.ok ? await deps.globalCatalog.lockStatus() : null;
   const checks: ReadyCheck[] = [
     catalog.ok
-      ? { name: 'catalog', ok: true, detail: 'Catalog database and sql.js runtime opened' }
+      ? { name: 'catalog', ok: true, detail: 'Catalog database and SQLite runtime opened' }
       : { name: 'catalog', ok: false, detail: `Catalog database did not open: ${catalog.error.message}` },
     lockCheck(lock),
     await providerConfigCheck(deps.config),

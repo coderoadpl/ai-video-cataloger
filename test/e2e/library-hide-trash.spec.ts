@@ -1,11 +1,11 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import initSqlJs from 'sql.js';
 import { z } from 'zod';
 
-import { SqlJsGlobalCatalogStore, SqlJsPhotosStore } from '../../adapters/db/index.js';
+import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '../../adapters/db/index.js';
+import { openReadOnlyDatabase } from '../../adapters/db/sqlite-client.js';
 import { derivedFolderId, type AppError, type Result } from '../../core/domain/index.js';
 import { REAL_JPEG_RED_LARGE } from '../fixtures/real-jpegs.js';
 import { ensureE2eFaceModels } from './face-models.js';
@@ -34,15 +34,14 @@ const multiSelectModifier = process.platform === 'darwin' ? 'Meta' as const : 'C
 const sqlValueSchema = z.union([z.string(), z.number(), z.null()]);
 const sqlCountSchema = z.number().int().nonnegative();
 
-const expectResult = <T>(result: Result<T, AppError>): asserts result is { ok: true; value: T } => {
+function expectResult<T>(result: Result<T, AppError>): asserts result is { ok: true; value: T } {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
-};
+}
 
 const embedding = Array.from({ length: 128 }, (_value, index) => (index === 0 ? 1 : 0));
 
-const fileCount = async (homeDirectory: string, table: string, fingerprint: string): Promise<number> => {
-  const SQL = await initSqlJs();
-  const db = new SQL.Database(readFileSync(join(homeDirectory, '.ai-video-cataloger', 'catalog.db')));
+const fileCount = async (homeDirectory: string, table: 'files' | 'analyses' | 'face_observations', fingerprint: string): Promise<number> => {
+  const db = openReadOnlyDatabase(join(homeDirectory, '.ai-video-cataloger', 'catalog.db'));
   try {
     const result = db.exec(`SELECT COUNT(*) FROM ${table} WHERE fingerprint = ?`, [fingerprint]);
     return sqlCountSchema.parse(result[0]?.values[0]?.[0]);
@@ -52,8 +51,7 @@ const fileCount = async (homeDirectory: string, table: string, fingerprint: stri
 };
 
 const hiddenAt = async (homeDirectory: string, fingerprint: string): Promise<string | number | null> => {
-  const SQL = await initSqlJs();
-  const db = new SQL.Database(readFileSync(join(homeDirectory, '.ai-video-cataloger', 'catalog.db')));
+  const db = openReadOnlyDatabase(join(homeDirectory, '.ai-video-cataloger', 'catalog.db'));
   try {
     const result = db.exec('SELECT hidden_at FROM files WHERE fingerprint = ?', [fingerprint]);
     return sqlValueSchema.parse(result[0]?.values[0]?.[0] ?? null);
@@ -96,8 +94,8 @@ const seedCatalog = async (workdir: string): Promise<SeededLibrary> => {
   const cropPath = join(homeDirectory, '.ai-video-cataloger', 'faces', 'obs', videoSoloFingerprint, 'crop.jpg');
   for (const artifactPath of [videoSidecarFrame, videoLooseFrame, videoThumb, photoThumb, cropPath]) writeArtifact(artifactPath);
 
-  const globalCatalog = new SqlJsGlobalCatalogStore({ homeDirectory });
-  const photos = new SqlJsPhotosStore({ homeDirectory });
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory });
+  const photos = new SqlitePhotosStore({ homeDirectory });
   try {
     expectResult(await globalCatalog.upsertFolder({
       folderId,
@@ -278,7 +276,7 @@ async function launch(workdir: string): Promise<Session> {
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   await expectInactiveWindow(app);
-  await page.waitForFunction(() => window.desktopBridge !== undefined);
+  await page.waitForFunction(() => 'desktopBridge' in window && window.desktopBridge !== undefined);
 
   await dismissSetupWizard(page);
 
