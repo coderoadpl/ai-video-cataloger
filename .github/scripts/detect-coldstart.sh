@@ -22,7 +22,7 @@ if [ -n "$exec_log" ] && [ -f "$exec_log" ]; then
     | last
     | (. != null and .is_error == true and .total_cost_usd == 0
        and (((.result // "") | tostring)
-            | test("authenticat|invalid bearer|unauthorized|\\b401\\b"; "i") | not))
+            | test("authenticat|invalid bearer|unauthorized|weekly limit|rate.?limit|quota|subscription access|disabled.*subscription|overloaded|\\b401\\b|\\b403\\b|\\b429\\b"; "i") | not))
   ' "$exec_log" 2>/dev/null || echo false)"
 fi
 

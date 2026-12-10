@@ -33,6 +33,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Changed
 
+- The `ai-review` CI workflow now runs on `ubuntu-latest` (avoiding macOS arm64 queue timeouts), fails over across up to seven organization token slots (`CLAUDE_CODE_OAUTH_TOKEN_1` through `_7`) instead of three, and skips the slot-1 cold-start retry on rate-limit or subscription-disabled errors.
 - The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI.
 
 ## [0.6.43] - 2026-10-29

@@ -11,7 +11,7 @@ for it and no self-hosted runner exists or will be registered
 |---|---|---|---|
 | `check.yml` | `check` | PR, push to `main`, dispatch | `macos-15` |
 | `smoke.yml` | `smoke` | PR, push to `main`, dispatch | `macos-15` |
-| `ai-review.yml` | `ai-review` | PR (opened / synchronize / ready_for_review / reopened) | `macos-15` |
+| `ai-review.yml` | `ai-review` | PR (opened / synchronize / ready_for_review / reopened) | `ubuntu-latest` |
 | `e2e.yml` | `e2e-cli` | dispatch only | `macos-15` |
 | `visual-baselines.yml` | `visual-baselines` | dispatch only | `macos-15` |
 | `landing.yml` | `deploy` | `landing/**` changes | `ubuntu-latest` |
@@ -22,11 +22,12 @@ and `pnpm run workflow-lint` fails `check` if either is ever reintroduced.
 
 ## Secrets and variables — what actually exists
 
-- **`CLAUDE_CODE_OAUTH_TOKEN_1`** — organization secret, available to this
-  repository. It is what `ai-review` reviews with. `ai-review` is fail-closed:
-  if the secret is missing, empty or unusable, the job is **RED**, never
-  skipped. `..._2` and `..._3` are optional failover slots the workflow already
-  supports; when they are absent, only slot 1 is attempted.
+- **`CLAUDE_CODE_OAUTH_TOKEN_1`..`_7`** — organization secrets available to this
+  repository. `ai-review` tries slot 1 first and fails over across configured
+  slots 2 through 7 when a slot hits an infra failure (rate limit, revoked or
+  disabled token, network error). `ai-review` is fail-closed: if no slot
+  produces a valid verdict, the job is **RED**, never skipped. Unset slots are
+  skipped automatically.
 - **`FIREBASE_SERVICE_ACCOUNT_AI_VIDEO_CATALOGER`** — repository secret used
   only by `landing.yml`.
 - **`GITHUB_TOKEN`** — the per-run token. `ai-review` posts its verdict comment

@@ -9,9 +9,9 @@ set -euo pipefail
 # including all-infra and a missing slot-1 secret. This is the fail-closed
 # contract: an inability to run blocks the merge exactly like a found defect.
 
-echo "slot outcomes: 1=${O1:-} 1r=${O1R:-} 2=${O2:-} 3=${O3:-}"
+echo "slot outcomes: 1=${O1:-} 1r=${O1R:-} 2=${O2:-} 3=${O3:-} 4=${O4:-} 5=${O5:-} 6=${O6:-} 7=${O7:-}"
 
-for outcome in "${O1:-}" "${O1R:-}" "${O2:-}" "${O3:-}"; do
+for outcome in "${O1:-}" "${O1R:-}" "${O2:-}" "${O3:-}" "${O4:-}" "${O5:-}" "${O6:-}" "${O7:-}"; do
   case "$outcome" in
     pass)
       echo "AI review PASS — mergeable."

@@ -8,7 +8,7 @@ set -euo pipefail
 # never interpolated into the shell.
 
 pick=""
-for pair in "${O1:-}|${OUT1:-}" "${O1R:-}|${OUT1R:-}" "${O2:-}|${OUT2:-}" "${O3:-}|${OUT3:-}"; do
+for pair in "${O1:-}|${OUT1:-}" "${O1R:-}|${OUT1R:-}" "${O2:-}|${OUT2:-}" "${O3:-}|${OUT3:-}" "${O4:-}|${OUT4:-}" "${O5:-}|${OUT5:-}" "${O6:-}|${OUT6:-}" "${O7:-}|${OUT7:-}"; do
   oc="${pair%%|*}"
   js="${pair#*|}"
   if [ "$oc" = "pass" ] || [ "$oc" = "fail" ]; then
@@ -25,7 +25,7 @@ body_file="$(mktemp)"
     printf 'The gate could not obtain a verdict from any available token slot '
     printf '(rate-limit / auth / network / timeout). Per fail-closed doctrine '
     printf 'this blocks the merge. Re-run the job once capacity returns, or wire '
-    printf 'an additional `CLAUDE_CODE_OAUTH_TOKEN_2` / `_3` slot.\n'
+    printf 'an additional `CLAUDE_CODE_OAUTH_TOKEN_2`..`_7` slot.\n'
   else
     verdict="$(printf '%s' "$pick" | jq -r '.verdict // "UNKNOWN"')"
     summary="$(printf '%s' "$pick" | jq -r '.summary // ""')"
