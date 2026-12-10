@@ -1,6 +1,6 @@
 # ADR-0017: CI runs on GitHub-hosted macOS runners
 
-Date: 2026-09-02 · Status: **accepted** · Supersedes decision 4 and Phase 7 of
+Date: 2026-09-02 (amended 2026-12-10) · Status: **accepted** · Supersedes decision 4 and Phase 7 of
 [the migration plan](../../tasks/migration-agentproofarch.md) (CI on a
 self-hosted Mac runner) and the dormancy gating documented in
 [docs/ci.md](../ci.md).
@@ -28,19 +28,19 @@ runners now give away.
 
 ## Decision
 
-1. **All gate workflows run on `runs-on: macos-15`.** No `self-hosted` label
-   exists in this repository, and no runner will be registered.
+1. **All gate workflows run on GitHub-hosted runners — `macos-15` for build/test/packaging gates (`check`, `smoke`, `visual-baselines`, `e2e-cli`) and `ubuntu-latest` for OS-independent jobs (`ai-review`, `landing`).** No `self-hosted` label exists in this repository, and no runner will be registered. *(Amended 2026-12-10: `ai-review` only runs `git`, `bash`, `jq`, `gh`, and `claude-code-action`; moving it to `ubuntu-latest` avoids macOS arm64 runner capacity queue cancellations while keeping the same disposable hosted-runner isolation for fork PRs.)*
 2. **The dormancy gating is deleted.** `vars.CI_RUNNER_READY` and
    `vars.AI_REVIEW_READY` are gone, along with the job names that were
    expressions. Job names are literals — `check`, `smoke`, `e2e-cli`,
    `ai-review`, `visual-baselines` — because a required status check is matched
    by its rendered name.
-3. **`ai-review` stays fail-closed, and a missing secret is now a red gate
-   rather than a skip.** `CLAUDE_CODE_OAUTH_TOKEN_1` is an organization secret
-   available to this repository; when it is absent or unusable, the gate reports
-   RED. The fork-head exclusion is dropped: the runner is disposable, so a fork
-   PR simply runs without a secret and fails closed like any other unusable
-   token.
+3. **`ai-review` stays fail-closed, and missing or unusable secrets remain a red gate
+   rather than a skip.** `CLAUDE_CODE_OAUTH_TOKEN_1` through `_7` are organization
+   secrets available to this repository (failover across slots 1..7 on infra
+   errors; amended 2026-12-10 from the original single/three-slot wording); when
+   no slot yields a valid verdict, the gate reports RED. The fork-head exclusion
+   is dropped: the hosted runner is disposable, so a fork PR simply runs without
+   a secret and fails closed like any other unusable token.
 4. **The visual gate keeps per-environment baselines.** The hosted image is not
    the machine that authored the darwin baselines and cannot reproduce them
    pixel-for-pixel. `VISUAL_ENV` (`local-darwin` by default, `ci-macos-15` on

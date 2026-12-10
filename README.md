@@ -505,8 +505,9 @@ share the machine with other heavy work; a non-numeric or non-positive value
 falls back to `1`. It buys headroom on a loaded machine — it never excuses a red
 gate, which stays a P1 under the flake doctrine.
 
-CI runs on GitHub-hosted `macos-15` runners: `check`, `smoke` and `ai-review` on
-every PR and on `main`, `e2e-cli` and `visual-baselines` on demand
+CI runs on GitHub-hosted runners: `check` and `smoke` on `macos-15`, `ai-review`
+on `ubuntu-latest` (on every PR; `check` and `smoke` also on `main`), and
+`e2e-cli` and `visual-baselines` on `macos-15` on demand
 ([ADR-0017](docs/decisions/0017-hosted-ci-runners.md)). `pnpm run workflow-lint`
 (part of `pnpm run check`) keeps the workflow guards pointed at this repository,
 the job names literal and no `self-hosted` label in the tree. See
