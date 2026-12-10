@@ -1,11 +1,8 @@
-# CI: GitHub-hosted macOS runners
+# CI: GitHub-hosted runners
 
 ## State
 
-Every workflow runs on GitHub-hosted runners. The repository is public, so
-`macos-15` — Apple silicon, the architecture the packaged app targets — is free
-for it and no self-hosted runner exists or will be registered
-([ADR-0017](decisions/0017-hosted-ci-runners.md)).
+Every workflow runs on GitHub-hosted runners (`macos-15` for macOS build/test/visual gates; `ubuntu-latest` for OS-independent jobs such as `ai-review` and `landing`). The repository is public, so hosted runners — including `macos-15`, Apple silicon matching the packaged app — are free for it and no self-hosted runner exists or will be registered ([ADR-0017](decisions/0017-hosted-ci-runners.md)).
 
 | Workflow | Job (= status-check context) | Trigger | Runner |
 |---|---|---|---|
