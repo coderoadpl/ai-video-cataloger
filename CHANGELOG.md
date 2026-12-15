@@ -14,45 +14,57 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+## [0.6.44] - 2026-12-15
+
 ### Added
 
-- `pnpm run bench:storage` measures global catalog open time, single-row write and flush latency, and resident memory against a synthetic video library.
-- Video analysis can sample frames by clip duration, with configurable intervals and bounds; fixed sampling remains the default.
-- `relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]` moves a library root that changed mount point in the video and photo catalogs: it rewrites folder and photo paths, re-derives path-based folder ids together with every row that references them, renames read-only mirrors, aborts on any id, path or mirror collision, backs up both databases before applying, and verifies that nothing remains under the old root; without `--apply` it is a dry run.
-- The macOS app menu can check GitHub Releases for updates manually or on launch after opt-in; no update request is sent without either action.
-- macOS packaging supports environment-driven Developer ID signing and notarization while retaining ad-hoc signing by default.
-
-### Fixed
-
-- Packaged builds now inline `AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` set at build time, so the Google-account backup destination is offered when the pair was provided.
-
-### Fixed
-
-- Collection refreshes (thumbnail backfill, hide, restore, edits) now update every page loaded with Load More instead of only the first, keep the loaded pages in place, and no longer drop a Load More that was in flight during the refresh.
-- The Polish Collection `Od` / `Do` date filters show and accept dates as `dd.mm.rrrr` instead of the English `mm/dd/yyyy` placeholder; clearing filters also clears an unfinished date entry.
-- The FPR-007 pair-score reuse tests use a smaller synthetic fixture with the same invariants, so `check` no longer times out on loaded CI runners.
+- `pnpm run bench:storage` measures global catalog open time, single-row write and flush latency, and resident memory against a synthetic video library
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- Video analysis can sample frames by clip duration, with configurable intervals and bounds; fixed sampling remains the default
+  ([`5af4058`](https://github.com/coderoadpl/ai-video-cataloger/commit/5af405844f388a9469ecf4bc1f18a04b5e3e77a0)).
+- `relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]` moves a library root that changed mount point in the video and photo catalogs: it rewrites folder and photo paths, re-derives path-based folder ids together with every row that references them, renames read-only mirrors, aborts on any id, path or mirror collision, backs up both databases before applying, and verifies that nothing remains under the old root; without `--apply` it is a dry run
+  ([`0760394`](https://github.com/coderoadpl/ai-video-cataloger/commit/076039481637b239036b43f2c1f742c3363b8103)).
+- The macOS app menu can check GitHub Releases for updates manually or on launch after opt-in; no update request is sent without either action
+  ([`faac766`](https://github.com/coderoadpl/ai-video-cataloger/commit/faac766006584b00b712a944d0c5973517cf312f)).
+- macOS packaging supports environment-driven Developer ID signing and notarization while retaining ad-hoc signing by default
+  ([`faac766`](https://github.com/coderoadpl/ai-video-cataloger/commit/faac766006584b00b712a944d0c5973517cf312f)).
 
 ### Changed
 
-- The `ai-review` CI workflow now runs on `ubuntu-latest` (avoiding macOS arm64 queue timeouts), fails over across up to seven organization token slots (`CLAUDE_CODE_OAUTH_TOKEN_1` through `_7`) instead of three, and skips the slot-1 cold-start retry on rate-limit or subscription-disabled errors.
-- The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI.
-
-### Changed
-
-- The global and photos catalogs now use built-in SQLite in WAL mode: across three runs on a synthetic 50,000-row global catalog, median flush latency fell from 85.21–153.51 ms to 0.36–0.52 ms and peak resident memory fell from 557.8–609.5 MiB to 165.3–192.2 MiB.
-- `-wal` and `-shm` sidecars can appear beside `catalog.db` and `photos.db` while the app runs.
-- Per-folder video catalogs are created only on the first write and hold no open database handle between operations, so they do not prevent ejecting removable media.
-- The doctor command reports that the catalog database and SQLite runtime opened.
+- The global and photos catalogs now use built-in SQLite in WAL mode: across three runs on a synthetic 50,000-row global catalog, median flush latency fell from 85.21–153.51 ms to 0.36–0.52 ms and peak resident memory fell from 557.8–609.5 MiB to 165.3–192.2 MiB
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- `-wal` and `-shm` sidecars can appear beside `catalog.db` and `photos.db` while the app runs
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- Per-folder video catalogs are created only on the first write and hold no open database handle between operations, so they do not prevent ejecting removable media
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- The doctor command reports that the catalog database and SQLite runtime opened
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- The `ai-review` CI workflow now runs on `ubuntu-latest` (avoiding macOS arm64 queue timeouts), fails over across up to seven organization token slots (`CLAUDE_CODE_OAUTH_TOKEN_1` through `_7`) instead of three, and skips the slot-1 cold-start retry on rate-limit or subscription-disabled errors
+  ([`e96057c`](https://github.com/coderoadpl/ai-video-cataloger/commit/e96057cd299354c5623b4ffb267a6c60c439abbc)).
+- The README overview now describes the shipped Videos and Photos analysis, People with pair review, the offline Map, encrypted Google Drive backup and the agent CLI
+  ([`98e95f4`](https://github.com/coderoadpl/ai-video-cataloger/commit/98e95f4df24c38e15a58d21aa0db6bc6e23c3416)).
 
 ### Fixed
 
-- A read-only per-folder catalog database now uses index-only mode even in a writable folder, leaving the original database untouched.
-- `promote-home` refuses a source home whose database keeps changing while it is being copied.
-- Backup restore removes stale SQLite sidecars from replaced catalogs, including per-folder mirrors.
+- Packaged builds now inline `AVC_GOOGLE_OAUTH_CLIENT_ID` and `AVC_GOOGLE_OAUTH_CLIENT_SECRET` set at build time, so the Google-account backup destination is offered when the pair was provided
+  ([`faac766`](https://github.com/coderoadpl/ai-video-cataloger/commit/faac766006584b00b712a944d0c5973517cf312f)).
+- Collection refreshes (thumbnail backfill, hide, restore, edits) now update every page loaded with Load More instead of only the first, keep the loaded pages in place, and no longer drop a Load More that was in flight during the refresh
+  ([`98e95f4`](https://github.com/coderoadpl/ai-video-cataloger/commit/98e95f4df24c38e15a58d21aa0db6bc6e23c3416)).
+- The Polish Collection `Od` / `Do` date filters show and accept dates as `dd.mm.rrrr` instead of the English `mm/dd/yyyy` placeholder; clearing filters also clears an unfinished date entry
+  ([`98e95f4`](https://github.com/coderoadpl/ai-video-cataloger/commit/98e95f4df24c38e15a58d21aa0db6bc6e23c3416)).
+- The FPR-007 pair-score reuse tests use a smaller synthetic fixture with the same invariants, so `check` no longer times out on loaded CI runners
+  ([`98e95f4`](https://github.com/coderoadpl/ai-video-cataloger/commit/98e95f4df24c38e15a58d21aa0db6bc6e23c3416)).
+- A read-only per-folder catalog database now uses index-only mode even in a writable folder, leaving the original database untouched
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- `promote-home` refuses a source home whose database keeps changing while it is being copied
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
+- Backup restore removes stale SQLite sidecars from replaced catalogs, including per-folder mirrors
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
 
 ### Removed
 
-- The sql.js WebAssembly asset is no longer packaged.
+- The sql.js WebAssembly asset is no longer packaged
+  ([`f6af93a`](https://github.com/coderoadpl/ai-video-cataloger/commit/f6af93a546c3315913898d4e42d3037973b0e263)).
 
 ## [0.6.43] - 2026-10-29
 
