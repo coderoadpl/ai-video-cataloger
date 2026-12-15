@@ -187,11 +187,11 @@ export const buildApp = (deps: AppDeps): Hono => {
   let locationsCache: {
     revision: string;
     folders: { path: string; online: boolean }[];
-    body: Uint8Array;
+    body: Uint8Array<ArrayBuffer>;
   } | null = null;
   let facesPeopleCache: {
     revision: string;
-    body: Uint8Array;
+    body: Uint8Array<ArrayBuffer>;
   } | null = null;
   const storesRevision = (): string | null => {
     const catalogRev = deps.globalCatalog.stateRevision?.() ?? null;

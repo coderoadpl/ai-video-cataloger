@@ -331,7 +331,7 @@ describe('photos store at scale', () => {
       .filter((statement) => statement.sql.includes('snippet(photo_search_documents_fts'))
       .map((statement) => statement.sql))];
     expect(snippetSql).toHaveLength(1);
-    expect(snippetSql[0]).toContain('p.fingerprint IN (');
+    expect(snippetSql[0]).toContain('photo_search_documents_fts.docid IN (');
   });
 
   it('orders captured-date collection pages from indexes for each visibility scope', async () => {
