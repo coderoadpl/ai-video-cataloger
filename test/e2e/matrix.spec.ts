@@ -175,7 +175,7 @@ const assertPipeline = async (
 ): Promise<void> => {
   await addSampleTo(workdir, sample);
   const result = await runCli(
-    ['process', join(workdir, sample.file), '--frames', '1', '--timeout', '900', '--force', '--json'],
+    ['process', join(workdir, sample.file), '--frames', '1', '--timeout', '600', '--force', '--json'],
     workdir,
     PIPELINE_TIMEOUT_MS,
     environment,
@@ -238,7 +238,7 @@ const assertPipeline = async (
       '--frames',
       '1',
       '--timeout',
-      '900',
+      '600',
       '--skip-rename',
       '--verbose',
       '--json',

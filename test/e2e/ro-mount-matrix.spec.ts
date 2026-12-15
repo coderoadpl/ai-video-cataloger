@@ -264,7 +264,7 @@ test(ANALYSIS_CELL, async () => {
 
     const runDrive = async (): Promise<Awaited<ReturnType<typeof runCli>>> =>
       runCli(
-        ['process-drive', mount.mountpoint, '--frames', '1', '--whisper', 'skip', '--timeout', '900', '--json'],
+        ['process-drive', mount.mountpoint, '--frames', '1', '--whisper', 'skip', '--timeout', '600', '--json'],
         home,
         ANALYSIS_TIMEOUT_MS,
         environment,
