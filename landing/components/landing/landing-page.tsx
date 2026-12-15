@@ -1,37 +1,39 @@
-import BeforeAfterSection from "@/components/landing/before-after-section";
-import CliSection from "@/components/landing/cli-section";
-import CallToActionSection from "@/components/landing/cta-section";
-import FaqSection from "@/components/landing/faq-section";
-import FeaturesSection from "@/components/landing/features-section";
-import HeroSection from "@/components/landing/hero-section";
-import HowItWorksSection from "@/components/landing/how-it-works-section";
-import PrivacySection from "@/components/landing/privacy-section";
-import RecommendationsSection from "@/components/landing/recommendations";
-import RequirementsSection from "@/components/landing/requirements-section";
-import Particles from "@/components/magicui/particles";
+import { Plus } from "lucide-react";
 import type { Dictionary } from "@/lib/i18n";
+import { FirstOpen, IS_NOTARIZED } from "./first-open";
+import { Download, Hero } from "./hero-section";
+import { Walkthrough } from "./walkthrough";
 
 export default function LandingPage({ dict }: { dict: Dictionary }) {
   return (
-    <section lang={dict.locale}>
-      <HeroSection dict={dict} />
-      <BeforeAfterSection dict={dict} />
-      <HowItWorksSection dict={dict} />
-      <FeaturesSection dict={dict} />
-      <PrivacySection dict={dict} />
-      <CliSection dict={dict} />
-      <RequirementsSection dict={dict} />
-      <RecommendationsSection dict={dict} />
-      <FaqSection dict={dict} />
-      <CallToActionSection dict={dict} />
-      <Particles
-        className="absolute inset-0 -z-10"
-        quantity={50}
-        ease={70}
-        size={0.05}
-        staticity={40}
-        color={"#ffffff"}
-      />
-    </section>
+    <div className="studio">
+      <Hero dict={dict} />
+      <Walkthrough dict={dict} />
+      <section id="faq" className="wrap questions">
+        <h2>{dict.questions}</h2>
+        <div>
+          {dict.facts.map(({ id, question, answer }) => (
+            <details key={id} id={id} open={id === "privacy"}>
+              <summary>
+                {question}
+                <Plus size={19} />
+              </summary>
+              <p>{answer}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+      <section id="cta" className="closing">
+        <h2>{dict.end}</h2>
+        <Download dict={dict} />
+        <span>{dict.beta} · macOS · Apple Silicon</span>
+      </section>
+      {!IS_NOTARIZED && (
+        <aside id="first-open" className="wrap install">
+          <strong>{dict.install}</strong>
+          <FirstOpen locale={dict.locale} />
+        </aside>
+      )}
+    </div>
   );
 }
