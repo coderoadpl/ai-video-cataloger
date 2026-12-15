@@ -115,6 +115,35 @@ describe('instrumentFetch', () => {
     expect(entries[1]?.body?.length).toBe(API_LOG_MAX_BODY_CHARS + 1);
   });
 
+  it('returns a capped streaming preview without waiting for the rest of the response', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('ż'.repeat(API_LOG_MAX_BODY_CHARS + 10)));
+      },
+    });
+    const response = new Response(stream);
+    const result = await instrumentFetch(async () => response)('/api/v1/scan');
+    expect(result).toBe(response);
+    expect(apiLogStore.snapshot().at(-1)?.body).toBe(`${'ż'.repeat(API_LOG_MAX_BODY_CHARS)}…`);
+    const reader = result.body?.getReader();
+    expect((await reader?.read())?.value?.length).toBe((API_LOG_MAX_BODY_CHARS + 10) * 2);
+    void reader?.cancel();
+  });
+
+  it('decodes split multibyte characters and does not truncate a body exactly at the cap', async () => {
+    const bytes = new TextEncoder().encode('ą'.repeat(API_LOG_MAX_BODY_CHARS));
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 7));
+        controller.enqueue(bytes.subarray(7));
+        controller.close();
+      },
+    }));
+    await instrumentFetch(async () => response)('/api/v1/scan');
+    expect(apiLogStore.snapshot().at(-1)?.body).toBe('ą'.repeat(API_LOG_MAX_BODY_CHARS));
+    expect(await response.text()).toBe('ą'.repeat(API_LOG_MAX_BODY_CHARS));
+  });
+
   it('records and rethrows a thrown fetch failure', async () => {
     const cause = new Error('network down');
     const fetchImpl = instrumentFetch(() => Promise.reject(cause));

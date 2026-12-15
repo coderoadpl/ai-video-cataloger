@@ -22,7 +22,9 @@ interface MapCanvasProps {
   initialViewport?: Viewport | undefined;
 }
 
-const landRings = basemap.polygons.map(unwrapRing).map((ring) => ring.map(([lon, lat]) => project({ lon: lon ?? 0, lat: lat ?? 0 })));
+const landPolygons = basemap.polygons.map(unwrapRing).map((ring) => ring
+  .map(([lon, lat]) => project({ lon: lon ?? 0, lat: lat ?? 0 }))
+  .map((point) => `${point.x},${point.y}`).join(' '));
 
 const worldCopyOffsetsPx = (viewport: Viewport): number[] => {
   const world = worldSizePx(viewport);
@@ -69,7 +71,7 @@ export const MapCanvas = ({
   const [anchorPosition, setAnchorPosition] = useState<{ top: number; left: number } | null>(null);
   const [size, setSize] = useState(FALLBACK_SIZE);
   const [viewport, setViewport] = useState<Viewport>(
-    initialViewport ?? fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX),
+    () => initialViewport ?? fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX),
   );
   const [selectedFingerprint, setSelectedFingerprint] = useState<string | null>(null);
   const pendingPan = useRef({ dx: 0, dy: 0 });
@@ -113,10 +115,16 @@ export const MapCanvas = ({
   }, [focusFingerprint, locations, size.width, size.height, onFocusConsumed]);
 
   const index = useMemo(
-    () => buildSpatialIndex(locations.map((location) => ({ id: location.fingerprint, lon: location.lon, lat: location.lat }))),
+    () => buildSpatialIndex(locations.map((location) => ({
+      id: location.fingerprint, lon: location.lon, lat: location.lat,
+      approximate: location.source !== null && location.source !== 'camera',
+    }))),
     [locations],
   );
-  const clusters = useMemo(() => visibleClusters(index, viewport), [index, viewport]);
+  const clusters = useMemo(() => visibleClusters(index, viewport).map((cluster) => ({
+    ...cluster, hasApproximate: cluster.items.some((item) => item.approximate === true),
+  })), [index, viewport]);
+  const world = worldSizePx(viewport);
 
   const byFingerprint = useMemo(() => new Map(locations.map((location) => [location.fingerprint, location] as const)), [locations]);
 
@@ -214,14 +222,12 @@ export const MapCanvas = ({
           />
         ))}
         {worldCopyOffsetsPx(viewport).map((offsetPx) => (
-          <g key={offsetPx} transform={`translate(${offsetPx} 0)`}>
-            {landRings.map((ring, index) => (
+          <g key={offsetPx} transform={`translate(${offsetPx + viewport.width / 2 - viewport.centerX * world} ${viewport.height / 2 - viewport.centerY * world}) scale(${world})`}>
+            {landPolygons.map((points, index) => (
               <polygon
                 key={index}
-                points={ring
-                  .map((point) => toScreen(point, viewport))
-                  .map((point) => `${point.x},${point.y}`)
-                  .join(' ')}
+                points={points}
+                vectorEffect="non-scaling-stroke"
                 fill={theme.palette.map.land}
                 stroke={theme.palette.map.landBorder}
                 strokeWidth={0.5}
@@ -242,17 +248,14 @@ export const MapCanvas = ({
             ? Math.min(64, Math.max(6, (location.accuracyM ?? 0) / metersPerPixel(viewport, location.lat)))
             : 0;
           return (
-            <Box key={cluster.id} sx={{ position: 'absolute', left: cluster.x, top: cluster.y }}>
+            <Box key={cluster.id} sx={{ position: 'absolute' }} style={{ left: cluster.x, top: cluster.y }}>
               {approximate && (
                 <Box
                   aria-hidden="true"
                   data-testid="map-pin-accuracy-halo"
+                  style={{ left: -haloRadiusPx, top: -haloRadiusPx, width: haloRadiusPx * 2, height: haloRadiusPx * 2 }}
                   sx={{
                     position: 'absolute',
-                    left: -haloRadiusPx,
-                    top: -haloRadiusPx,
-                    width: haloRadiusPx * 2,
-                    height: haloRadiusPx * 2,
                     borderRadius: '50%',
                     bgcolor: isPhoto ? theme.palette.map.pinPhotoHalo : theme.palette.map.pinApproximateHalo,
                     pointerEvents: 'none',
@@ -286,10 +289,7 @@ export const MapCanvas = ({
             </Box>
           );
         }
-        const clusterHasApproximate = cluster.items.some((item) => {
-          const location = byFingerprint.get(item.id);
-          return location !== undefined && location.source !== null && location.source !== 'camera';
-        });
+        const clusterHasApproximate = cluster.hasApproximate;
         return (
           <ButtonBase
             key={cluster.id}
@@ -297,10 +297,9 @@ export const MapCanvas = ({
             data-approximate={clusterHasApproximate}
             aria-label={dictionary.map.clusterLabel(cluster.count)}
             onClick={() => handleClusterClick(cluster)}
+            style={{ left: cluster.x - 16, top: cluster.y - 16 }}
             sx={{
               position: 'absolute',
-              left: cluster.x - 16,
-              top: cluster.y - 16,
               width: 32,
               height: 32,
               borderRadius: '50%',

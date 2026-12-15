@@ -119,8 +119,8 @@ const LibraryGridView = ({
     [rowHeight, rows],
   );
   const range = useMemo(
-    () => visibleRowRange(scrollTop, viewportHeight, rowHeight, LIBRARY_SECTION_HEADER_HEIGHT, rows),
-    [rowHeight, rows, scrollTop, viewportHeight],
+    () => visibleRowRange(scrollTop, viewportHeight, rowHeight, LIBRARY_SECTION_HEADER_HEIGHT, rows, 3, bounds),
+    [bounds, rowHeight, rows, scrollTop, viewportHeight],
   );
   const tileRows = useMemo(() => gridTileRows(rows, sections), [rows, sections]);
   const activeRowIndex = useMemo(() => tileRowIndexOf(tileRows, activeFingerprint), [tileRows, activeFingerprint]);
@@ -216,7 +216,7 @@ const LibraryGridView = ({
       onKeyDown={onGridKeyDown}
       sx={{ flex: 1, minHeight: 0, overflow: 'auto', position: 'relative', px: 2, pt: 1, scrollbarGutter: 'stable' }}
     >
-      <Box sx={{ position: 'relative', height: range.totalHeight }}>
+      <Box sx={{ position: 'relative' }} style={{ height: range.totalHeight }}>
         {renderedRows.map((rowIndex) => {
           const row = rows[rowIndex];
           if (row === undefined) return null;
@@ -227,9 +227,9 @@ const LibraryGridView = ({
             return (
               <Box
                 key={`header-${String(row.section)}`}
+                style={{ top: bound.offset }}
                 sx={{
                   position: 'absolute',
-                  top: bound.offset,
                   left: 0,
                   right: 0,
                   height: LIBRARY_SECTION_HEADER_HEIGHT,
@@ -253,9 +253,9 @@ const LibraryGridView = ({
           return (
             <Box
               key={`tiles-${String(row.section)}-${String(row.start)}`}
+              style={{ top: bound.offset }}
               sx={{
                 position: 'absolute',
-                top: bound.offset,
                 left: 0,
                 right: 0,
                 display: 'flex',

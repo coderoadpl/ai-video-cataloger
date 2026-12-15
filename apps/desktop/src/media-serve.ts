@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 
@@ -79,11 +79,12 @@ export const serveFile = async (
   }
 
   const contentType = contentTypeFor(filePath);
+  const cacheHeaders = contentType.startsWith('image/') ? { 'Cache-Control': 'private, max-age=300' } : {};
   const headersOnly = method === 'HEAD';
   if (size === 0) {
     return new Response(null, {
       status: 200,
-      headers: { 'Content-Type': contentType, 'Content-Length': '0', 'Accept-Ranges': 'bytes' },
+      headers: { ...cacheHeaders, 'Content-Type': contentType, 'Content-Length': '0', 'Accept-Ranges': 'bytes' },
     });
   }
 
@@ -100,9 +101,14 @@ export const serveFile = async (
   }
 
   if (range.kind === 'ignore') {
-    return new Response(headersOnly ? null : streamBody(filePath, 0, size - 1), {
+    const body = headersOnly ? null
+      : method === 'GET' && rangeHeader === null && contentType.startsWith('image/') && size <= 512 * 1024
+        ? new Uint8Array(await readFile(filePath))
+        : streamBody(filePath, 0, size - 1);
+    return new Response(body, {
       status: 200,
       headers: {
+        ...cacheHeaders,
         'Content-Type': contentType,
         'Content-Length': String(size),
         'Accept-Ranges': 'bytes',
@@ -113,6 +119,7 @@ export const serveFile = async (
   return new Response(headersOnly ? null : streamBody(filePath, range.start, range.end), {
     status: 206,
     headers: {
+      ...cacheHeaders,
       'Content-Type': contentType,
       'Content-Length': String(range.end - range.start + 1),
       'Content-Range': `bytes ${String(range.start)}-${String(range.end)}/${String(size)}`,

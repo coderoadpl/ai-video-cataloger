@@ -15,6 +15,8 @@ import { createAppTheme } from '../../theme.js';
 import { CatalogSidebar } from './CatalogSidebar.js';
 import { CatalogTree } from './CatalogTree.js';
 import { type CatalogTreeNode } from './core/index.js';
+import { useThumbnailGeneration } from './use-thumbnail-generation.js';
+import { actions } from '../../api.js';
 import { useCatalog } from './use-catalog.js';
 
 type ScanVideo = z.output<typeof scanVideoSchema>;
@@ -109,7 +111,65 @@ const thumbnailStateOf = (filename: string): string | null => {
   return row === undefined ? null : within(row).getByTestId('media-thumbnail').getAttribute('data-thumbnail-state');
 };
 
+const GenerationHarness = ({ videos }: { videos: readonly ScanVideo[] }) => {
+  const state = useThumbnailGeneration(ROOT, videos);
+  return <div data-testid="generation" data-generating={state.isGenerating} />;
+};
+
 describe('thumbnail generation surfacing', () => {
+  it('limits requests to four workers and patches caches in batches', async () => {
+    const videos = Array.from({ length: 20 }, (_, index) => makeVideo(`/drive/clip-${index}.mp4`));
+    const releases: (() => void)[] = [];
+    let requests = 0;
+    let active = 0;
+    let peak = 0;
+    server.use(http.post('/api/thumbnail', async ({ request }) => {
+      const body = thumbnailInputSchema.parse(await request.json());
+      requests += 1;
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      active -= 1;
+      return HttpResponse.json({ ok: true, data: {
+        video: body.videoPath, path: body.videoPath, thumbnailPath: `${body.videoPath}.jpg`, generated: true, skipped: false,
+      } });
+    }));
+    const { queryClient } = renderWithProviders(<GenerationHarness videos={videos} />);
+    queryClient.setQueryDefaults(actions.scan({ folder: ROOT, cached: true }).queryKey, { gcTime: Infinity });
+    queryClient.setQueryData(actions.scan({ folder: ROOT, cached: true }).queryKey, makeScan(videos));
+    const patches = vi.spyOn(queryClient, 'setQueryData');
+    for (let count = 4; count <= 20; count += 4) {
+      await waitFor(() => expect(requests).toBe(count));
+      expect(active).toBe(4);
+      releases.splice(0).forEach((release) => release());
+    }
+    await waitFor(() => expect(screen.getByTestId('generation').getAttribute('data-generating')).toBe('false'));
+    expect(peak).toBe(4);
+    expect(patches.mock.calls.length).toBeLessThanOrEqual(15);
+    const scan = queryClient.getQueryData<ScanResult>(actions.scan({ folder: ROOT, cached: true }).queryKey);
+    expect(scan?.videos.every((video) => video.artifacts.thumbnailPath !== null)).toBe(true);
+  });
+
+  it('does not start queued requests after unmounting', async () => {
+    const releases: (() => void)[] = [];
+    let requests = 0;
+    server.use(http.post('/api/thumbnail', async ({ request }) => {
+      const body = thumbnailInputSchema.parse(await request.json());
+      requests += 1;
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return HttpResponse.json({ ok: true, data: {
+        video: body.videoPath, path: body.videoPath, thumbnailPath: `${body.videoPath}.jpg`, generated: true, skipped: false,
+      } });
+    }));
+    const videos = Array.from({ length: 20 }, (_, index) => makeVideo(`/drive/clip-${index}.mp4`));
+    const { unmount, queryClient } = renderWithProviders(<GenerationHarness videos={videos} />);
+    await waitFor(() => expect(requests).toBe(4));
+    unmount();
+    releases.splice(0).forEach((release) => release());
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(requests).toBe(4);
+  });
+
   it('shows the artifact of a skipped generation that found the thumbnail already on disk', async () => {
     server.use(
       http.get('/api/scan', () => HttpResponse.json({ ok: true, data: makeScan([makeVideo('/drive/clip.mp4')]) })),

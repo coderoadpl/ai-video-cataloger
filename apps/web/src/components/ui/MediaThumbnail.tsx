@@ -70,6 +70,8 @@ export const MediaThumbnail = ({
       {showImage ? (
         <Box
           component="img"
+          decoding="async"
+          loading="lazy"
           src={src ?? undefined}
           alt={alt}
           onError={() => setFailed(true)}

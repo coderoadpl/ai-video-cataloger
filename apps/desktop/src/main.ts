@@ -135,11 +135,10 @@ const surfaceCompositionFailure = (error: unknown): void => {
 // Search renders mirrored thumbnails of folders that are not the open one, so the mirror ids of
 // every catalogued folder stay readable; a folder opened before its first index pass is not in the
 // catalog yet and carries its own id.
-const mirrorFolderIds = async (
-  desktopAppReady: Promise<App>,
+const mirrorFolderIds = (
+  catalogFolders: readonly string[],
   currentFolder: string | null,
-): Promise<string[]> => {
-  const catalogFolders = await desktopAppReady.then((ready) => ready.catalogFolderPaths()).catch(() => []);
+): string[] => {
   const folders = currentFolder === null ? catalogFolders : [currentFolder, ...catalogFolders];
   return folders.map((folder) => derivedFolderId(path.resolve(folder)));
 };
@@ -192,12 +191,10 @@ const bootstrap = async (): Promise<void> => {
 
   registerMediaProtocolHandler({
     getCurrentFolder: currentFolder,
-    getCatalogMediaRoots: async () =>
-      catalogMediaRoots(
-        homedir(),
-        await mirrorFolderIds(desktopAppReady, await currentFolder()),
-        await desktopAppReady.then((ready) => ready.catalogFolderPaths()).catch(() => []),
-      ),
+    getCatalogMediaRoots: async (folder) => {
+      const folders = await desktopAppReady.then((ready) => ready.catalogFolderPaths()).catch(() => []);
+      return catalogMediaRoots(homedir(), mirrorFolderIds(folders, folder), folders);
+    },
   });
 
   folderWatch = new FolderWatchController({

@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Alert, Box, Button, CircularProgress, LinearProgress, List, Typography } from '@mui/material';
 
 import { bridge } from '../../api.js';
@@ -9,6 +9,8 @@ import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatAnalyzerError } from '../../lib/analyzer-error-message.js';
 import { folderName } from '../../lib/format.js';
 import { sidebarSections } from './core/index.js';
+import { useWindowedList } from '../../components/ui/use-windowed-list.js';
+import { PHOTO_ROW_HEIGHT } from '../../theme.js';
 import { PhotoRow } from './PhotoRow.js';
 import { PhotosTree } from './PhotosTree.js';
 import type { PhotosAnalysisState } from './use-photos-analysis.js';
@@ -47,6 +49,12 @@ export const PhotosSidebar = ({
 
   const folderPanel = state.folderState !== 'scanned' ? state.folderState : null;
   const currentFolder = state.folder;
+  const rows = useMemo(() => state.scope !== 'folder' ? [] : sidebarSections(state.items, state.scope, state.selectedRoot).flatMap((section) => [
+    { kind: 'header' as const, root: section.root },
+    ...section.items.map((item) => ({ kind: 'photo' as const, item })),
+  ]), [state.items, state.scope, state.selectedRoot]);
+  const rowHeights = useMemo(() => rows.map((row) => row.kind === 'header' ? 36 : PHOTO_ROW_HEIGHT), [rows]);
+  const { range, containerRef, onScroll } = useWindowedList(rowHeights);
 
   const header = (
     <>
@@ -116,8 +124,6 @@ export const PhotosSidebar = ({
     );
   }
 
-  const sections = state.scope === 'folder' ? sidebarSections(state.items, state.scope, state.selectedRoot) : [];
-
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {header}
@@ -125,7 +131,7 @@ export const PhotosSidebar = ({
         <Box sx={{ px: 2, py: 1.25, borderBottom: 1, borderColor: 'divider' }}>{toolbar}</Box>
       )}
       {errorStrip}
-      <Box sx={{ flex: 1, minHeight: 0, overflow: state.scope === 'tree' ? 'hidden' : 'auto' }}>
+      <Box ref={state.scope === 'folder' ? containerRef : undefined} onScroll={state.scope === 'folder' ? onScroll : undefined} sx={{ flex: 1, minHeight: 0, overflow: state.scope === 'tree' ? 'hidden' : 'auto' }}>
         {state.scope === 'tree' ? (
           state.treeRoot === null ? (
             <Centered>
@@ -140,32 +146,33 @@ export const PhotosSidebar = ({
               onContextMenu={revealMenu.open}
             />
           )
-        ) : sections.length === 0 ? (
+        ) : rows.length === 0 ? (
           <Centered>
             <Typography variant="body2">{dictionary.photos.emptyNoPhotos}</Typography>
           </Centered>
         ) : (
           <List dense disablePadding sx={{ p: 1 }}>
-            {sections.map((section) => (
-              <Box key={section.root}>
-                <Box data-testid="photos-sidebar-section-header" sx={{ px: 2, py: 0.75 }}>
-                  <Typography variant="caption" noWrap sx={{ fontWeight: 500 }}>
-                    {folderName(section.root)}
-                  </Typography>
-                </Box>
-                {section.items.map((item) => (
+            <Box style={{ height: rows.length > 60 ? range.totalHeight : undefined }} sx={{ position: 'relative' }}>
+              <Box style={{ transform: `translateY(${String(rows.length > 60 ? range.offsetTop : 0)}px)` }}>
+                {(rows.length > 60 ? rows.slice(range.start, range.end) : rows).map((row) => row.kind === 'header' ? (
+                  <Box key={row.root} data-testid="photos-sidebar-section-header" sx={{ px: 2, py: 0.75 }}>
+                    <Typography variant="caption" noWrap sx={{ fontWeight: 500 }}>
+                      {folderName(row.root)}
+                    </Typography>
+                  </Box>
+                ) : (
                   <PhotoRow
-                    key={item.fingerprint}
-                    item={item}
-                    selected={item.fingerprint === state.selectedFingerprint}
-                    isProcessing={state.processingFingerprints.has(item.fingerprint)}
-                    onSelect={() => state.selectFingerprint(item.fingerprint)}
+                    key={row.item.fingerprint}
+                    item={row.item}
+                    selected={row.item.fingerprint === state.selectedFingerprint}
+                    isProcessing={state.processingFingerprints.has(row.item.fingerprint)}
+                    onSelect={() => state.selectFingerprint(row.item.fingerprint)}
                     onContextMenu={revealMenu.open}
                     dictionary={dictionary}
                   />
                 ))}
               </Box>
-            ))}
+            </Box>
           </List>
         )}
         {state.scope === 'folder' && state.hasMore ? (

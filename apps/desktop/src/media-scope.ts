@@ -118,13 +118,43 @@ export const resolveRegisteredRevealPath = async (
 ): Promise<string | null> =>
   resolveRevealPath(requestedPath, [currentFolder, ...catalogFolderPaths, ...photoRootPaths]);
 
+const ROOT_CACHE_TTL_MS = 5_000;
+const ROOT_CACHE_LIMIT = 2_048;
+const canonicalRoots = new Map<string, { expiresAt: number; resolved: Promise<string | null> }>();
+
+const canonicalRoot = (rootPath: string): Promise<string | null> => {
+  const cached = canonicalRoots.get(rootPath);
+  if (cached !== undefined && cached.expiresAt > Date.now()) return cached.resolved;
+  if (canonicalRoots.size >= ROOT_CACHE_LIMIT) {
+    const oldest = canonicalRoots.keys().next().value;
+    if (oldest !== undefined) canonicalRoots.delete(oldest);
+  }
+  const resolved = realpath(rootPath).catch(() => {
+    if (canonicalRoots.get(rootPath)?.resolved === resolved) canonicalRoots.delete(rootPath);
+    return null;
+  });
+  canonicalRoots.set(rootPath, { expiresAt: Date.now() + ROOT_CACHE_TTL_MS, resolved });
+  return resolved;
+};
+
 const resolveAnyScopedPath = async (
   requestedPath: string,
   roots: readonly MediaRoot[],
 ): Promise<string | null> => {
+  if (!path.isAbsolute(requestedPath)) return null;
+  let realRequested: string;
+  try {
+    realRequested = await realpath(requestedPath);
+  } catch {
+    return null;
+  }
   for (const root of roots) {
-    const scoped = await resolveWithinRoot(requestedPath, root);
-    if (scoped !== null) return scoped;
+    const realRoot = await canonicalRoot(root.path);
+    if (realRoot === null) continue;
+    const relative = path.relative(realRoot, realRequested);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+    if (root.allowedChildren !== undefined && !root.allowedChildren.has(relative.split(path.sep)[0] ?? '')) continue;
+    return realRequested;
   }
   return null;
 };
@@ -133,22 +163,4 @@ export const resolveScopedPath = async (
   requestedPath: string,
   rootFolder: string | null,
 ): Promise<string | null> =>
-  rootFolder === null ? null : resolveWithinRoot(requestedPath, { path: rootFolder });
-
-const resolveWithinRoot = async (requestedPath: string, root: MediaRoot): Promise<string | null> => {
-  if (!path.isAbsolute(requestedPath)) return null;
-
-  let realRoot: string;
-  let realRequested: string;
-  try {
-    realRoot = await realpath(root.path);
-    realRequested = await realpath(requestedPath);
-  } catch {
-    return null;
-  }
-
-  const relative = path.relative(realRoot, realRequested);
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
-  if (root.allowedChildren !== undefined && !root.allowedChildren.has(relative.split(path.sep)[0] ?? '')) return null;
-  return realRequested;
-};
+  rootFolder === null ? null : resolveAnyScopedPath(requestedPath, [{ path: rootFolder }]);

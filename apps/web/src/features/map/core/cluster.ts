@@ -4,6 +4,7 @@ export interface LocatedItem {
   id: string;
   lon: number;
   lat: number;
+  approximate?: boolean;
 }
 
 export interface MapCluster {
@@ -32,15 +33,53 @@ export interface SpatialIndexNode {
 
 export type SpatialIndex = SpatialIndexNode | null;
 
-const buildNode = (points: ProjectedLocation[], depth: number): SpatialIndexNode | null => {
-  if (points.length === 0) return null;
-  const axis = depth % 2 === 0 ? 'x' : 'y';
-  points.sort((left, right) => left[axis] - right[axis]);
-  const middle = Math.floor(points.length / 2);
+interface IndexedLocation extends ProjectedLocation {
+  ordinal: number;
+}
+
+const compareRoot = (left: IndexedLocation, right: IndexedLocation): number =>
+  left.x - right.x || left.ordinal - right.ordinal;
+const compareX = (left: IndexedLocation, right: IndexedLocation): number =>
+  left.x - right.x || left.y - right.y || left.ordinal - right.ordinal;
+const compareY = (left: IndexedLocation, right: IndexedLocation): number =>
+  left.y - right.y || left.x - right.x || left.ordinal - right.ordinal;
+
+const selectMedian = (points: IndexedLocation[], start: number, end: number, middle: number, depth: number): void => {
+  const compare = depth === 0 ? compareRoot : depth % 2 === 0 ? compareX : compareY;
+  let low = start;
+  let high = end - 1;
+  while (low < high) {
+    const pivot = points[(low + high) >>> 1];
+    if (pivot === undefined) return;
+    let left = low;
+    let right = high;
+    while (left <= right) {
+      let a = points[left];
+      while (a !== undefined && compare(a, pivot) < 0) { left += 1; a = points[left]; }
+      let b = points[right];
+      while (b !== undefined && compare(b, pivot) > 0) { right -= 1; b = points[right]; }
+      if (left <= right) {
+        a = points[left];
+        b = points[right];
+        if (a !== undefined && b !== undefined) { points[left] = b; points[right] = a; }
+        left += 1;
+        right -= 1;
+      }
+    }
+    if (middle <= right) high = right;
+    else if (middle >= left) low = left;
+    else return;
+  }
+};
+
+const buildNode = (points: IndexedLocation[], start: number, end: number, depth: number): SpatialIndexNode | null => {
+  if (start >= end) return null;
+  const middle = (start + end) >>> 1;
+  if (end - start > 1) selectMedian(points, start, end, middle, depth);
   const point = points[middle];
   if (point === undefined) return null;
-  const left = buildNode(points.slice(0, middle), depth + 1);
-  const right = buildNode(points.slice(middle + 1), depth + 1);
+  const left = buildNode(points, start, middle, depth + 1);
+  const right = buildNode(points, middle + 1, end, depth + 1);
   return {
     point,
     left,
@@ -53,7 +92,12 @@ const buildNode = (points: ProjectedLocation[], depth: number): SpatialIndexNode
 };
 
 export const buildSpatialIndex = (items: readonly LocatedItem[]): SpatialIndex => buildNode(
-  items.map((item): ProjectedLocation => ({ item, ...project(item) })),
+  items.map((item, ordinal): IndexedLocation => {
+    const point = project(item);
+    return { item, ordinal, x: point.x, y: point.y };
+  }),
+  0,
+  items.length,
   0,
 );
 

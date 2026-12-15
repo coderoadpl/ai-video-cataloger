@@ -80,6 +80,28 @@ const requestBodyFor = (url: string, body: RequestInit['body']): string | null =
   return isRedactedRoute(url) ? '[redacted]' : truncate(body);
 };
 
+const responsePreview = async (response: Response): Promise<string> => {
+  const reader = response.clone().body?.getReader();
+  if (reader === undefined) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (text.length <= API_LOG_MAX_BODY_CHARS) {
+      const chunk = await reader.read();
+      if (chunk.done) return truncate(text + decoder.decode());
+      const byteLimit = (API_LOG_MAX_BODY_CHARS + 1 - text.length) * 4;
+      text += decoder.decode(chunk.value.subarray(0, byteLimit), { stream: true });
+      if (chunk.value.length > byteLimit || text.length > API_LOG_MAX_BODY_CHARS) {
+        return `${text.slice(0, API_LOG_MAX_BODY_CHARS)}…`;
+      }
+    }
+    return truncate(text);
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+};
+
 let requestCounter = 0;
 const nextRequestId = (): string => {
   requestCounter += 1;
@@ -123,7 +145,7 @@ export const instrumentFetch = (fetchImpl: FetchLike): FetchLike => async (input
 
   let body: string | null = null;
   try {
-    body = isRedactedRoute(url) ? '[redacted]' : truncate(await response.clone().text());
+    body = isRedactedRoute(url) ? '[redacted]' : await responsePreview(response);
   } catch {
     body = null;
   }

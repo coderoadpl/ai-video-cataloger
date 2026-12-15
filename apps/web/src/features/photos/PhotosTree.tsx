@@ -210,8 +210,8 @@ export const PhotosTree = ({ root, selectedFingerprint, processingFingerprints, 
         data-testid="photos-tree-scroll"
         sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1 }}
       >
-        <Box sx={{ height: range.totalHeight, position: 'relative' }}>
-          <Box sx={{ transform: `translateY(${String(range.offsetTop)}px)` }}>
+        <Box style={{ height: range.totalHeight }} sx={{ position: 'relative' }}>
+          <Box style={{ transform: `translateY(${String(range.offsetTop)}px)` }}>
             {rows.slice(range.start, range.end).map((row) => {
               if (row.kind === 'folder') return <FolderRowView key={row.key} row={row} onToggle={onToggle} />;
               if (row.kind === 'status') return <StatusRowView key={row.key} row={row} />;

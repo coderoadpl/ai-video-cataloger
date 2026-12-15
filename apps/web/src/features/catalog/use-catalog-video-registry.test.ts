@@ -32,6 +32,28 @@ const makeVideo = (path: string, contentHash: string | null): ScanVideo => ({
 });
 
 describe('useCatalogVideoRegistry', () => {
+  it('updates the reverse index when a registered path changes content or loses its hash', () => {
+    const { result } = renderHook(() => useCatalogVideoRegistry());
+    act(() => result.current.register([makeVideo('/videos/a.mp4', 'old')]));
+    act(() => result.current.register([makeVideo('/videos/a.mp4', 'new')]));
+    act(() => result.current.register([makeVideo('/videos/b.mp4', 'old')]));
+    expect(result.current.lookup('/videos/a.mp4')?.contentHash).toBe('new');
+    act(() => result.current.register([makeVideo('/videos/a.mp4', null)]));
+    act(() => result.current.register([makeVideo('/videos/c.mp4', 'new')]));
+    expect(result.current.lookup('/videos/a.mp4')?.contentHash).toBeNull();
+    expect(result.current.videosByKey.size).toBe(3);
+  });
+
+  it('does not mutate a previously returned registry snapshot', () => {
+    const { result } = renderHook(() => useCatalogVideoRegistry());
+    const video = makeVideo('/videos/a.mp4', 'hash');
+    act(() => result.current.register([video]));
+    const previous = result.current.videosByKey;
+    act(() => result.current.register([makeVideo('/videos/b.mp4', 'hash')]));
+    expect(previous.get('/videos/a.mp4')).toBe(video);
+    expect(result.current.videosByKey.has('/videos/a.mp4')).toBe(false);
+  });
+
   it('drops a stale entry whose path disappeared once the same contentHash is registered at a new path', () => {
     const { result } = renderHook(() => useCatalogVideoRegistry());
 

@@ -85,6 +85,23 @@ const baseState = (overrides: Partial<PhotosAnalysisState> = {}): PhotosAnalysis
 });
 
 describe('PhotosSidebar', () => {
+  it('windows a large folder list and preserves row selection after scrolling', () => {
+    const selectFingerprint = vi.fn();
+    const items = Array.from({ length: 1_000 }, (_, index) => item({ fingerprint: `photo-${index}` }));
+    renderThemed(<PhotosSidebar state={baseState({ items, selectedFingerprint: 'photo-999', selectFingerprint })} onOpenFolder={vi.fn()} />);
+    expect(screen.getAllByTestId('photos-sidebar-row').length).toBeLessThan(30);
+    const container = screen.getByRole('list').parentElement;
+    if (container === null) throw new Error('Missing scroll container');
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+    fireEvent.scroll(container, { target: { scrollTop: 1_000_000 } });
+    const row = screen.getByText('photo-999.jpg').closest('[data-testid="photos-sidebar-row"]');
+    if (row === null) throw new Error('Missing final photo row');
+    expect(row.className).toContain('Mui-selected');
+    fireEvent.click(row);
+    expect(selectFingerprint).toHaveBeenCalledWith('photo-999');
+    expect(screen.getAllByTestId('photos-sidebar-row').length).toBeLessThan(30);
+  });
+
   it('renders a prompt to open a folder when there is no current folder', () => {
     const onOpenFolder = vi.fn();
     renderThemed(

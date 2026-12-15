@@ -14,6 +14,10 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Changed
+
+- Media previews cache image responses and catalog scopes; maps, large people/photo lists and thumbnail generation avoid repeated filesystem, layout and full-list work while preserving existing controls.
+
 ## [0.6.44] - 2026-12-15
 
 ### Added

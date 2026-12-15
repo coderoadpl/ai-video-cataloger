@@ -70,6 +70,26 @@ describe('resolveScopedImage', () => {
     expect(await resolveScopedImage(linkPath, root)).toBeNull();
   });
 
+  it('rechecks requested symlinks and child grants even when the canonical root is warm', async () => {
+    const root = await tempRoot();
+    const outside = await tempRoot();
+    const insideImage = path.join(root, 'allowed', 'image.jpg');
+    const outsideImage = path.join(outside, 'image.jpg');
+    const linkPath = path.join(root, 'linked.jpg');
+    await mkdir(path.dirname(insideImage));
+    await writeFile(insideImage, 'image');
+    await writeFile(outsideImage, 'outside');
+    await symlink(insideImage, linkPath);
+    expect(await resolveScopedImage(linkPath, root)).toBe(await realpath(insideImage));
+    await rm(linkPath);
+    await symlink(outsideImage, linkPath);
+    expect(await resolveScopedImage(linkPath, root)).toBeNull();
+    const roots = [{ path: root, allowedChildren: new Set(['allowed']) }];
+    expect(await resolveScopedImage(insideImage, null, undefined, roots)).toBe(await realpath(insideImage));
+    roots[0]?.allowedChildren.clear();
+    expect(await resolveScopedImage(insideImage, null, undefined, roots)).toBeNull();
+  });
+
   it('allows images inside an extra faces scope', async () => {
     const root = await tempRoot();
     const facesRoot = await tempRoot();

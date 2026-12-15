@@ -367,8 +367,8 @@ export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thum
         data-testid="catalog-tree-scroll"
         sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 1 }}
       >
-        <Box sx={{ height: range.totalHeight, position: 'relative' }}>
-          <Box sx={{ transform: `translateY(${String(range.offsetTop)}px)` }}>
+        <Box style={{ height: range.totalHeight }} sx={{ position: 'relative' }}>
+          <Box style={{ transform: `translateY(${String(range.offsetTop)}px)` }}>
             {rows.slice(range.start, range.end).map((row) => {
               if (row.kind === 'folder') return <FolderRowView key={row.key} row={row} onToggle={onToggle} onContextMenu={revealMenu.open} />;
               if (row.kind === 'status') return <StatusRowView key={row.key} row={row} />;
