@@ -598,6 +598,11 @@ export async function createPreFeatureInstallationFixture(dir: string): Promise<
         WHERE fingerprint = ?`,
       [fingerprint, analyzedName, analyzedName, analysisDescription, analysisTranscript, 'fixture-v8-analysis'],
     );
+    globalDb.run("INSERT INTO search_documents_fts(search_documents_fts) VALUES('rebuild')");
+    const integrity = globalDb.exec('PRAGMA integrity_check')[0]?.values[0]?.[0];
+    if (integrity !== 'ok') {
+      throw new Error(`Pre-feature fixture failed PRAGMA integrity_check: ${String(integrity)}`);
+    }
   } finally {
     globalDb.close();
   }
