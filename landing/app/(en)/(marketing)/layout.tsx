@@ -1,5 +1,4 @@
 import { SiteFooter } from "@/components/site-footer";
-import { SiteBanner } from "@/components/site-banner";
 import { SiteHeader } from "@/components/site-header";
 import { LangBanner } from "@/components/lang-banner";
 import { getDict } from "@/lib/i18n";
@@ -15,10 +14,9 @@ export default async function MarketingLayout({
 
   return (
     <>
-      <SiteBanner dict={dict} />
       <LangBanner />
       <SiteHeader dict={dict} />
-      <main className="mx-auto flex-1 overflow-hidden">{children}</main>
+      <main className="flex-1">{children}</main>
       <SiteFooter dict={dict} />
     </>
   );

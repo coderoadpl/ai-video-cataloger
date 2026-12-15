@@ -1,10 +1,12 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 const choiceKey = "avc-lang-choice";
 
 export function LangBanner() {
+  const router = useRouter();
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -26,7 +28,7 @@ export function LangBanner() {
 
   function choosePolish() {
     window.localStorage.setItem(choiceKey, "pl");
-    window.location.href = "/pl/";
+    router.push("/pl/");
   }
 
   function stayEnglish() {
