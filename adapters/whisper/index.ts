@@ -322,6 +322,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
   private readonly onProgress: ((progress: WhisperDownloadProgress) => void) | undefined;
   private readonly urlForModel: (model: WhisperModelName) => string;
   private readonly warn: (message: string) => void;
+  private readonly artifactShaCache = new Map<string, { size: number; mtimeMs: number; ino: number; sha256: string }>();
 
   constructor(options: WhisperModelDownloaderOptions = {}) {
     this.homeDirectory = options.homeDirectory ?? homedir();
@@ -433,7 +434,16 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
           remedy: 'Run: ai-video-cataloger models faces install --force',
         });
       }
-      const actualSha256 = createHash('sha256').update(await readFile(artifactPath)).digest('hex');
+      const cached = this.artifactShaCache.get(artifactPath);
+      const actualSha256 = cached !== undefined
+        && cached.size === stats.size
+        && cached.mtimeMs === stats.mtimeMs
+        && cached.ino === stats.ino
+        ? cached.sha256
+        : createHash('sha256').update(await readFile(artifactPath)).digest('hex');
+      if (cached === undefined || cached.sha256 !== actualSha256 || cached.mtimeMs !== stats.mtimeMs || cached.ino !== stats.ino || cached.size !== stats.size) {
+        this.artifactShaCache.set(artifactPath, { size: stats.size, mtimeMs: stats.mtimeMs, ino: stats.ino, sha256: actualSha256 });
+      }
       if (actualSha256 !== artifact.sha256) {
         return ok({
           downloaded: true,

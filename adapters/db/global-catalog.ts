@@ -114,7 +114,7 @@ import {
 import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAutoFlushExit, scheduleAutoFlush } from './auto-flush.js';
 import { closeHomeDatabase, ensureHomeDatabase, type HomeDatabaseConnection } from './home-database.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
-import { countTerm } from './search-score.js';
+import { prepareRankingTerms, pushTopRanked, sumNormalizedTermCounts } from './search-score.js';
 import { acquireSnapshotLease } from './folder-catalog.js';
 import {
   checkpointSqlite, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue,
@@ -161,6 +161,11 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   private readonly nowMs: () => number;
   private readonly onPersist: () => void;
   private dirtyCount = 0;
+  private writeEpoch = 0;
+  private readonly countCache = new Map<string, number>();
+  private countCacheRevision = '';
+  private tagsCache: { revision: string; tags: CatalogTagSummary[] } | null = null;
+  private facetsCache: { revision: string; hiddenKey: string; facets: LibraryFacets } | null = null;
   private durabilityErrorCode: AppError['code'] | null = null;
   private lastPersistedAtMs: number;
   private batchOpen = false;
@@ -211,6 +216,32 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
 
   databasePath(): string {
     return this.filePath;
+  }
+
+  stateRevision(): string {
+    const dataVersion = this.state?.client.dataVersion ?? 0;
+    return `${String(this.writeEpoch)}:${String(dataVersion)}`;
+  }
+
+  private stateRevisionOf(client: SqliteClient): string {
+    return `${String(this.writeEpoch)}:${String(client.dataVersion)}`;
+  }
+
+  private cachedCount(client: SqliteClient, key: string, compute: () => number): number {
+    const revision = this.stateRevisionOf(client);
+    if (this.countCacheRevision !== revision) {
+      this.countCache.clear();
+      this.countCacheRevision = revision;
+    }
+    const cached = this.countCache.get(key);
+    if (cached !== undefined) return cached;
+    const computed = compute();
+    if (this.countCache.size >= 64) {
+      const oldest = this.countCache.keys().next().value;
+      if (oldest !== undefined) this.countCache.delete(oldest);
+    }
+    this.countCache.set(key, computed);
+    return computed;
   }
 
   durabilityStatus(): ReturnType<GlobalCatalogStore['durabilityStatus']> {
@@ -756,19 +787,28 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
 
   async listTags(): Promise<Result<CatalogTagSummary[], AppError>> {
     return this.read((_db, client) => {
+      const revision = this.stateRevisionOf(client);
+      if (this.tagsCache !== null && this.tagsCache.revision === revision) {
+        return this.tagsCache.tags.map((tag) => ({ ...tag }));
+      }
       const rows = client.exec(
-        `SELECT t.name, COUNT(DISTINCT ft.fingerprint)
-          FROM tags t
-          JOIN file_tags ft ON ft.tag_id = t.tag_id
-          JOIN files f ON f.fingerprint = ft.fingerprint
-          JOIN folders fo ON fo.folder_id = f.folder_id
-          WHERE ft.config_id = ${SELECTED_ANALYSIS_CONFIG_ID_SQL}
+        `WITH selected_files AS (
+            SELECT f.fingerprint, ${SELECTED_ANALYSIS_CONFIG_ID_SQL} AS config_id
+            FROM files f
+            JOIN folders fo ON fo.folder_id = f.folder_id
+          )
+          SELECT t.name, COUNT(DISTINCT ft.fingerprint)
+          FROM selected_files sf
+          JOIN file_tags ft ON ft.fingerprint = sf.fingerprint AND ft.config_id = sf.config_id
+          JOIN tags t ON t.tag_id = ft.tag_id
           GROUP BY t.name`,
       )[0]?.values ?? [];
-      return rows
+      const computed = rows
         .map((row) => ({ name: stringValue(row[0]), count: numberValue(row[1]) }))
         .filter((tag) => tag.count > 0)
         .sort((left, right) => right.count - left.count || left.name.localeCompare(right.name));
+      this.tagsCache = { revision, tags: computed };
+      return computed.map((tag) => ({ ...tag }));
     });
   }
 
@@ -879,32 +919,40 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
             CROSS JOIN files f ON f.fingerprint = sd.fingerprint
             CROSS JOIN folders fo ON fo.folder_id = f.folder_id`;
         const matchParams = { $match: input.match, ...where.params };
-        const hydrate = (fingerprints: readonly string[]): CatalogSearchRow[] => {
-          if (fingerprints.length === 0) return [];
-          const placeholders = fingerprints.map((_, index) => `$page${String(index)}`);
+        const hydrateByDocids = (entries: readonly { docid: number; fingerprint: string }[]): CatalogSearchRow[] => {
+          if (entries.length === 0) return [];
+          const placeholders = entries.map((_, index) => `$doc${String(index)}`);
           const pageParams = Object.fromEntries(
-            fingerprints.map((fingerprint, index) => [`$page${String(index)}`, fingerprint]),
+            entries.map((entry, index) => [`$doc${String(index)}`, entry.docid]),
           );
           const hydrated = client.exec(
             `SELECT ${SEARCH_COLUMNS_MATCHED}
-              ${matchFrom}
-              WHERE search_documents_fts MATCH $match AND f.fingerprint IN (${placeholders.join(', ')})`,
+              FROM search_documents_fts
+              CROSS JOIN search_documents sd ON sd.docid = search_documents_fts.docid
+              CROSS JOIN files f ON f.fingerprint = sd.fingerprint
+              CROSS JOIN folders fo ON fo.folder_id = f.folder_id
+              WHERE search_documents_fts MATCH $match AND search_documents_fts.docid IN (${placeholders.join(', ')})`,
             { $match: input.match, ...pageParams },
           );
           const byFingerprint = new Map((hydrated[0]?.values ?? []).map((row) => {
             const mapped = searchRowFromValues(row, input.rankingTerms);
             return [mapped.fingerprint, mapped];
           }));
-          return fingerprints
-            .map((fingerprint) => byFingerprint.get(fingerprint))
+          return entries
+            .map((entry) => byFingerprint.get(entry.fingerprint))
             .filter((row): row is CatalogSearchRow => row !== undefined);
         };
 
         if (input.sort === 'relevance') {
           if (input.limit === 0) {
-            const matchTotal = client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${where.sql}`, matchParams);
-            return { total: numberValue(matchTotal[0]?.values[0]?.[0]), rows: [] };
+            const total = this.cachedCount(
+              client,
+              `match:${where.sql}:${JSON.stringify(matchParams)}`,
+              () => numberValue(client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${where.sql}`, matchParams)[0]?.values[0]?.[0]),
+            );
+            return { total, rows: [] };
           }
+          const normalizedTerms = prepareRankingTerms(input.rankingTerms);
           const ranked = collectRankedFingerprints({
             client,
             sql: `SELECT
@@ -914,7 +962,8 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
                 COALESCE(sd.description, ''),
                 COALESCE(sd.tags_text, ''),
                 COALESCE(sd.transcript, ''),
-                COALESCE(sd.place, '')
+                COALESCE(sd.place, ''),
+                sd.docid
               ${matchFrom}
               WHERE ${where.sql}`,
             params: matchParams,
@@ -923,6 +972,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
               const fileName = stringValue(row[1]);
               return {
                 fingerprint: stringValue(row[0]),
+                docid: numberValue(row[7]),
                 fileName,
                 score: weightedSearchScore({
                   fileName,
@@ -931,18 +981,23 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
                   tagsText: stringValue(row[4]),
                   transcript: stringValue(row[5]),
                   place: stringValue(row[6]),
-                }, input.rankingTerms),
+                }, normalizedTerms),
               };
             },
             compare: compareCatalogRankedMatch,
           });
-          return { total: ranked.total, rows: hydrate(ranked.fingerprints.slice(input.offset)) };
+          return { total: ranked.total, rows: hydrateByDocids(ranked.entries.slice(input.offset)) };
         }
 
-        const matchTotal = client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${where.sql}`, matchParams);
+        const total = this.cachedCount(
+          client,
+          `match:${where.sql}:${JSON.stringify(matchParams)}`,
+          () => numberValue(client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${where.sql}`, matchParams)[0]?.values[0]?.[0]),
+        );
+        if (input.limit === 0) return { total, rows: [] };
         const keyset = anchor === null ? { sql: '', params: {} } : searchAfterClause(input.sort, anchor);
         const ordered = client.exec(
-          `SELECT f.fingerprint
+          `SELECT sd.docid, f.fingerprint
             ${matchFrom}
             WHERE ${where.sql}${keyset.sql}
             ORDER BY ${searchOrderBySql(input.sort)}
@@ -950,31 +1005,67 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
           { ...matchParams, ...keyset.params, $limit: input.limit, $offset: keyset.sql === '' ? input.offset : 0 },
         );
         return {
-          total: numberValue(matchTotal[0]?.values[0]?.[0]),
-          rows: hydrate((ordered[0]?.values ?? []).map((row) => stringValue(row[0]))),
+          total,
+          rows: hydrateByDocids((ordered[0]?.values ?? []).map((row) => ({
+            docid: numberValue(row[0]),
+            fingerprint: stringValue(row[1]),
+          }))),
         };
       }
 
       const where = combineSearchWhere(null, clauses);
-      const baseFrom = `FROM files f
-          JOIN folders fo ON fo.folder_id = f.folder_id
-          LEFT JOIN search_documents sd ON sd.fingerprint = f.fingerprint`;
-      const countResult = client.exec(`SELECT COUNT(*) ${baseFrom} WHERE ${where.sql}`, where.params);
-      const total = numberValue(countResult[0]?.values[0]?.[0]);
+      const needsSdInFilter = where.sql.includes('sd.');
+      const countFrom = needsSdInFilter
+        ? `FROM files f
+            JOIN folders fo ON fo.folder_id = f.folder_id
+            LEFT JOIN search_documents sd ON sd.fingerprint = f.fingerprint`
+        : `FROM files f
+            JOIN folders fo ON fo.folder_id = f.folder_id`;
+      const total = this.cachedCount(
+        client,
+        `unmatched:${where.sql}:${JSON.stringify(where.params)}`,
+        () => numberValue(client.exec(`SELECT COUNT(*) ${countFrom} WHERE ${where.sql}`, where.params)[0]?.values[0]?.[0]),
+      );
+      if (input.limit === 0) return { total, rows: [] };
       const sort = input.sort === 'relevance' ? 'captured_desc' : input.sort;
       const keyset = anchor === null || input.sort === 'relevance'
         ? { sql: '', params: {} }
         : searchAfterClause(sort, anchor);
-      const result = client.exec(
-        `SELECT ${SEARCH_COLUMNS_UNMATCHED}
-          ${baseFrom}
+      const orderFrom = needsSdInFilter || sort === 'name_asc'
+        ? `FROM files f
+            JOIN folders fo ON fo.folder_id = f.folder_id
+            LEFT JOIN search_documents sd ON sd.fingerprint = f.fingerprint`
+        : `FROM files f
+            JOIN folders fo ON fo.folder_id = f.folder_id`;
+      const ordered = client.exec(
+        `SELECT f.fingerprint
+          ${orderFrom}
           WHERE ${where.sql}${keyset.sql}
           ORDER BY ${searchOrderBySql(sort)}
           LIMIT $limit OFFSET $offset`,
         { ...where.params, ...keyset.params, $limit: input.limit, $offset: keyset.sql === '' ? input.offset : 0 },
       );
-      const values = result[0]?.values ?? [];
-      const rows = values.map((row) => searchRowFromValues(row, input.rankingTerms));
+      const fingerprints = (ordered[0]?.values ?? []).map((row) => stringValue(row[0]));
+      if (fingerprints.length === 0) return { total, rows: [] };
+      const placeholders = fingerprints.map((_, index) => `$page${String(index)}`);
+      const pageParams = Object.fromEntries(
+        fingerprints.map((fingerprint, index) => [`$page${String(index)}`, fingerprint]),
+      );
+      const hydrated = client.exec(
+        `SELECT ${SEARCH_COLUMNS_UNMATCHED}
+          FROM files f
+          JOIN folders fo ON fo.folder_id = f.folder_id
+          LEFT JOIN search_documents sd ON sd.fingerprint = f.fingerprint
+          WHERE f.fingerprint IN (${placeholders.join(', ')})`,
+        pageParams,
+      );
+      const byFingerprint = new Map((hydrated[0]?.values ?? []).map((row) => {
+        const mapped = searchRowFromValues(row, input.rankingTerms);
+        return [mapped.fingerprint, mapped];
+      }));
+      const rows = fingerprints
+        .map((fingerprint) => byFingerprint.get(fingerprint))
+        .filter((row): row is CatalogSearchRow => row !== undefined);
       return { total, rows };
     });
   }
@@ -1046,31 +1137,65 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
 
   async listLibraryFacets(hiddenPhotoFingerprints: readonly string[] = []): Promise<Result<LibraryFacets, AppError>> {
     return this.read((_db, client) => {
+      const revision = this.stateRevisionOf(client);
+      const validatedHiddenPhotos = z.array(z.string()).parse(hiddenPhotoFingerprints);
+      const hiddenKey = validatedHiddenPhotos.length === 0 ? '' : validatedHiddenPhotos.join('\n');
+      if (this.facetsCache !== null && this.facetsCache.revision === revision && this.facetsCache.hiddenKey === hiddenKey) {
+        const cached = this.facetsCache.facets;
+        return {
+          tags: cached.tags.map((tag) => ({ ...tag })),
+          people: cached.people.map((person) => ({ ...person })),
+          places: cached.places.map((place) => ({ ...place })),
+          years: cached.years.map((year) => ({ ...year })),
+          folders: cached.folders.map((folder) => ({ ...folder })),
+          counts: { ...cached.counts },
+        };
+      }
       const tagRows = client.exec(
-        `SELECT t.name, COUNT(DISTINCT f.fingerprint)
-          FROM tags t
-          JOIN file_tags ft ON ft.tag_id = t.tag_id
-          JOIN files f ON f.fingerprint = ft.fingerprint
-          JOIN folders fo ON fo.folder_id = f.folder_id
-          WHERE f.hidden_at IS NULL AND ft.config_id = ${SELECTED_ANALYSIS_CONFIG_ID_SQL}
+        `WITH selected_files AS (
+            SELECT f.fingerprint, ${SELECTED_ANALYSIS_CONFIG_ID_SQL} AS config_id
+            FROM files f
+            JOIN folders fo ON fo.folder_id = f.folder_id
+            WHERE f.hidden_at IS NULL
+          )
+          SELECT t.name, COUNT(DISTINCT ft.fingerprint)
+          FROM selected_files sf
+          JOIN file_tags ft ON ft.fingerprint = sf.fingerprint AND ft.config_id = sf.config_id
+          JOIN tags t ON t.tag_id = ft.tag_id
           GROUP BY t.name
-          ORDER BY COUNT(DISTINCT f.fingerprint) DESC, t.name`,
+          ORDER BY COUNT(DISTINCT ft.fingerprint) DESC, t.name`,
       )[0]?.values ?? [];
       const facetTags: LibraryFacets['tags'] = tagRows.map((row) => ({ name: stringValue(row[0]), count: numberValue(row[1]) }));
 
-      const peopleRows = client.exec(
-        `WITH ordered_people AS (
-          SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
-        )
-        SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index
-        FROM ordered_people p
-        JOIN face_observations o ON o.person_id = p.person_id
-        WHERE o.fingerprint NOT IN (SELECT value FROM json_each(?))
-          AND o.fingerprint NOT IN (SELECT fingerprint FROM files WHERE hidden_at IS NOT NULL)
-        GROUP BY p.person_id
-        ORDER BY p.display_name IS NULL, p.display_name, p.fallback_index`,
-        [JSON.stringify(z.array(z.string()).parse(hiddenPhotoFingerprints))],
-      )[0]?.values ?? [];
+      const peopleRows = validatedHiddenPhotos.length === 0
+        ? (client.exec(
+          `WITH ordered_people AS (
+            SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+          )
+          SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index
+          FROM ordered_people p
+          JOIN face_observations o ON o.person_id = p.person_id
+          WHERE o.fingerprint NOT IN (SELECT fingerprint FROM files WHERE hidden_at IS NOT NULL)
+          GROUP BY p.person_id
+          ORDER BY p.display_name IS NULL, p.display_name, p.fallback_index`,
+        )[0]?.values ?? [])
+        : (client.exec(
+          `WITH ordered_people AS (
+            SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+          ),
+          hidden_fps(fp) AS MATERIALIZED (
+            SELECT value FROM json_each(?)
+            UNION
+            SELECT fingerprint FROM files WHERE hidden_at IS NOT NULL
+          )
+          SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index
+          FROM ordered_people p
+          JOIN face_observations o ON o.person_id = p.person_id
+          WHERE NOT EXISTS (SELECT 1 FROM hidden_fps h WHERE h.fp = o.fingerprint)
+          GROUP BY p.person_id
+          ORDER BY p.display_name IS NULL, p.display_name, p.fallback_index`,
+          [JSON.stringify(validatedHiddenPhotos)],
+        )[0]?.values ?? []);
       const facetPeople: LibraryFacets['people'] = peopleRows.map((raw) => {
         const row = z.tuple([z.string(), z.string().nullable(), z.number(), z.number()]).parse(raw);
         return { personId: row[0], displayName: row[1], count: row[2], fallbackIndex: row[3] };
@@ -1131,7 +1256,16 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
         hidden: numberValue(countsRow[4] ?? 0),
       };
 
-      return { tags: facetTags, people: facetPeople, places, years, folders: facetFolders, counts };
+      const computed: LibraryFacets = { tags: facetTags, people: facetPeople, places, years, folders: facetFolders, counts };
+      this.facetsCache = { revision, hiddenKey, facets: computed };
+      return {
+        tags: computed.tags.map((tag) => ({ ...tag })),
+        people: computed.people.map((person) => ({ ...person })),
+        places: computed.places.map((place) => ({ ...place })),
+        years: computed.years.map((year) => ({ ...year })),
+        folders: computed.folders.map((folder) => ({ ...folder })),
+        counts: { ...computed.counts },
+      };
     });
   }
 
@@ -1281,11 +1415,16 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   async counts(): Promise<Result<GlobalCatalogCounts, AppError>> {
-    return this.read((db) => ({
-      folders: db.select().from(folders).all().length,
-      files: db.select().from(files).all().length,
-      analyses: db.select().from(analyses).all().length,
-    }));
+    return this.read((_db, client) => {
+      const row = client.exec(
+        'SELECT (SELECT COUNT(*) FROM folders), (SELECT COUNT(*) FROM files), (SELECT COUNT(*) FROM analyses)',
+      )[0]?.values[0];
+      return {
+        folders: numberValue(row?.[0]),
+        files: numberValue(row?.[1]),
+        analyses: numberValue(row?.[2]),
+      };
+    });
   }
 
   async reconcileFolder(input: ReconcileFolderInput): Promise<Result<ReconcileFolderResult, AppError>> {
@@ -1471,9 +1610,8 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
 
   async listUnassignedFaceObservations(): Promise<Result<FaceObservation[], AppError>> {
     return this.read((db) =>
-      db.select().from(faceObservations).all()
-        .map(rowToFaceObservation)
-        .filter((observation) => observation.personId === null));
+      db.select().from(faceObservations).where(isNull(faceObservations.personId)).all()
+        .map(rowToFaceObservation));
   }
 
   async listPeople(): Promise<Result<Person[], AppError>> {
@@ -1795,6 +1933,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
         if (reindex !== undefined && !nested) syncSearchDocument(db, client, reindex);
         return result;
       });
+      this.writeEpoch += 1;
       if (nested) {
         if (reindex !== undefined) this.pendingSearchDocuments.add(reindex);
         this.batchChanged = true;
@@ -1877,7 +2016,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       filePath: this.filePath,
       canPersist,
       connect: (client) => drizzleSqlite(client, { schema: globalCatalogSchema }),
-      needsMigration: catalogNeedsMigration,
+      needsMigration: catalogNeedsReadOnlyMigration,
       migrate: (client, directory) => migrateIfNeeded(client, directory === undefined ? '' : path.join(directory, 'backups')),
     });
     if (connection !== this.state) {
@@ -1915,9 +2054,11 @@ const catalogMigrationVersion = (client: SqliteClient): number => {
 const hasCatalogTable = (client: SqliteClient, name: string): boolean =>
   client.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [name]).length > 0;
 
+const catalogNeedsReadOnlyMigration = (client: SqliteClient, version = catalogMigrationVersion(client)): boolean =>
+  version < GLOBAL_CATALOG_SCHEMA_VERSION || !hasCatalogTable(client, 'people_pair_decisions');
+
 const catalogNeedsMigration = (client: SqliteClient, version = catalogMigrationVersion(client)): boolean =>
-  version < GLOBAL_CATALOG_SCHEMA_VERSION || !hasCatalogTable(client, 'people_pair_decisions')
-  || missingCatalogCollectionIndexes(client).length > 0;
+  catalogNeedsReadOnlyMigration(client, version) || missingCatalogCollectionIndexes(client).length > 0;
 
 const migrateIfNeeded = (client: SqliteClient, backupDirectory: string): void => {
   if (!catalogNeedsMigration(client)) return;
@@ -2001,8 +2142,11 @@ const migrate = (client: SqliteClient, backupDirectory: string, currentVersion: 
 const CATALOG_COLLECTION_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_files_collection_hidden_captured_desc ON files(hidden_at, (captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
   'CREATE INDEX IF NOT EXISTS idx_files_collection_visible_captured_desc ON files((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC) WHERE hidden_at IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_files_collection_visible_captured_asc ON files((captured_at IS NULL), captured_at ASC, file_name ASC, fingerprint ASC) WHERE hidden_at IS NULL',
   'CREATE INDEX IF NOT EXISTS idx_files_collection_only_hidden_captured_desc ON files((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC) WHERE hidden_at IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS idx_files_collection_all_captured_desc ON files((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
+  'CREATE INDEX IF NOT EXISTS idx_files_gps_visible ON files(folder_id) WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND hidden_at IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_files_hidden_fingerprint ON files(fingerprint) WHERE hidden_at IS NOT NULL',
 ] as const;
 
 const missingCatalogCollectionIndexes = (client: SqliteClient): string[] => {
@@ -2583,7 +2727,7 @@ const searchRowFromValues = (row: SqliteValue[], rankingTerms: readonly string[]
       tagsText,
       transcript,
       place: flatPlace,
-    }, rankingTerms),
+    }, prepareRankingTerms(rankingTerms)),
     capturedAt: nullableStringValue(row[17]),
     place: searchPlaceFromValues(row),
     width: nullableNumberValue(row[24]),
@@ -2788,27 +2932,14 @@ const searchAfterClause = (
 
 interface RankedMatch {
   fingerprint: string;
+  docid: number;
   fileName: string;
   score: number;
+  order?: number;
 }
 
 const compareCatalogRankedMatch = (left: RankedMatch, right: RankedMatch): number =>
-  right.score - left.score || left.fileName.localeCompare(right.fileName);
-
-const insertRankedMatch = (
-  matches: RankedMatch[],
-  match: RankedMatch,
-  maxRows: number,
-  compare: (left: RankedMatch, right: RankedMatch) => number,
-): void => {
-  const index = matches.findIndex((current) => compare(match, current) < 0);
-  if (index === -1) {
-    matches.push(match);
-  } else {
-    matches.splice(index, 0, match);
-  }
-  if (matches.length > maxRows) matches.pop();
-};
+  right.score - left.score || left.fileName.localeCompare(right.fileName) || (left.order ?? 0) - (right.order ?? 0);
 
 const collectRankedFingerprints = (input: {
   client: SqliteClient;
@@ -2817,19 +2948,25 @@ const collectRankedFingerprints = (input: {
   maxRows: number;
   rank: (row: SqliteValue[]) => RankedMatch;
   compare: (left: RankedMatch, right: RankedMatch) => number;
-}): { total: number; fingerprints: string[] } => {
+}): { total: number; entries: { docid: number; fingerprint: string }[] } => {
   const statement = input.client.prepare(input.sql, input.params);
-  const matches: RankedMatch[] = [];
+  const heap: RankedMatch[] = [];
   let total = 0;
   try {
     while (statement.step()) {
+      const order = total;
       total += 1;
-      if (input.maxRows > 0) insertRankedMatch(matches, input.rank(statement.get()), input.maxRows, input.compare);
+      if (input.maxRows > 0) {
+        const match = input.rank(statement.get());
+        match.order = order;
+        pushTopRanked(heap, match, input.maxRows, input.compare);
+      }
     }
   } finally {
     statement.free();
   }
-  return { total, fingerprints: matches.map((match) => match.fingerprint) };
+  heap.sort(input.compare);
+  return { total, entries: heap.map((match) => ({ docid: match.docid, fingerprint: match.fingerprint })) };
 };
 
 const locationRowFromValues = (row: SqliteValue[]): CatalogLocationRow | null => {
@@ -2896,18 +3033,15 @@ const weightedSearchScore = (
     transcript: string;
     place: string;
   },
-  rankingTerms: readonly string[],
+  normalizedTerms: readonly string[],
 ): number => {
-  let score = 0;
-  for (const term of rankingTerms) {
-    score += countTerm(columns.fileName, term) * 80;
-    score += countTerm(columns.finalName, term) * 70;
-    score += countTerm(columns.place, term) * 55;
-    score += countTerm(columns.tagsText, term) * 45;
-    score += countTerm(columns.description, term) * 30;
-    score += countTerm(columns.transcript, term) * 5;
-  }
-  return score;
+  if (normalizedTerms.length === 0) return 0;
+  return sumNormalizedTermCounts(columns.fileName, normalizedTerms) * 80
+    + sumNormalizedTermCounts(columns.finalName, normalizedTerms) * 70
+    + sumNormalizedTermCounts(columns.place, normalizedTerms) * 55
+    + sumNormalizedTermCounts(columns.tagsText, normalizedTerms) * 45
+    + sumNormalizedTermCounts(columns.description, normalizedTerms) * 30
+    + sumNormalizedTermCounts(columns.transcript, normalizedTerms) * 5;
 };
 
 const stringValue = (value: SqliteValue | undefined): string => typeof value === 'string' ? value : '';

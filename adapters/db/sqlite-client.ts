@@ -38,30 +38,47 @@ type NativeValue = null | number | string | Uint8Array;
 
 const isNativeValue = (value: unknown): value is NativeValue =>
   value === null || typeof value === 'number' || typeof value === 'string' || value instanceof Uint8Array;
-const sqliteRow = z.custom<NativeValue[]>((row) => Array.isArray(row) && row.every(isNativeValue));
-const sqliteBindValue = z.custom<NativeValue | bigint | boolean>(
-  (value) => isNativeValue(value) || typeof value === 'bigint' || typeof value === 'boolean',
-  'Expected a SQLite value; undefined and unsupported types cannot be bound',
-);
 
 const bindValue = (value: unknown): sqlite.SQLInputValue => {
-  const parsed = sqliteBindValue.parse(value);
-  if (typeof parsed === 'boolean') return parsed ? 1n : 0n;
-  // FTS4 rejects a REAL binding for docid even when the value is integral.
-  return typeof parsed === 'number' && Number.isSafeInteger(parsed) ? BigInt(parsed) : parsed;
+  if (value === null || typeof value === 'string' || typeof value === 'bigint' || value instanceof Uint8Array) {
+    return value;
+  }
+  if (typeof value === 'boolean') return value ? 1n : 0n;
+  if (typeof value === 'number') {
+    // FTS4 rejects a REAL binding for docid even when the value is integral.
+    return Number.isSafeInteger(value) ? BigInt(value) : value;
+  }
+  throw new Error('Expected a SQLite value; undefined and unsupported types cannot be bound');
 };
 
 const isPositional = (params: Exclude<SqliteParams, null>): params is readonly unknown[] => Array.isArray(params);
 
 const bindParams = (params: SqliteParams | undefined): BoundParams => {
   if (params == null) return { positional: [] };
-  if (isPositional(params)) return { positional: [...params].map(bindValue) };
-  return { named: Object.fromEntries(Object.entries(params).map(([key, value]) => [key, bindValue(value)])) };
+  if (isPositional(params)) {
+    const positional = new Array<sqlite.SQLInputValue>(params.length);
+    for (let index = 0; index < params.length; index += 1) {
+      positional[index] = bindValue(params[index]);
+    }
+    return { positional };
+  }
+  const named: Record<string, sqlite.SQLInputValue> = {};
+  for (const [key, value] of Object.entries(params)) {
+    named[key] = bindValue(value);
+  }
+  return { named };
 };
 
-const readValue = (value: NativeValue): SqliteValue => value instanceof Uint8Array ? Buffer.from(value) : value;
-
-const readRow = (row: unknown): SqliteValue[] => sqliteRow.parse(row).map(readValue);
+const readRow = (row: unknown): SqliteValue[] => {
+  if (!Array.isArray(row)) throw new Error('Expected a SQLite row array');
+  const out = new Array<SqliteValue>(row.length);
+  for (let index = 0; index < row.length; index += 1) {
+    const value: unknown = row[index];
+    if (!isNativeValue(value)) throw new Error('Unexpected SQLite column value');
+    out[index] = value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : value;
+  }
+  return out;
+};
 
 class SqliteStatement {
   private statement: sqlite.StatementSync | null;
@@ -224,6 +241,10 @@ export class SqliteClient {
     return z.string().parse(this.database.prepare('PRAGMA journal_mode').get()?.journal_mode);
   }
 
+  get dataVersion(): number {
+    return z.number().parse(this.database.prepare('PRAGMA data_version').get()?.data_version);
+  }
+
   close(): void {
     if (this.closed) return;
     this.database.close();
@@ -256,6 +277,14 @@ const sqlitePrimaryErrorCode = (error: unknown): number | undefined => {
 
 const isBusyCode = (code: number | undefined): boolean => code === sqliteBusy || code === sqliteLocked;
 
+const tryEnableMmap = (client: SqliteClient): void => {
+  try {
+    client.run('PRAGMA mmap_size = 268435456');
+  } catch {
+    // Ignore platforms or filesystems where SQLite mmap is unavailable.
+  }
+};
+
 export const openHomeDatabase = (path: string, beforeJournalChange?: (client: SqliteClient) => void): SqliteClient => openConfigured(path, (client) => {
   beforeJournalChange?.(client);
   try {
@@ -265,6 +294,7 @@ export const openHomeDatabase = (path: string, beforeJournalChange?: (client: Sq
     if (!isBusyCode(code) && code !== sqliteReadonly) throw error;
   }
   client.run('PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768');
+  tryEnableMmap(client);
 });
 
 export const openFolderDatabase = (path: string): SqliteClient => openConfigured(path, (client) => {
@@ -272,7 +302,17 @@ export const openFolderDatabase = (path: string): SqliteClient => openConfigured
   if (client.journalMode !== 'delete') throw new Error('Could not put the folder database in DELETE journal mode');
 });
 
-export const openReadOnlyDatabase = (path: string): SqliteClient => new SqliteClient(path, true);
+export const openReadOnlyDatabase = (path: string): SqliteClient => {
+  const client = new SqliteClient(path, true);
+  try {
+    client.run('PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768');
+    tryEnableMmap(client);
+    return client;
+  } catch (error) {
+    client.close();
+    throw error;
+  }
+};
 
 export const openMemoryDatabase = (): SqliteClient => new SqliteClient(':memory:', false);
 

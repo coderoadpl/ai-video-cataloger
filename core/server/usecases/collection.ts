@@ -408,11 +408,14 @@ const resolveOfflineFolderIds = async (
   if (!hideUnavailable) return ok([]);
   const folders = await deps.globalCatalog.listFolders();
   if (!folders.ok) return folders;
+  const checks = await Promise.all(folders.value.map(async (folder) => ({
+    folderId: folder.folderId,
+    exists: await deps.fs.exists(folder.currentPath),
+  })));
   const offline: string[] = [];
-  for (const folder of folders.value) {
-    const exists = await deps.fs.exists(folder.currentPath);
-    if (!exists.ok) return exists;
-    if (!exists.value) offline.push(folder.folderId);
+  for (const check of checks) {
+    if (!check.exists.ok) return check.exists;
+    if (!check.exists.value) offline.push(check.folderId);
   }
   return ok(offline);
 };
@@ -467,10 +470,9 @@ const mergePage = async (
 ): Promise<Result<{ items: CollectionItem[]; videoConsumed: number; photoConsumed: number }, AppError>> => {
   let videoIndex = 0;
   let photoIndex = 0;
-  const items: CollectionItem[] = [];
-  const folderCache: VideoFolderCache = new Map();
+  const selected: ({ kind: 'video'; row: CatalogSearchRow } | { kind: 'photo'; row: PhotoSearchRow })[] = [];
 
-  while (items.length < input.limit && (videoIndex < input.videoRows.length || photoIndex < input.photoRows.length)) {
+  while (selected.length < input.limit && (videoIndex < input.videoRows.length || photoIndex < input.photoRows.length)) {
     const videoRow = input.videoRows[videoIndex];
     const photoRow = input.photoRows[photoIndex];
     const pickVideo = videoRow !== undefined && (
@@ -484,18 +486,37 @@ const mergePage = async (
         ) <= 0)
     );
     if (pickVideo && videoRow !== undefined) {
-      const item = await videoItemFrom(deps, folderCache, videoRow);
-      if (!item.ok) return item;
-      items.push(item.value);
+      selected.push({ kind: 'video', row: videoRow });
       videoIndex += 1;
       continue;
     }
     if (photoRow !== undefined) {
-      const item = await photoItemFrom(deps, photoRow);
-      if (!item.ok) return item;
-      items.push(item.value);
+      selected.push({ kind: 'photo', row: photoRow });
       photoIndex += 1;
     }
+  }
+
+  const folderCache: VideoFolderCache = new Map();
+  const uniqueFolders = new Map<string, CatalogSearchRow['folder']>();
+  for (const entry of selected) {
+    if (entry.kind === 'video' && !uniqueFolders.has(entry.row.folder.folderId)) {
+      uniqueFolders.set(entry.row.folder.folderId, entry.row.folder);
+    }
+  }
+  const folderStates = await Promise.all([...uniqueFolders.values()].map((folder) => videoFolderStateFrom(deps, folderCache, folder)));
+  for (const folderState of folderStates) {
+    if (!folderState.ok) return folderState;
+  }
+
+  const artifactsRoot = photoArtifactsRoot(deps.fs, deps.photos);
+  const hydrated = await Promise.all(selected.map((entry) =>
+    entry.kind === 'video'
+      ? videoItemFrom(deps, folderCache, entry.row)
+      : photoItemFrom(deps, entry.row, artifactsRoot)));
+  const items: CollectionItem[] = [];
+  for (const item of hydrated) {
+    if (!item.ok) return item;
+    items.push(item.value);
   }
 
   return ok({ items, videoConsumed: videoIndex, photoConsumed: photoIndex });
@@ -575,8 +596,11 @@ const videoItemFrom = async (
   });
 };
 
-const photoItemFrom = async (deps: CollectionDeps, row: PhotoSearchRow): Promise<Result<CollectionPhotoItem, AppError>> => {
-  const artifactsRoot = photoArtifactsRoot(deps.fs, deps.photos);
+const photoItemFrom = async (
+  deps: CollectionDeps,
+  row: PhotoSearchRow,
+  artifactsRoot: string,
+): Promise<Result<CollectionPhotoItem, AppError>> => {
   const gridThumbPath = photoGridThumbPath(deps.fs, artifactsRoot, row.fingerprint);
   const gridExists = await deps.fs.exists(gridThumbPath);
   if (!gridExists.ok) return gridExists;

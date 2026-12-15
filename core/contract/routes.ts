@@ -2211,7 +2211,7 @@ const catalogLocationsLegacyOutputSchema = z.object({
   locations: z.array(catalogLocationSchema),
 }).strict();
 
-const catalogLocationsCompactOutputSchema = z.object({
+export const catalogLocationsCompactOutputSchema = z.object({
   totalFiles: z.number().int().nonnegative(),
   locatedFiles: z.number().int().nonnegative(),
   totalPhotos: z.number().int().nonnegative().default(0),
@@ -2221,8 +2221,8 @@ const catalogLocationsCompactOutputSchema = z.object({
 }).strict();
 
 export const catalogLocationsOutputSchema = z.union([
-  catalogLocationsLegacyOutputSchema,
   catalogLocationsCompactOutputSchema,
+  catalogLocationsLegacyOutputSchema,
 ]).transform((value, context) => {
   if (!('folders' in value)) return value;
   const locations = value.locations.map((location) => {

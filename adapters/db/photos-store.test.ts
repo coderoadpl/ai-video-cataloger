@@ -149,15 +149,20 @@ describe('SqlitePhotosStore', () => {
     expect(rows.map((row) => row[0])).toEqual([
       'idx_photo_analyses_config',
       'idx_photo_face_index_engine',
+      'idx_photo_file_tags_tag_fp',
       'idx_photo_paths_folder',
       'idx_photo_paths_path',
       'idx_photos_captured_at',
       'idx_photos_collection_all_captured_desc',
       'idx_photos_collection_hidden_captured_desc',
       'idx_photos_collection_only_hidden_captured_desc',
+      'idx_photos_collection_visible_captured_asc',
       'idx_photos_collection_visible_captured_desc',
+      'idx_photos_collection_visible_name_asc',
       'idx_photos_current_path',
       'idx_photos_folder',
+      'idx_photos_gps_visible',
+      'idx_photos_hidden_fingerprint',
       'idx_photos_proxy_state_path',
     ]);
   });
@@ -266,9 +271,13 @@ describe('SqlitePhotosStore', () => {
       'idx_photos_collection_all_captured_desc',
       'idx_photos_collection_hidden_captured_desc',
       'idx_photos_collection_only_hidden_captured_desc',
+      'idx_photos_collection_visible_captured_asc',
       'idx_photos_collection_visible_captured_desc',
+      'idx_photos_collection_visible_name_asc',
       'idx_photos_current_path',
       'idx_photos_folder',
+      'idx_photos_gps_visible',
+      'idx_photos_hidden_fingerprint',
       'idx_photos_proxy_state_path',
     ]);
     expect(version).toBe(PHOTOS_SCHEMA_VERSION);

@@ -4,7 +4,7 @@ import { sha256Hex } from '@core/domain/sha256.js';
 
 import type { GlobalCatalogStore } from '../ports.js';
 import {
-  FACE_CLUSTERING, PAIR_REVIEW_ASK_LOW_BY_SCOPE, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, buildPeoplePairCandidatesSteps, configValueSchema,
+  FACE_CLUSTERING, PAIR_REVIEW_ASK_LOW_BY_SCOPE, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_SKIP_DAYS, buildPeoplePairCandidatesSteps, configValueSchema,
   selectExemplars, selectPairReviewCrops, pairReviewSurvivor, pairDecisionIsActive, type PeoplePairDecision, type LabelledPair, appError, ok, type AppError, type Result, type PeoplePairCandidate, type PeoplePairScoreCache,
 } from '@core/domain/index.js';
 import { buildVisiblePeople, ensureFacesEnabled, reanchorFaceCropPath, withFaceMutation, type FacesDeps, type FacesPeopleDeps } from './faces.js';
@@ -37,23 +37,51 @@ export const loadPairReviewPeople = async (deps: FacesPeopleDeps) => {
 export interface FacesPairsCache {
   revision: string | null;
   output: FacesPairsOutput | null;
+  storeRevision?: string | null;
+  expiresAtMs?: number | null;
 }
 
 const pairsInputSchema = z.object({ limit: z.number().int().min(1).max(PAIR_REVIEW_MAX_LIMIT) }).strict();
 
 const pairScoreCaches = new WeakMap<GlobalCatalogStore, PeoplePairScoreCache>();
 
+const nextSkipExpiryMs = (decisions: readonly PeoplePairDecision[], nowMs: number): number | null => {
+  let earliest: number | null = null;
+  const cooldownMs = PAIR_REVIEW_SKIP_DAYS * 86_400_000;
+  for (const decision of decisions) {
+    if (decision.decision !== 'skip') continue;
+    const expiry = Date.parse(decision.decidedAt) + cooldownMs;
+    if (expiry > nowMs && (earliest === null || expiry < earliest)) earliest = expiry;
+  }
+  return earliest;
+};
+
 export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }, cache?: FacesPairsCache): Promise<Result<FacesPairsOutput, AppError>> => {
   const parsed = pairsInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: appError('validation', 'Invalid pair review limit') };
   const enabled = await ensureFacesEnabled(deps);
   if (!enabled.ok) return enabled;
-  const loaded = await loadPairReviewPeople(deps);
-  if (!loaded.ok) return loaded;
   const config = await resolveConfigValues(deps.config);
   if (!config.ok) return config;
   const scope = configValueSchema.shape.faces_pair_scope.safeParse(config.value.effective.faces_pair_scope);
   if (!scope.success) return { ok: false, error: appError('validation', 'Invalid pair review scope') };
+  const nowMs = Date.now();
+  const catalogRev = deps.globalCatalog.stateRevision?.();
+  const photosRev = deps.photos.stateRevision?.();
+  const storeRevision = catalogRev !== undefined && photosRev !== undefined
+    ? `${catalogRev}|${photosRev}|${scope.data}|${String(parsed.data.limit)}`
+    : null;
+  if (
+    storeRevision !== null
+    && cache?.output !== null
+    && cache?.output !== undefined
+    && cache.storeRevision === storeRevision
+    && (cache.expiresAtMs === null || cache.expiresAtMs === undefined || nowMs < cache.expiresAtMs)
+  ) {
+    return ok(cache.output);
+  }
+  const loaded = await loadPairReviewPeople(deps);
+  if (!loaded.ok) return loaded;
   const decisions = await deps.globalCatalog.listPeoplePairDecisions();
   if (!decisions.ok) return decisions;
   const observations = new Map<string, typeof loaded.value.visible>();
@@ -68,12 +96,17 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
   const embeddings = await deps.globalCatalog.listFaceObservationEmbeddings(ids);
   if (!embeddings.ok) return embeddings;
   const askLow = PAIR_REVIEW_ASK_LOW_BY_SCOPE[scope.data];
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(nowMs).toISOString();
   const activeDecisions = decisions.value.filter((d) => pairDecisionIsActive(d, nowIso));
+  const expiresAtMs = nextSkipExpiryMs(activeDecisions, nowMs);
   try {
     const peopleVersion = sha256Hex(JSON.stringify([loaded.value, [...embeddings.value].map(([id, vector]) => [id, [...vector]])]));
     const revision = sha256Hex(JSON.stringify([peopleVersion, activeDecisions, scope.data, parsed.data.limit]));
-    if (cache?.revision === revision && cache.output !== null) return ok(cache.output);
+    if (cache?.revision === revision && cache.output !== null) {
+      cache.storeRevision = storeRevision;
+      cache.expiresAtMs = expiresAtMs;
+      return ok(cache.output);
+    }
     let scoreCache = pairScoreCaches.get(deps.globalCatalog);
     if (scoreCache === undefined) {
       scoreCache = {};
@@ -93,7 +126,12 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
     const queue = step.value;
     for (const candidate of queue.candidates) for (const side of [candidate.a, candidate.b]) side.cropPaths = side.cropPaths.map((p) => reanchorFaceCropPath(loaded.value.catalogDir, p));
     const output = { ...queue, scope: scope.data, askLow, clusterCut: FACE_CLUSTERING.clusterCutSimilarity };
-    if (cache !== undefined) { cache.revision = revision; cache.output = output; }
+    if (cache !== undefined) {
+      cache.revision = revision;
+      cache.output = output;
+      cache.storeRevision = storeRevision;
+      cache.expiresAtMs = expiresAtMs;
+    }
     return ok(output);
   } catch {
     return { ok: false, error: appError('internal', 'Pair review candidate generation failed') };
