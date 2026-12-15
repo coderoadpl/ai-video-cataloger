@@ -1,6 +1,6 @@
 import type { Locale } from "@/lib/i18n";
 
-export const IS_NOTARIZED = false;
+export const IS_NOTARIZED = true;
 
 export function FirstOpen({ locale = "en" }: { locale?: Locale }) {
   if (IS_NOTARIZED) return null;
