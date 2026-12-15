@@ -135,6 +135,283 @@ export function getDict(locale: Locale) {
         ),
       },
     ],
+    compare: {
+      title: t("How it compares", "Na tle innych"),
+      lead: t(
+        "AI Video Cataloger puts videos and RAW photos in one catalog, with face grouping on your Mac, content-based video renaming and an offline map. Analysis runs on AI you already use: a local model, your own API key or a signed-in agent CLI.",
+        "AI Video Cataloger zbiera filmy i zdjęcia RAW w jednym katalogu. Twarze grupuje na Twoim Macu, filmom nadaje nazwy z ich treści, a miejsca pokazuje na mapie offline. Analizę wykona model, z którego już korzystasz: lokalny, przez Twój klucz API albo w zalogowanym CLI agenta.",
+      ),
+      caption: t(
+        "AI Video Cataloger compared with Peakto, Invenio and Jumper",
+        "AI Video Cataloger w porównaniu z Peakto, Invenio i Jumperem",
+      ),
+      pick: t("Compare with", "Porównaj z"),
+      feature: t("Feature", "Cecha"),
+      checked: t("Checked on official pages on", "Sprawdzone na oficjalnych stronach"),
+      date: t("15 Dec 2026", "15.12.2026"),
+      caveat: t(
+        "Plans and prices change, and features vary by plan.",
+        "Plany i ceny się zmieniają, a funkcje zależą od planu.",
+      ),
+      sources: t("Sources", "Źródła"),
+      unsigned: t("Not notarized by Apple yet.", "Jeszcze bez notaryzacji Apple."),
+      rows: [
+        {
+          id: "built",
+          label: t("Built for", "Do czego służy"),
+          cells: {
+            avc: {
+              head: t("Video and photo archives", "Archiwa filmów i zdjęć"),
+              note: t(
+                "One catalog across drives, with optional file names from content",
+                "Jeden katalog dla wielu dysków; opcjonalnie nazwy plików z treści",
+              ),
+            },
+            peakto: {
+              head: t("One view of many libraries", "Wspólny widok wielu bibliotek"),
+              note: t(
+                "Brings Lightroom, Capture One, Apple Photos and video folders together",
+                "Łączy Lightroom, Capture One, Apple Photos i foldery z filmami",
+              ),
+            },
+            invenio: {
+              head: t("Scene search on your Mac", "Szukanie scen na Macu"),
+              note: t(
+                "Searches scenes, on-screen text and dialogue",
+                "Szuka scen, tekstu w kadrze i dialogów",
+              ),
+            },
+            jumper: {
+              head: t("Footage search for editors", "Szukanie ujęć dla montażystów"),
+              note: t(
+                "Standalone or inside Premiere Pro, DaVinci Resolve, Final Cut Pro and Avid",
+                "Osobno lub w Premiere Pro, DaVinci Resolve, Final Cut Pro i Avidzie",
+              ),
+            },
+          },
+        },
+        {
+          id: "video",
+          label: t("Video results", "Wyniki dla filmów"),
+          cells: {
+            avc: {
+              head: t("The right files", "Właściwe pliki"),
+              note: t(
+                "Found by scene, speech or face; no timecodes inside a clip",
+                "Po scenie, słowach lub twarzy; bez znaczników czasu w filmie",
+              ),
+            },
+            peakto: {
+              head: t("Moments inside clips", "Momenty w filmach"),
+              note: t(
+                "Semantic and transcript search, subclips from transcripts",
+                "Szukanie po znaczeniu i w transkrypcji, podklipy z transkrypcji",
+              ),
+            },
+            invenio: {
+              head: t("Moments inside clips", "Momenty w filmach"),
+              note: t(
+                "Scene matches with timecodes, plus similar frames",
+                "Sceny ze znacznikami czasu i podobne klatki",
+              ),
+            },
+            jumper: {
+              head: t("Moments inside clips", "Momenty w filmach"),
+              note: t(
+                "Visual and speech search in 111 languages, similar shots",
+                "Szukanie obrazem i mową w 111 językach, podobne ujęcia",
+              ),
+            },
+          },
+        },
+        {
+          id: "photos",
+          label: t("Photos and RAW", "Zdjęcia i RAW"),
+          cells: {
+            avc: {
+              head: t("Photos, including RAW", "Zdjęcia, także RAW"),
+              note: t(
+                "JPG, PNG, HEIC, ARW and DNG; analysis leaves originals untouched",
+                "JPG, PNG, HEIC, ARW i DNG; analiza nie zmienia oryginałów",
+              ),
+            },
+            peakto: {
+              head: t("Photos, including RAW", "Zdjęcia, także RAW"),
+              note: t(
+                "Handles RAW variants and Lightroom or Capture One catalogs",
+                "Obsługuje warianty RAW oraz katalogi Lightroom i Capture One",
+              ),
+            },
+            invenio: {
+              head: t("Photos", "Zdjęcia"),
+              note: t(
+                "Similar-photo search; RAW support not confirmed",
+                "Szukanie podobnych zdjęć; obsługi RAW nie potwierdziliśmy",
+              ),
+            },
+            jumper: {
+              head: t("Video first", "Przede wszystkim wideo"),
+              note: t(
+                "No photo or RAW catalog in its feature list",
+                "Katalogu zdjęć i RAW nie ma na liście funkcji",
+              ),
+            },
+          },
+        },
+        {
+          id: "people",
+          label: t("People", "Osoby"),
+          cells: {
+            avc: {
+              head: t("Faces on your Mac", "Twarze na Twoim Macu"),
+              note: t(
+                "Grouped across videos and photos, with pair review",
+                "Grupowane w filmach i zdjęciach, z oceną par",
+              ),
+            },
+            peakto: {
+              head: t("Face grouping", "Grupowanie twarzy"),
+              note: t("Part of Peakto’s on-device AI", "Część lokalnego AI Peakto"),
+            },
+            invenio: {
+              head: t("Faces across media", "Twarze w zdjęciach i filmach"),
+              note: t(
+                "The same person in photos and videos; search by @name plus a scene",
+                "Ta sama osoba w obu; szukasz przez @imię i opis sceny",
+              ),
+            },
+            jumper: {
+              head: t("Speakers; faces in Pro", "Mówcy; twarze w Pro"),
+              note: t("People and face search need Jumper Pro", "Szukanie osób i twarzy wymaga Jumper Pro"),
+            },
+          },
+        },
+        {
+          id: "ai",
+          label: t("AI models", "Modele AI"),
+          cells: {
+            avc: {
+              head: t("Your choice", "Twój wybór"),
+              note: t(
+                "Ollama and Whisper on your Mac, your OpenAI-compatible or Gemini key, or a signed-in agent CLI",
+                "Ollama i Whisper na Macu, Twój klucz do API zgodnego z OpenAI lub Gemini albo zalogowane CLI agenta",
+              ),
+            },
+            peakto: {
+              head: t("Built in", "Wbudowane"),
+              note: t("Peakto’s own models, run locally", "Własne modele Peakto, działające lokalnie"),
+            },
+            invenio: {
+              head: t("Built in", "Wbudowane"),
+              note: t(
+                "Invenio’s own models, run on device",
+                "Własne modele Invenio, działające na urządzeniu",
+              ),
+            },
+            jumper: {
+              head: t("Built in, with options", "Wbudowane, z wyborem"),
+              note: t(
+                "Local models; choose among Jumper’s own options",
+                "Lokalne modele; wybór spośród opcji Jumpera",
+              ),
+            },
+          },
+        },
+        {
+          id: "agents",
+          label: t("Agent access", "Dostęp dla agentów"),
+          cells: {
+            avc: {
+              head: t("Command-line interface", "Wiersz poleceń (CLI)"),
+              note: t(
+                "NDJSON events and stable exit codes; no MCP server",
+                "Zdarzenia NDJSON i stałe kody wyjścia; bez serwera MCP",
+              ),
+            },
+            peakto: {
+              head: t("MCP in Professional", "MCP w planie Professional"),
+              note: t(
+                "Search, annotations and albums; agent workflows in beta",
+                "Wyszukiwanie, adnotacje i albumy; praca z agentami w becie",
+              ),
+            },
+            invenio: {
+              head: t("Not listed", "Brak na stronie"),
+              note: t("No CLI or MCP on its official pages", "Oficjalne strony nie wymieniają CLI ani MCP"),
+            },
+            jumper: {
+              head: t("MCP and API in Pro", "MCP i API w Pro"),
+              note: t(
+                "Agentic editing over MCP; not in the €169 version",
+                "Montaż z agentem przez MCP; nie w wersji za 169 €",
+              ),
+            },
+          },
+        },
+        {
+          id: "platform",
+          label: t("Platform", "Platforma"),
+          cells: {
+            avc: {
+              head: "macOS, Apple Silicon",
+              note: t(
+                "Direct download. Public source under Elastic License 2.0.",
+                "Pobranie ze strony. Kod publiczny na licencji Elastic License 2.0.",
+              ),
+            },
+            peakto: {
+              head: "macOS + Peakto Web",
+              note: t("Web workspace for teams", "Przestrzeń w przeglądarce dla zespołów"),
+            },
+            invenio: {
+              head: "Mac App Store",
+              note: t("macOS 15.6 or later on Apple Silicon", "macOS 15.6 lub nowszy, Apple Silicon"),
+            },
+            jumper: {
+              head: t("macOS and Windows", "macOS i Windows"),
+              note: t(
+                "Standalone app and editing-app plugins",
+                "Osobna aplikacja i wtyczki do programów montażowych",
+              ),
+            },
+          },
+        },
+        {
+          id: "price",
+          label: t("Price", "Cena"),
+          cells: {
+            avc: {
+              head: t("Free beta", "Bezpłatna beta"),
+              note: t(
+                "Remote AI providers may charge you separately",
+                "Zewnętrzni dostawcy AI mogą pobierać własne opłaty",
+              ),
+            },
+            peakto: {
+              head: t("€270 lifetime", "270 € dożywotnio"),
+              note: t(
+                "Standard license with one year of major updates; Professional is a separate plan",
+                "Licencja Standard z rokiem dużych aktualizacji; Professional to osobny plan",
+              ),
+            },
+            invenio: {
+              head: t("Free download; Pro $99.99 lifetime", "Pobranie za darmo; Pro 99,99 $ dożywotnio"),
+              note: t(
+                "Pro also $6.99 a month or $49.99 a year (US App Store)",
+                "Pro także 6,99 $ miesięcznie lub 49,99 $ rocznie (amerykański App Store)",
+              ),
+            },
+            jumper: {
+              head: t("€169 one-time", "169 € jednorazowo"),
+              note: t(
+                "Pro adds faces and MCP: €49 a month, €399 a year or €599 lifetime",
+                "Pro z twarzami i MCP: 49 € miesięcznie, 399 € rocznie lub 599 € dożywotnio",
+              ),
+            },
+          },
+        },
+      ],
+    },
     questions: t("Before you download", "Zanim pobierzesz"),
     facts: [
       {

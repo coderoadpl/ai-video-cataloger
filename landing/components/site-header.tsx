@@ -5,17 +5,27 @@ import { ArrowUpRight, Github, Menu, Moon, Sun, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useTheme } from "next-themes";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export function SiteHeader({ dict }: { dict: Dictionary }) {
   const { resolvedTheme, setTheme } = useTheme();
   const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const home = dict.locale === "en" ? "/" : "/pl/";
+  useEffect(() => {
+    if (open) menuRef.current?.querySelector("a")?.focus();
+  }, [open]);
+  function closeMenu() {
+    if (!open) return;
+    setOpen(false);
+    toggleRef.current?.focus();
+  }
   return (
     <header
       className="mast"
       onKeyDown={(event) => {
-        if (event.key === "Escape") setOpen(false);
+        if (event.key === "Escape") closeMenu();
       }}
     >
       <div className="wrap">
@@ -23,7 +33,7 @@ export function SiteHeader({ dict }: { dict: Dictionary }) {
           <Image src="/logo.svg" width={33} height={30} alt="" />
           AI Video Cataloger
         </Link>
-        <nav id="site-menu" className="links" data-open={open} onClick={() => setOpen(false)}>
+        <nav ref={menuRef} id="site-menu" className="links" data-open={open} onClick={closeMenu}>
           <a href={`${home}#features`}>{dict.tour}</a>
           <a href={`${home}#privacy`}>{dict.privacy}</a>
           <a href={`${home}#faq`}>FAQ</a>
@@ -54,6 +64,7 @@ export function SiteHeader({ dict }: { dict: Dictionary }) {
           <button
             type="button"
             className="hamburger"
+            ref={toggleRef}
             aria-controls="site-menu"
             aria-label={dict.menu}
             aria-expanded={open}

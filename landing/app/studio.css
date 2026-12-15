@@ -348,7 +348,8 @@ body {
 }
 .story p,
 .questions p,
-.setup p {
+.setup p,
+.compare .intro p {
   color: var(--dim);
   font-size: 17px;
   line-height: 1.6;
@@ -625,6 +626,119 @@ body {
 .questions p {
   padding-bottom: 24px;
 }
+.compare {
+  border-top: 1px solid var(--rule);
+  padding-block: clamp(70px, 7vw, 112px);
+}
+.compare .intro {
+  display: grid;
+  grid-template-columns: 41fr 59fr;
+  gap: 7%;
+  align-items: end;
+}
+.compare .intro h2 {
+  max-width: 12ch;
+}
+.compare .intro p {
+  max-width: 62ch;
+}
+.compare .switcher {
+  display: none;
+}
+.compare table {
+  width: 100%;
+  margin-top: clamp(44px, 4.6vw, 72px);
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  text-align: left;
+}
+.compare thead > tr > :first-child {
+  width: 16%;
+}
+.compare :is(th, td) {
+  vertical-align: top;
+  padding: 22px clamp(14px, 1.5vw, 24px);
+}
+.compare thead th {
+  padding-block: 24px 18px;
+  font-size: clamp(17px, 1.35vw, 20px);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+.compare tbody > tr > * {
+  border-top: 1px solid var(--rule);
+}
+.compare tbody th {
+  padding-left: 0;
+  font-size: 15px;
+  font-weight: 540;
+  line-height: 1.45;
+  letter-spacing: -0.012em;
+  color: var(--dim);
+}
+.compare .avc {
+  background: var(--surface);
+}
+.compare thead .avc {
+  border-radius: 16px 16px 0 0;
+  box-shadow: inset 0 3px var(--amber);
+}
+.compare tbody tr:last-child .avc {
+  border-radius: 0 0 16px 16px;
+}
+.compare td strong {
+  display: block;
+  font-size: 17px;
+  font-weight: 580;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+}
+.compare td span {
+  display: block;
+  margin-top: 6px;
+  color: var(--dim);
+  font-size: 15px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  text-wrap: pretty;
+}
+.compare footer {
+  display: grid;
+  gap: 12px;
+  margin-top: 34px;
+  color: var(--dim);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.compare footer ul,
+.compare footer li,
+.compare footer a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.compare footer ul {
+  gap: 8px 30px;
+}
+.compare footer li {
+  gap: 4px 12px;
+}
+.compare footer strong {
+  color: var(--ink);
+  font-weight: 560;
+}
+.compare footer a {
+  gap: 2px;
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+}
+.compare footer a:hover {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
 .closing {
   padding: 84px 30px;
   display: grid;
@@ -682,7 +796,8 @@ body {
     padding: 11px;
     font-size: 14px;
   }
-  .questions {
+  .questions,
+  .compare .intro {
     grid-template-columns: 36fr 64fr;
     gap: 5%;
   }
@@ -736,7 +851,8 @@ body {
   }
   .story p,
   .questions p,
-  .setup p {
+  .setup p,
+  .compare .intro p {
     font-size: 16px;
   }
   .pair,
@@ -751,6 +867,67 @@ body {
   }
   .questions h2 {
     max-width: none;
+  }
+  .compare .intro {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .compare .intro h2 {
+    max-width: none;
+  }
+  .compare .switcher {
+    display: grid;
+    margin: 34px 0 0;
+  }
+  .compare :is(table, thead, tbody) {
+    display: block;
+  }
+  .compare table {
+    margin-top: 14px;
+  }
+  .compare tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 8px;
+  }
+  .compare thead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--studio);
+    box-shadow: 0 1px var(--rule);
+  }
+  .compare thead tr {
+    padding-block: 10px;
+  }
+  .compare thead td,
+  .compare [data-focus="peakto"] :is(.invenio, .jumper),
+  .compare [data-focus="invenio"] :is(.peakto, .jumper),
+  .compare [data-focus="jumper"] :is(.peakto, .invenio) {
+    display: none;
+  }
+  .compare :is(th, td) {
+    padding: 14px 16px;
+  }
+  .compare thead th {
+    padding-block: 14px 12px;
+    font-size: 17px;
+  }
+  .compare thead .avc,
+  .compare tbody tr .avc,
+  .compare tbody tr:last-child .avc {
+    border-radius: 12px;
+  }
+  .compare tbody > tr > * {
+    border-top: 0;
+  }
+  .compare tbody th {
+    grid-column: 1 / -1;
+    padding: 26px 0 10px;
+    font-size: 14px;
+  }
+  .compare tbody tr + tr th {
+    border-top: 1px solid var(--rule);
   }
   .rename {
     font-size: 12px;
@@ -886,8 +1063,27 @@ body {
     right: 3px;
   }
   .walkthrough,
-  .questions {
+  .questions,
+  .compare {
     padding-block: 60px;
+  }
+  .compare :is(th, td) {
+    padding: 12px 13px;
+  }
+  .compare tbody th {
+    padding: 24px 0 9px;
+  }
+  .compare thead th {
+    font-size: 16px;
+  }
+  .compare td strong {
+    font-size: 16px;
+  }
+  .compare td span {
+    font-size: 14px;
+  }
+  .compare footer {
+    font-size: 13px;
   }
   .studio h2 {
     font-size: clamp(33px, 8.7vw, 46px);

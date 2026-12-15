@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react";
 import type { Dictionary } from "@/lib/i18n";
+import { Comparison } from "./comparison";
 import { FirstOpen, IS_NOTARIZED } from "./first-open";
 import { Download, Hero } from "./hero-section";
 import { Walkthrough } from "./walkthrough";
@@ -9,6 +10,7 @@ export default function LandingPage({ dict }: { dict: Dictionary }) {
     <div className="studio">
       <Hero dict={dict} />
       <Walkthrough dict={dict} />
+      <Comparison dict={dict} />
       <section id="faq" className="wrap questions">
         <h2>{dict.questions}</h2>
         <div>
