@@ -628,7 +628,7 @@ export interface PhotoMediaPort {
 
 export interface PhotosStore {
   databasePath(): string;
-  stateRevision?(): string;
+  stateRevision?(): string | null;
   durabilityStatus(): StoreDurabilityStatus;
   snapshotTo(targetPath: string, signal?: AbortSignal | undefined): Promise<Result<{ sizeBytes: number; schemaVersion: number }, AppError>>;
   flush(): Promise<Result<void, AppError>>;
@@ -770,7 +770,7 @@ export interface DriveRunRecord {
 
 export interface GlobalCatalogStore {
   databasePath(): string;
-  stateRevision?(): string;
+  stateRevision?(): string | null;
   durabilityStatus(): StoreDurabilityStatus;
   snapshotTo(targetPath: string, signal?: AbortSignal | undefined): Promise<Result<{ sizeBytes: number; schemaVersion: number }, AppError>>;
   flush(): Promise<Result<void, AppError>>;

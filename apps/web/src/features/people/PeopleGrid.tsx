@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, useTheme } from '@mui/material';
 
 import { windowedRange } from '../../components/ui/use-windowed-list.js';
@@ -116,7 +116,11 @@ const WindowedPeopleGrid = ({ children }: PeopleGridProps) => {
         <Box key={index} ref={index === rowCount - 1 ? measureLastRow : index === range.start ? measureRow : undefined} sx={gridStyle}
           style={{ position: 'absolute', top: index * (rowHeight + gap), left: 0, right: 0 }}>
           {children.slice(index * columns, (index + 1) * columns).map((child, column) => (
-            <Box key={column} sx={{ display: 'contents' }} onFocus={() => setFocusedIndex(index * columns + column)}>
+            <Box
+              key={isValidElement(child) && child.key !== null ? child.key : column}
+              sx={{ display: 'contents' }}
+              onFocus={() => setFocusedIndex(index * columns + column)}
+            >
               {child}
             </Box>
           ))}

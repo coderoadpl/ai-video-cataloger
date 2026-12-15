@@ -137,7 +137,7 @@ export const useThumbnailGeneration = (
         });
       }
       if (!cancelled && runId === runIdRef.current) setIsGenerating(false);
-    });
+    }).catch(() => undefined);
 
     return () => {
       cancelled = true;

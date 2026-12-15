@@ -122,10 +122,8 @@ const ROOT_CACHE_TTL_MS = 5_000;
 const ROOT_CACHE_LIMIT = 2_048;
 const canonicalRoots = new Map<string, { expiresAt: number; resolved: Promise<string | null> }>();
 
-const canonicalRoot = (rootPath: string): Promise<string | null> => {
-  const cached = canonicalRoots.get(rootPath);
-  if (cached !== undefined && cached.expiresAt > Date.now()) return cached.resolved;
-  if (canonicalRoots.size >= ROOT_CACHE_LIMIT) {
+const liveCanonicalRoot = (rootPath: string): Promise<string | null> => {
+  if (canonicalRoots.size >= ROOT_CACHE_LIMIT && !canonicalRoots.has(rootPath)) {
     const oldest = canonicalRoots.keys().next().value;
     if (oldest !== undefined) canonicalRoots.delete(oldest);
   }
@@ -135,6 +133,21 @@ const canonicalRoot = (rootPath: string): Promise<string | null> => {
   });
   canonicalRoots.set(rootPath, { expiresAt: Date.now() + ROOT_CACHE_TTL_MS, resolved });
   return resolved;
+};
+
+const canonicalRoot = (rootPath: string): { fromCache: boolean; resolved: Promise<string | null> } => {
+  const cached = canonicalRoots.get(rootPath);
+  if (cached !== undefined && cached.expiresAt > Date.now()) {
+    return { fromCache: true, resolved: cached.resolved };
+  }
+  return { fromCache: false, resolved: liveCanonicalRoot(rootPath) };
+};
+
+const containsScopedPath = (realRoot: string, realRequested: string, root: MediaRoot): boolean => {
+  const relative = path.relative(realRoot, realRequested);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false;
+  if (root.allowedChildren !== undefined && !root.allowedChildren.has(relative.split(path.sep)[0] ?? '')) return false;
+  return true;
 };
 
 const resolveAnyScopedPath = async (
@@ -148,13 +161,25 @@ const resolveAnyScopedPath = async (
   } catch {
     return null;
   }
+  const staleCandidates: MediaRoot[] = [];
   for (const root of roots) {
-    const realRoot = await canonicalRoot(root.path);
-    if (realRoot === null) continue;
-    const relative = path.relative(realRoot, realRequested);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
-    if (root.allowedChildren !== undefined && !root.allowedChildren.has(relative.split(path.sep)[0] ?? '')) continue;
-    return realRequested;
+    const { fromCache, resolved } = canonicalRoot(root.path);
+    const realRoot = await resolved;
+    if (realRoot !== null && containsScopedPath(realRoot, realRequested, root)) {
+      if (!fromCache) return realRequested;
+      const verifiedRoot = await liveCanonicalRoot(root.path);
+      if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, root)) {
+        return realRequested;
+      }
+      continue;
+    }
+    if (fromCache) staleCandidates.push(root);
+  }
+  for (const root of staleCandidates) {
+    const verifiedRoot = await liveCanonicalRoot(root.path);
+    if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, root)) {
+      return realRequested;
+    }
   }
   return null;
 };

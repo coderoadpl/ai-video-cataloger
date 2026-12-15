@@ -66,9 +66,9 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
   const scope = configValueSchema.shape.faces_pair_scope.safeParse(config.value.effective.faces_pair_scope);
   if (!scope.success) return { ok: false, error: appError('validation', 'Invalid pair review scope') };
   const nowMs = Date.now();
-  const catalogRev = deps.globalCatalog.stateRevision?.();
-  const photosRev = deps.photos.stateRevision?.();
-  const storeRevision = catalogRev !== undefined && photosRev !== undefined
+  const catalogRev = deps.globalCatalog.stateRevision?.() ?? null;
+  const photosRev = deps.photos.stateRevision?.() ?? null;
+  const storeRevision = catalogRev !== null && photosRev !== null
     ? `${catalogRev}|${photosRev}|${scope.data}|${String(parsed.data.limit)}`
     : null;
   if (

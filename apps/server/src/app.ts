@@ -194,9 +194,9 @@ export const buildApp = (deps: AppDeps): Hono => {
     body: Uint8Array;
   } | null = null;
   const storesRevision = (): string | null => {
-    const catalogRev = deps.globalCatalog.stateRevision?.();
-    const photosRev = deps.photos.stateRevision?.();
-    return catalogRev !== undefined && photosRev !== undefined ? `${catalogRev}|${photosRev}` : null;
+    const catalogRev = deps.globalCatalog.stateRevision?.() ?? null;
+    const photosRev = deps.photos.stateRevision?.() ?? null;
+    return catalogRev !== null && photosRev !== null ? `${catalogRev}|${photosRev}` : null;
   };
   const app = new Hono();
   const tracer = trace.getTracer('ai-video-cataloger');

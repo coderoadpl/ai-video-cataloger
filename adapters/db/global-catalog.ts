@@ -161,6 +161,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   private readonly nowMs: () => number;
   private readonly onPersist: () => void;
   private dirtyCount = 0;
+  private connectionEpoch = 0;
   private writeEpoch = 0;
   private readonly countCache = new Map<string, number>();
   private countCacheRevision = '';
@@ -218,13 +219,13 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     return this.filePath;
   }
 
-  stateRevision(): string {
-    const dataVersion = this.state?.client.dataVersion ?? 0;
-    return `${String(this.writeEpoch)}:${String(dataVersion)}`;
+  stateRevision(): string | null {
+    if (this.state === null || this.state.kind === 'detached') return null;
+    return `${String(this.connectionEpoch)}:${String(this.writeEpoch)}:${String(this.state.client.dataVersion)}`;
   }
 
   private stateRevisionOf(client: SqliteClient): string {
-    return `${String(this.writeEpoch)}:${String(client.dataVersion)}`;
+    return `${String(this.connectionEpoch)}:${String(this.writeEpoch)}:${String(client.dataVersion)}`;
   }
 
   private cachedCount(client: SqliteClient, key: string, compute: () => number): number {
@@ -357,6 +358,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
         this.pendingSearchDocuments.clear();
         this.batchOpen = false;
         this.batchChanged = false;
+        this.writeEpoch += 1;
         this.scheduleAutoFlush();
       }
     });
@@ -2001,6 +2003,11 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   private close(): void {
     const state = this.state;
     this.state = null;
+    this.connectionEpoch += 1;
+    this.countCache.clear();
+    this.countCacheRevision = '';
+    this.tagsCache = null;
+    this.facetsCache = null;
     try {
       closeHomeDatabase(state);
     } finally {
@@ -2021,6 +2028,11 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     });
     if (connection !== this.state) {
       this.state = connection;
+      this.connectionEpoch += 1;
+      this.countCache.clear();
+      this.countCacheRevision = '';
+      this.tagsCache = null;
+      this.facetsCache = null;
       registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
     }
     return connection;

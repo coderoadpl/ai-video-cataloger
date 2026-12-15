@@ -322,7 +322,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
   private readonly onProgress: ((progress: WhisperDownloadProgress) => void) | undefined;
   private readonly urlForModel: (model: WhisperModelName) => string;
   private readonly warn: (message: string) => void;
-  private readonly artifactShaCache = new Map<string, { size: number; mtimeMs: number; ino: number; sha256: string }>();
+  private readonly artifactShaCache = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; dev: number; sha256: string }>();
 
   constructor(options: WhisperModelDownloaderOptions = {}) {
     this.homeDirectory = options.homeDirectory ?? homedir();
@@ -435,14 +435,24 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
         });
       }
       const cached = this.artifactShaCache.get(artifactPath);
-      const actualSha256 = cached !== undefined
+      const cacheHit = cached !== undefined
         && cached.size === stats.size
         && cached.mtimeMs === stats.mtimeMs
+        && cached.ctimeMs === stats.ctimeMs
         && cached.ino === stats.ino
+        && cached.dev === stats.dev;
+      const actualSha256 = cacheHit
         ? cached.sha256
         : createHash('sha256').update(await readFile(artifactPath)).digest('hex');
-      if (cached === undefined || cached.sha256 !== actualSha256 || cached.mtimeMs !== stats.mtimeMs || cached.ino !== stats.ino || cached.size !== stats.size) {
-        this.artifactShaCache.set(artifactPath, { size: stats.size, mtimeMs: stats.mtimeMs, ino: stats.ino, sha256: actualSha256 });
+      if (!cacheHit) {
+        this.artifactShaCache.set(artifactPath, {
+          size: stats.size,
+          mtimeMs: stats.mtimeMs,
+          ctimeMs: stats.ctimeMs,
+          ino: stats.ino,
+          dev: stats.dev,
+          sha256: actualSha256,
+        });
       }
       if (actualSha256 !== artifact.sha256) {
         return ok({
@@ -489,6 +499,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
       const written = await this.streamVerifiedArtifactTempFile(artifact, response, tempPath, options.onProgress);
       if (!written.ok) return written;
       await rm(artifactPath, { force: true });
+      this.artifactShaCache.delete(artifactPath);
       await rename(tempPath, artifactPath);
       return ok({ artifactId: artifact.id, path: artifactPath, downloaded: true, skipped: false, sizeBytes: written.value.sizeBytes });
     } catch (cause) {

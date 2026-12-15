@@ -105,12 +105,13 @@ export const serveFile = async (
       : method === 'GET' && rangeHeader === null && contentType.startsWith('image/') && size <= 512 * 1024
         ? new Uint8Array(await readFile(filePath))
         : streamBody(filePath, 0, size - 1);
+    const contentLength = body instanceof Uint8Array ? body.byteLength : size;
     return new Response(body, {
       status: 200,
       headers: {
         ...cacheHeaders,
         'Content-Type': contentType,
-        'Content-Length': String(size),
+        'Content-Length': String(contentLength),
         'Accept-Ranges': 'bytes',
       },
     });

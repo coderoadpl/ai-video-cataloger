@@ -16,6 +16,8 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Changed
 
+- Large-library database and server read paths now use SQLite `mmap_size`, covering collection/tag/GPS/hidden indexes, two-stage hydration, `O(M log K)` relevance ranking, parallel folder probes, and revision-keyed response/count/facet caches.
+
 - Media previews cache image responses and catalog scopes; maps, large people/photo lists and thumbnail generation avoid repeated filesystem, layout and full-list work while preserving existing controls.
 
 ## [0.6.44] - 2026-12-15

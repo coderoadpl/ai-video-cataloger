@@ -2041,5 +2041,64 @@ describe('SqlitePhotosStore', () => {
         expect(result.value.rows[0]?.folder.currentPath).toBe(folder.currentPath);
       }
     });
+
+    it('matches mixed-case photo tag filters against normalized stored tags', async () => {
+      const home = await tempHome();
+      const store = createStore({ homeDirectory: home });
+      await store.upsertFolder(folder);
+      await store.upsertPhoto(photo({ proxyState: 'done' }));
+      await store.upsertSighting(sighting());
+      await store.recordPhotoAnalysis({
+        fingerprint: photo().fingerprint,
+        configId: 'cfg_case',
+        description: 'sunny shoreline',
+        scene: 'outdoor',
+        quality: 'good',
+        language: 'en',
+        analyzer: 'local',
+        model: 'test-model',
+        batchSize: 1,
+        usageJson: null,
+        tags: ['beach', 'sunset'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const page = await store.collectionPage({
+        match: null,
+        rankingTerms: [],
+        from: null,
+        to: null,
+        folderId: null,
+        fingerprints: null,
+        tagTermSets: [['Beach']],
+        excludeMissing: false,
+        sort: 'captured_desc',
+        offset: 0,
+        limit: 10,
+      });
+      expect(page.ok).toBe(true);
+      if (page.ok) {
+        expect(page.value.total).toBe(1);
+        expect(page.value.rows.map((item) => item.fingerprint)).toEqual([photo().fingerprint]);
+      }
+    });
+
+    it('invalidates cached counts and stateRevision across dispose/reopen', async () => {
+      const home = await tempHome();
+      const store = createStore({ homeDirectory: home });
+      await store.upsertFolder(folder);
+      await store.upsertPhoto(photo());
+      const firstCounts = await store.counts(null);
+      const firstRevision = store.stateRevision();
+      expect(firstCounts.ok && firstCounts.value.photos).toBe(1);
+      expect(firstRevision).not.toBeNull();
+
+      expect((await store.dispose()).ok).toBe(true);
+      const afterDispose = await store.counts(null);
+      const secondRevision = store.stateRevision();
+      expect(afterDispose.ok && afterDispose.value.photos).toBe(1);
+      expect(secondRevision).not.toBeNull();
+      expect(secondRevision).not.toBe(firstRevision);
+    });
   });
 });

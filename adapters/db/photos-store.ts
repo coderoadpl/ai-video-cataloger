@@ -13,6 +13,7 @@ import {
   canonicalPath,
   compareUtf8Bytes,
   normalizeTagList,
+  normalizeTagName,
   ok,
   photoExtensionSchema,
   rebasePath,
@@ -116,6 +117,7 @@ export class SqlitePhotosStore implements PhotosStore {
   private readonly nowMs: () => number;
   private readonly onPersist: () => void;
   private dirtyCount = 0;
+  private connectionEpoch = 0;
   private writeEpoch = 0;
   private readonly countCache = new Map<string, number>();
   private countCacheRevision = '';
@@ -159,13 +161,13 @@ export class SqlitePhotosStore implements PhotosStore {
     return this.filePath;
   }
 
-  stateRevision(): string {
-    const dataVersion = this.state?.client.dataVersion ?? 0;
-    return `${String(this.writeEpoch)}:${String(dataVersion)}`;
+  stateRevision(): string | null {
+    if (this.state === null || this.state.kind === 'detached') return null;
+    return `${String(this.connectionEpoch)}:${String(this.writeEpoch)}:${String(this.state.client.dataVersion)}`;
   }
 
   private stateRevisionOf(client: SqliteClient): string {
-    return `${String(this.writeEpoch)}:${String(client.dataVersion)}`;
+    return `${String(this.connectionEpoch)}:${String(this.writeEpoch)}:${String(client.dataVersion)}`;
   }
 
   private cachedCount(client: SqliteClient, key: string, compute: () => number): number {
@@ -274,6 +276,7 @@ export class SqlitePhotosStore implements PhotosStore {
       return failure(cause);
     } finally {
       this.batchDepth -= 1;
+      this.writeEpoch += 1;
       if (this.batchDepth === 0 && this.dirtyCount > 0) {
         if (this.checkpointRetryDue()) this.flushCheckpoint({ releaseLock: false });
         else this.scheduleAutoFlush();
@@ -1181,8 +1184,13 @@ export class SqlitePhotosStore implements PhotosStore {
     const unique = [...new Set(terms)].filter((term) => term.length > 0);
     if (unique.length === 0) return ok([]);
     return this.read((_db, client) => {
-      const placeholders = unique.map((_, index) => `$t${String(index)}`);
-      const params = Object.fromEntries(unique.map((term, index) => [`$t${String(index)}`, term]));
+      const lookupTerms = [...new Set(unique.flatMap((term) => {
+        const normalized = normalizeTagName(term);
+        const lowered = term.toLowerCase();
+        return normalized.length > 0 ? [term, lowered, normalized] : [term, lowered];
+      }))];
+      const placeholders = lookupTerms.map((_, index) => `$t${String(index)}`);
+      const params = Object.fromEntries(lookupTerms.map((term, index) => [`$t${String(index)}`, term]));
       const list = placeholders.join(', ');
       const result = client.exec(
         `SELECT t.name AS canonical, a.alias AS alias
@@ -1210,7 +1218,8 @@ export class SqlitePhotosStore implements PhotosStore {
         for (const member of group) members.set(member, group);
       }
       return unique.flatMap((term) => {
-        const group = members.get(term);
+        const normalized = normalizeTagName(term);
+        const group = members.get(term) ?? members.get(term.toLowerCase()) ?? (normalized.length > 0 ? members.get(normalized) : undefined);
         if (group === undefined) return [];
         const equivalents = [...group].filter((member) => member !== term).sort((left, right) => left.localeCompare(right));
         return equivalents.length === 0 ? [] : [{ term, equivalents }];
@@ -1466,6 +1475,9 @@ export class SqlitePhotosStore implements PhotosStore {
   private close(): void {
     const state = this.state;
     this.state = null;
+    this.connectionEpoch += 1;
+    this.countCache.clear();
+    this.countCacheRevision = '';
     try {
       closeHomeDatabase(state);
     } finally {
@@ -1486,6 +1498,9 @@ export class SqlitePhotosStore implements PhotosStore {
     });
     if (connection !== this.state) {
       this.state = connection;
+      this.connectionEpoch += 1;
+      this.countCache.clear();
+      this.countCacheRevision = '';
       registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
     }
     return connection;
@@ -2164,7 +2179,12 @@ const photoTagWhereClauses = (
   const clauses: string[] = [];
   const params: Record<string, string> = {};
   tagTermSets.forEach((termSet, setIndex) => {
-    const placeholders = termSet.map((term, termIndex) => {
+    const candidates = [...new Set(termSet.flatMap((term) => {
+      const lowered = term.toLowerCase();
+      const normalized = normalizeTagName(term);
+      return normalized.length > 0 ? [term, lowered, normalized] : [term, lowered];
+    }))];
+    const placeholders = candidates.map((term, termIndex) => {
       const key = `$tag${String(setIndex)}_${String(termIndex)}`;
       params[key] = term;
       return key;
