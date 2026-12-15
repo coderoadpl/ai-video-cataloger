@@ -14,6 +14,19 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Added
+
+- The English and Polish landing pages compare AI Video Cataloger with Peakto, Invenio and Jumper in a table dated 15 December 2026 that links each product's official sources, with a competitor picker on narrow screens.
+
+### Changed
+
+- The English and Polish landing pages now demonstrate video renaming, RAW photos, People review, offline maps, the CLI and analyzer choices in an interactive walkthrough.
+- The landing pages and getting-started guide no longer show obsolete first-open instructions for the notarized macOS release.
+
+### Fixed
+
+- The landing page's mobile navigation now supports keyboard access and returns focus to its toggle on Escape; wide blog tables scroll locally instead of overflowing the page.
+
 ## [0.6.44] - 2026-12-15
 
 ### Added

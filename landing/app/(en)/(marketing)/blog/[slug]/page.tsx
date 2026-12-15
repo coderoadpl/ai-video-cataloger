@@ -1,3 +1,4 @@
+import { FirstOpen } from "@/components/landing/first-open";
 import { blogSource, formatBlogDate } from "@/lib/blog";
 import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
@@ -116,7 +117,7 @@ export default async function BlogPostPage({ params }: BlogPostProps) {
           />
         </div>
         <div className="blog-prose prose prose-lg mx-auto mt-12 max-w-3xl">
-          <MDXContent />
+          <MDXContent components={{ FirstOpen }} />
         </div>
       </div>
     </article>
