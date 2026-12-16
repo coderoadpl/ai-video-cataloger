@@ -17,6 +17,7 @@ export * from './usecases/backup-restore.js';
 export * from './usecases/artifact-store.js';
 export * from './usecases/collection.js';
 export * from './usecases/folder-identity.js';
+export * from './usecases/folder-probe-cache.js';
 export * from './usecases/folder-watch.js';
 export * from './usecases/check.js';
 export * from './usecases/config.js';

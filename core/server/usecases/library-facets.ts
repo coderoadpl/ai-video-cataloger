@@ -1,11 +1,13 @@
 import { ok, type AppError, type Result } from '@core/domain/index.js';
 
 import type { FileSystemPort, GlobalCatalogStore, LibraryFacetFolder, LibraryFacetPerson, LibraryFacets, PhotosStore } from '../ports.js';
+import { batchFoldersOnline, type FolderProbeCache } from './folder-probe-cache.js';
 
 export interface LibraryFacetsDeps {
   globalCatalog: GlobalCatalogStore;
   photos: PhotosStore;
   fs: FileSystemPort;
+  folderProbeCache?: FolderProbeCache | undefined;
 }
 
 export interface LibraryFacetsOutputFolder extends LibraryFacetFolder {
@@ -41,15 +43,16 @@ export const libraryFacets = async (
   if (!facets.ok) return facets;
   const facetPeople = sortPeopleFacet(facets.value.people);
 
-  const folderChecks = await Promise.all(facets.value.folders.map(async (folder) => ({
-    folder,
-    exists: await deps.fs.exists(folder.currentPath),
-  })));
-  const folders: LibraryFacetsOutputFolder[] = [];
-  for (const check of folderChecks) {
-    if (!check.exists.ok) return check.exists;
-    folders.push({ ...check.folder, online: check.exists.value });
-  }
+  const onlineMap = await batchFoldersOnline(
+    deps.fs,
+    facets.value.folders.map((folder) => folder.currentPath),
+    deps.folderProbeCache,
+  );
+  if (!onlineMap.ok) return onlineMap;
+  const folders: LibraryFacetsOutputFolder[] = facets.value.folders.map((folder) => ({
+    ...folder,
+    online: onlineMap.value.get(folder.currentPath) ?? false,
+  }));
 
   return ok({
     ...facets.value,

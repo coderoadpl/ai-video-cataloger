@@ -44,7 +44,7 @@ import {
   type CredentialsBackendStatus,
   type Result,
 } from '@core/domain/index.js';
-import { ReadinessCache } from '@core/server/index.js';
+import { FolderProbeCache, ReadinessCache } from '@core/server/index.js';
 import type {
   AnalysisOutput,
   AnalyzeInput,
@@ -144,6 +144,7 @@ export interface AppDeps {
   importBackupRecoveryKey(request: { recoveryKey: string }): Promise<Result<{ fingerprint: string }, AppError>>;
   runBackup(request: { tier: BackupTier }): Promise<Result<{ jobId: string }, AppError>>;
   readiness: ReadinessCache;
+  folderProbeCache?: FolderProbeCache | undefined;
 }
 
 const dbDriverSchema = z.enum(['sqlite', 'memory']);
@@ -208,7 +209,8 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
     });
   }
   const readiness = new ReadinessCache();
-  const jobs = new InvalidatingJobsPort(new InProcessJobsPort(), readiness);
+  const folderProbeCache = new FolderProbeCache();
+  const jobs = new InvalidatingJobsPort(new InProcessJobsPort(), readiness, folderProbeCache);
   const secrets = new KeychainSecretsAdapter();
   const localAi = new ManagedOllamaRuntimeAdapter({ homeDirectory });
   const credentials = new InvalidatingCredentialsStore(
@@ -316,6 +318,7 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
     importBackupRecoveryKey: backupLifecycle.importRecoveryKey,
     runBackup: backupLifecycle.run,
     readiness,
+    folderProbeCache,
   };
 };
 
@@ -391,6 +394,7 @@ class InvalidatingJobsPort implements JobsPort {
   constructor(
     private readonly jobs: JobsPort,
     private readonly readiness: ReadinessCache,
+    private readonly folderProbeCache?: FolderProbeCache,
   ) {}
 
   enqueue(input: {
@@ -400,12 +404,13 @@ class InvalidatingJobsPort implements JobsPort {
     run?: (context: JobExecutionContext) => Promise<Result<unknown, AppError>>;
   }): Promise<Result<{ jobId: string }, AppError>> {
     const run = input.run;
-    if (run === undefined || input.kind === 'process') return this.jobs.enqueue(input);
+    if (run === undefined) return this.jobs.enqueue(input);
     return this.jobs.enqueue({
       ...input,
       run: async (context) => {
         const result = await run(context);
-        if (result.ok) this.readiness.invalidate();
+        this.folderProbeCache?.invalidateAll();
+        if (input.kind !== 'process' && result.ok) this.readiness.invalidate();
         return result;
       },
     });

@@ -48,56 +48,87 @@ export const parseMediaUrl = (urlValue: string): string | null => {
   }
 };
 
-export const resolveScopedImage = async (
+export interface MediaScopeFsOps {
+  realpath: (targetPath: string) => Promise<string>;
+  stat: (targetPath: string) => Promise<{ isFile: () => boolean; size: number }>;
+}
+
+const DEFAULT_FS_OPS: MediaScopeFsOps = { realpath, stat };
+
+export interface ResolvedScopedMediaFile {
+  path: string;
+  size: number;
+}
+
+export const resolveScopedImageFile = async (
   requestedPath: string,
   rootFolder: string | null,
   maxBytes = MAX_MEDIA_BYTES,
   extraRoots: readonly MediaRoot[] = [],
-): Promise<string | null> => {
+  fsOps: MediaScopeFsOps = DEFAULT_FS_OPS,
+): Promise<ResolvedScopedMediaFile | null> => {
   if (!ALLOWED_EXTENSIONS.has(path.extname(requestedPath).toLowerCase())) return null;
 
   const realRequested = await resolveAnyScopedPath(
     requestedPath,
     rootFolder === null ? extraRoots : [{ path: rootFolder }, ...extraRoots],
+    fsOps,
   );
   if (realRequested === null) return null;
 
   try {
-    const stats = await stat(realRequested);
+    const stats = await fsOps.stat(realRequested);
     if (!stats.isFile()) return null;
     if (stats.size > maxBytes) return null;
+    return { path: realRequested, size: stats.size };
   } catch {
     return null;
   }
-
-  return realRequested;
 };
 
-export const resolveScopedMedia = async (
+export const resolveScopedImage = async (
+  requestedPath: string,
+  rootFolder: string | null,
+  maxBytes = MAX_MEDIA_BYTES,
+  extraRoots: readonly MediaRoot[] = [],
+): Promise<string | null> =>
+  (await resolveScopedImageFile(requestedPath, rootFolder, maxBytes, extraRoots))?.path ?? null;
+
+export const resolveScopedMediaFile = async (
   requestedPath: string,
   rootFolder: string | null,
   extraRoots: readonly MediaRoot[] = [],
-): Promise<string | null> => {
+  fsOps: MediaScopeFsOps = DEFAULT_FS_OPS,
+): Promise<ResolvedScopedMediaFile | null> => {
   const extension = path.extname(requestedPath).toLowerCase();
-  if (ALLOWED_EXTENSIONS.has(extension)) return resolveScopedImage(requestedPath, rootFolder, MAX_MEDIA_BYTES, extraRoots);
+  if (ALLOWED_EXTENSIONS.has(extension)) {
+    return resolveScopedImageFile(requestedPath, rootFolder, MAX_MEDIA_BYTES, extraRoots, fsOps);
+  }
   if (!ALLOWED_VIDEO_EXTENSIONS.has(extension)) return null;
 
   const videoExtraRoots = extraRoots.filter((root) => root.grants === 'media');
   const realRequested = await resolveAnyScopedPath(
     requestedPath,
     rootFolder === null ? videoExtraRoots : [{ path: rootFolder }, ...videoExtraRoots],
+    fsOps,
   );
   if (realRequested === null) return null;
 
   try {
-    const stats = await stat(realRequested);
+    const stats = await fsOps.stat(realRequested);
     if (!stats.isFile()) return null;
+    return { path: realRequested, size: stats.size };
   } catch {
     return null;
   }
-
-  return realRequested;
 };
+
+export const resolveScopedMedia = async (
+  requestedPath: string,
+  rootFolder: string | null,
+  extraRoots: readonly MediaRoot[] = [],
+): Promise<string | null> =>
+  (await resolveScopedMediaFile(requestedPath, rootFolder, extraRoots))?.path ?? null;
 
 export const resolveRevealPath = async (
   requestedPath: string,
@@ -118,29 +149,67 @@ export const resolveRegisteredRevealPath = async (
 ): Promise<string | null> =>
   resolveRevealPath(requestedPath, [currentFolder, ...catalogFolderPaths, ...photoRootPaths]);
 
-const ROOT_CACHE_TTL_MS = 5_000;
-const ROOT_CACHE_LIMIT = 2_048;
-const canonicalRoots = new Map<string, { expiresAt: number; resolved: Promise<string | null> }>();
+interface PreparedRoot {
+  root: MediaRoot;
+  rawPath: string;
+  normalizedRoot: string;
+  prefix: string;
+  canUseLexicalFastPath: boolean;
+}
 
-const liveCanonicalRoot = (rootPath: string): Promise<string | null> => {
-  if (canonicalRoots.size >= ROOT_CACHE_LIMIT && !canonicalRoots.has(rootPath)) {
-    const oldest = canonicalRoots.keys().next().value;
-    if (oldest !== undefined) canonicalRoots.delete(oldest);
-  }
-  const resolved = realpath(rootPath).catch(() => {
-    if (canonicalRoots.get(rootPath)?.resolved === resolved) canonicalRoots.delete(rootPath);
-    return null;
-  });
-  canonicalRoots.set(rootPath, { expiresAt: Date.now() + ROOT_CACHE_TTL_MS, resolved });
-  return resolved;
+const inFlightRootRealpaths = new Map<string, Promise<string | null>>();
+const preparedRootCache = new WeakMap<MediaRoot, PreparedRoot>();
+
+const isLexicallyCleanAbsolute = (value: string): boolean => {
+  if (!path.isAbsolute(value)) return false;
+  const segments = value.split(path.sep);
+  return !segments.includes('.') && !segments.includes('..');
 };
 
-const canonicalRoot = (rootPath: string): { fromCache: boolean; resolved: Promise<string | null> } => {
-  const cached = canonicalRoots.get(rootPath);
-  if (cached !== undefined && cached.expiresAt > Date.now()) {
-    return { fromCache: true, resolved: cached.resolved };
+const prepareRoot = (root: MediaRoot): PreparedRoot => {
+  const cached = preparedRootCache.get(root);
+  if (cached !== undefined && cached.rawPath === root.path) return cached;
+  const normalizedRoot = path.resolve(root.path);
+  const prefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
+  const prepared: PreparedRoot = {
+    root,
+    rawPath: root.path,
+    normalizedRoot,
+    prefix,
+    canUseLexicalFastPath: isLexicallyCleanAbsolute(root.path),
+  };
+  preparedRootCache.set(root, prepared);
+  return prepared;
+};
+
+const prepareRoots = (roots: readonly MediaRoot[]): readonly PreparedRoot[] => roots.map(prepareRoot);
+
+const lexicalContains = (prepared: PreparedRoot, candidate: string): boolean => {
+  if (candidate === prepared.normalizedRoot) {
+    return prepared.root.allowedChildren === undefined;
   }
-  return { fromCache: false, resolved: liveCanonicalRoot(rootPath) };
+  if (!candidate.startsWith(prepared.prefix)) return false;
+  if (prepared.root.allowedChildren === undefined) return true;
+  const rest = candidate.slice(prepared.prefix.length);
+  const sepIndex = rest.indexOf(path.sep);
+  const firstChild = sepIndex === -1 ? rest : rest.slice(0, sepIndex);
+  return prepared.root.allowedChildren.has(firstChild);
+};
+
+const liveCanonicalRoot = (rootPath: string, fsOps: MediaScopeFsOps): Promise<string | null> => {
+  const useSharedInFlight = fsOps === DEFAULT_FS_OPS;
+  if (useSharedInFlight) {
+    const running = inFlightRootRealpaths.get(rootPath);
+    if (running !== undefined) return running;
+  }
+  const promise = fsOps.realpath(rootPath).then(
+    (resolved) => resolved,
+    () => null,
+  ).finally(() => {
+    if (useSharedInFlight && inFlightRootRealpaths.get(rootPath) === promise) inFlightRootRealpaths.delete(rootPath);
+  });
+  if (useSharedInFlight) inFlightRootRealpaths.set(rootPath, promise);
+  return promise;
 };
 
 const containsScopedPath = (realRoot: string, realRequested: string, root: MediaRoot): boolean => {
@@ -153,31 +222,43 @@ const containsScopedPath = (realRoot: string, realRequested: string, root: Media
 const resolveAnyScopedPath = async (
   requestedPath: string,
   roots: readonly MediaRoot[],
+  fsOps: MediaScopeFsOps = DEFAULT_FS_OPS,
 ): Promise<string | null> => {
   if (!path.isAbsolute(requestedPath)) return null;
+  const normalizedRequested = path.resolve(requestedPath);
   let realRequested: string;
   try {
-    realRequested = await realpath(requestedPath);
+    realRequested = await fsOps.realpath(requestedPath);
   } catch {
     return null;
   }
-  const staleCandidates: MediaRoot[] = [];
-  for (const root of roots) {
-    const { fromCache, resolved } = canonicalRoot(root.path);
-    const realRoot = await resolved;
-    if (realRoot !== null && containsScopedPath(realRoot, realRequested, root)) {
-      if (!fromCache) return realRequested;
-      const verifiedRoot = await liveCanonicalRoot(root.path);
-      if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, root)) {
-        return realRequested;
-      }
-      continue;
+
+  const requestedIsCanonical = realRequested === normalizedRequested;
+  const prepared = prepareRoots(roots);
+  const lexicalMatches: PreparedRoot[] = [];
+  const nonLexicalRoots: PreparedRoot[] = [];
+  for (const entry of prepared) {
+    if (lexicalContains(entry, realRequested) || (!requestedIsCanonical && lexicalContains(entry, normalizedRequested))) {
+      lexicalMatches.push(entry);
+    } else {
+      nonLexicalRoots.push(entry);
     }
-    if (fromCache) staleCandidates.push(root);
   }
-  for (const root of staleCandidates) {
-    const verifiedRoot = await liveCanonicalRoot(root.path);
-    if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, root)) {
+
+  for (const entry of lexicalMatches) {
+    // When both requested and root are lexically clean and realpath(requested) === path.resolve(requested), no prefix component including root is a symlink or traversal segment.
+    if (requestedIsCanonical && entry.canUseLexicalFastPath && lexicalContains(entry, realRequested)) {
+      return realRequested;
+    }
+    const verifiedRoot = await liveCanonicalRoot(entry.root.path, fsOps);
+    if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, entry.root)) {
+      return realRequested;
+    }
+  }
+
+  for (const entry of nonLexicalRoots) {
+    const verifiedRoot = await liveCanonicalRoot(entry.root.path, fsOps);
+    if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, entry.root)) {
       return realRequested;
     }
   }
