@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { AnalysisMedia } from '../../components/ui/AnalysisMediaToggle.js';
 import type { AppMode } from '../../components/ui/ModeSwitcher.js';
-import type { ShellState } from './use-shell.js';
+import type { SelectFolderOptions, ShellState } from './use-shell.js';
 
 interface Options {
   currentFolder: string | null;
-  selectRecentFolder: (folder: string) => void;
+  selectRecentFolder: (folder: string, options?: SelectFolderOptions) => void;
   selectKey: (key: string) => void;
   photosSelectFingerprint: (fingerprint: string) => void;
   setMode: (mode: AppMode) => void;
@@ -27,7 +27,7 @@ export const useAnalysisNavigation = ({ currentFolder, selectRecentFolder, selec
         return;
       }
       setPendingSelection({ folderPath, videoPath });
-      selectRecentFolder(folderPath);
+      selectRecentFolder(folderPath, { skipNestedCheck: true });
     },
     [currentFolder, selectKey, selectRecentFolder, setAnalysisMedia, setMode],
   );
@@ -40,7 +40,7 @@ export const useAnalysisNavigation = ({ currentFolder, selectRecentFolder, selec
     (root: string, fingerprint: string) => {
       setMode('analysis');
       setAnalysisMedia('photos');
-      selectRecentFolder(root);
+      selectRecentFolder(root, { skipNestedCheck: true });
       photosSelectFingerprint(fingerprint);
     },
     [photosSelectFingerprint, selectRecentFolder, setAnalysisMedia, setMode],

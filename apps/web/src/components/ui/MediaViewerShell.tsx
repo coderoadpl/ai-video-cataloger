@@ -1,7 +1,7 @@
 import { useId, useRef, type ReactNode } from 'react';
 import { Box, IconButton, Modal, Typography } from '@mui/material';
 
-import { ArrowBackIcon, CancelIcon, SkipNextIcon } from './icons.js';
+import { ArrowBackIcon, ArrowForwardIcon, CancelIcon } from './icons.js';
 import { useViewerKeys } from './use-viewer-keys.js';
 
 interface MediaViewerShellProps {
@@ -97,7 +97,7 @@ export const MediaViewerShell = ({
                 data-testid={nextTestId}
                 sx={{ position: 'absolute', right: 8, zIndex: 1 }}
               >
-                <SkipNextIcon />
+                <ArrowForwardIcon />
               </IconButton>
             )}
           </Box>

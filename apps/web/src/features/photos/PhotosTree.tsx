@@ -132,12 +132,28 @@ const PhotoFolderFetcher = ({
 interface PhotosTreeProps {
   root: PhotoTreeNode;
   selectedFingerprint: string | null;
+  revealFolderPath?: string | null | undefined;
   processingFingerprints: ReadonlySet<string>;
   onSelect: (fingerprint: string) => void;
   onContextMenu: (event: MouseEvent, path: string) => void;
 }
 
-export const PhotosTree = ({ root, selectedFingerprint, processingFingerprints, onSelect, onContextMenu }: PhotosTreeProps) => {
+const ancestorKeysFor = (rootPath: string, folderPath: string): string[] => {
+  const normalizedRoot = rootPath.endsWith('/') ? rootPath.slice(0, -1) : rootPath;
+  if (folderPath === normalizedRoot) return [photoFolderKey(rootPath, '')];
+  if (!folderPath.startsWith(`${normalizedRoot}/`)) return [];
+  const relative = folderPath.slice(normalizedRoot.length + 1);
+  const parts = relative.split('/').filter((segment) => segment.length > 0);
+  const keys = [photoFolderKey(rootPath, '')];
+  let prefix = '';
+  for (const part of parts) {
+    prefix = prefix.length === 0 ? part : `${prefix}/${part}`;
+    keys.push(photoFolderKey(rootPath, prefix));
+  }
+  return keys;
+};
+
+export const PhotosTree = ({ root, selectedFingerprint, revealFolderPath = null, processingFingerprints, onSelect, onContextMenu }: PhotosTreeProps) => {
   const dictionary = useDictionary();
   const rootKey = photoFolderKey(root.root, '');
   const roots = useMemo(() => [root], [root]);
@@ -148,6 +164,18 @@ export const PhotosTree = ({ root, selectedFingerprint, processingFingerprints, 
   useEffect(() => {
     setExpanded(new Set([rootKey]));
   }, [rootKey]);
+
+  useEffect(() => {
+    if (revealFolderPath === null) return;
+    const keys = ancestorKeysFor(root.root, revealFolderPath);
+    if (keys.length === 0) return;
+    setExpanded((current) => {
+      if (keys.every((key) => current.has(key))) return current;
+      const next = new Set(current);
+      for (const key of keys) next.add(key);
+      return next;
+    });
+  }, [root.root, revealFolderPath]);
 
   const isExpanded = useCallback((key: string) => expanded.has(key), [expanded]);
   const onToggle = useCallback((key: string) => {

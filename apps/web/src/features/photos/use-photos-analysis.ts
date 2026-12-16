@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { z } from 'zod';
 
@@ -93,6 +93,7 @@ export interface PhotosAnalysisState {
   loadMore: () => void;
   counts: { photos: number; paths: number; proxied: number; proxyFailed: number } | null;
   selectedFingerprint: string | null;
+  selectedPhotoFolder?: string | null | undefined;
   selectFingerprint: (fingerprint: string | null) => void;
   activeJobLabel: string | null;
   analyzeStatusLabel: string | null;
@@ -178,6 +179,21 @@ export const usePhotosAnalysis = ({ active, addLine, folder, intervalMs = 1000 }
     ...actions.photosDetail({ fingerprint: selectedFingerprint ?? '' }),
     enabled: active && selectedFingerprint !== null,
   });
+
+  const selectedPhotoFolder = useMemo(() => {
+    if (selectedFingerprint === null || detail.data === undefined) return null;
+    if (detail.data.photo.fingerprint !== selectedFingerprint) return null;
+    return parentFolder(detail.data.photo.currentPath);
+  }, [detail.data, selectedFingerprint]);
+
+  const autoSwitchedFingerprintRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedFingerprint === null || selectedPhotoFolder === null || selectedRoot === null || !treeScopeAvailable) return;
+    if (selectedPhotoFolder === selectedRoot) return;
+    if (autoSwitchedFingerprintRef.current === selectedFingerprint) return;
+    autoSwitchedFingerprintRef.current = selectedFingerprint;
+    setScopePreference('tree');
+  }, [selectedFingerprint, selectedPhotoFolder, selectedRoot, treeScopeAvailable]);
 
   const variants = useQuery({
     ...actions.photosVariants({ fingerprint: selectedFingerprint ?? '' }),
@@ -493,6 +509,7 @@ export const usePhotosAnalysis = ({ active, addLine, folder, intervalMs = 1000 }
         proxyFailed: status.data.counts.proxyFailed,
       },
     selectedFingerprint,
+    selectedPhotoFolder,
     selectFingerprint: setSelectedFingerprint,
     activeJobLabel,
     analyzeStatusLabel,

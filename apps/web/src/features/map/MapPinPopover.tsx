@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Box, Button, Chip, IconButton, Paper, Typography } from '@mui/material';
 
 import { CloseIcon } from '../../components/ui/icons.js';
@@ -17,10 +18,28 @@ interface MapPinPopoverProps {
 
 const POPOVER_HALF_WIDTH = 135;
 const EDGE_MARGIN = 12;
-const FLIP_BELOW_Y = 210;
+const PIN_GAP_ABOVE = 20;
+const PIN_GAP_BELOW = 12;
+const ESTIMATED_CARD_HEIGHT = 360;
 
 export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPreview, onOpenPhoto }: MapPinPopoverProps) => {
   const dictionary = useDictionary();
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    const element = cardRef.current;
+    if (element === null) return undefined;
+    const measure = () => {
+      const next = element.offsetHeight;
+      if (next > 0) setMeasuredHeight(next);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [location?.fingerprint]);
 
   if (anchor === null || location === null) return null;
   if (anchor.x < 0 || anchor.x > canvasSize.width || anchor.y < 0 || anchor.y > canvasSize.height) return null;
@@ -29,14 +48,25 @@ export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPre
     Math.max(anchor.x, POPOVER_HALF_WIDTH + EDGE_MARGIN),
     Math.max(POPOVER_HALF_WIDTH + EDGE_MARGIN, canvasSize.width - POPOVER_HALF_WIDTH - EDGE_MARGIN),
   );
-  const placeBelow = anchor.y < FLIP_BELOW_Y;
   const maxHeight = Math.max(140, canvasSize.height - EDGE_MARGIN * 2);
-  const top = placeBelow
-    ? Math.min(anchor.y + 12, Math.max(EDGE_MARGIN, canvasSize.height - EDGE_MARGIN - 140))
-    : Math.max(anchor.y - 20, EDGE_MARGIN + 140);
+  const effectiveHeight = Math.min(measuredHeight ?? ESTIMATED_CARD_HEIGHT, maxHeight);
+  const aboveTop = anchor.y - PIN_GAP_ABOVE - effectiveHeight;
+  const belowTop = anchor.y + PIN_GAP_BELOW;
+  const fitsAbove = aboveTop >= EDGE_MARGIN;
+  const fitsBelow = belowTop + effectiveHeight <= canvasSize.height - EDGE_MARGIN;
+  const preferredTop = fitsAbove
+    ? aboveTop
+    : fitsBelow
+      ? belowTop
+      : anchor.y >= canvasSize.height / 2
+        ? aboveTop
+        : belowTop;
+  const maxTop = Math.max(EDGE_MARGIN, canvasSize.height - EDGE_MARGIN - effectiveHeight);
+  const top = Math.min(Math.max(preferredTop, EDGE_MARGIN), maxTop);
 
   return (
     <Paper
+      ref={cardRef}
       elevation={6}
       role="dialog"
       aria-label={location.finalName ?? location.fileName}
@@ -49,7 +79,7 @@ export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPre
       style={{
         left: clampedX,
         top,
-        transform: placeBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+        transform: 'translateX(-50%)',
       }}
       sx={{
         position: 'absolute',

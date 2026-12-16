@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { actions, bridge } from '../../api.js';
@@ -8,6 +8,10 @@ export interface NestedDbState {
   paths: string[];
 }
 
+export interface SelectFolderOptions {
+  skipNestedCheck?: boolean;
+}
+
 export interface ShellState {
   appVersion: string;
   currentFolder: string | null;
@@ -15,7 +19,7 @@ export interface ShellState {
   isCheckingFolder: boolean;
   folderError: string | null;
   openFolder: () => void;
-  selectRecentFolder: (folderPath: string) => void;
+  selectRecentFolder: (folderPath: string, options?: SelectFolderOptions) => void;
   clearRecentFolders: () => void;
   nestedDb: NestedDbState;
   closeNestedDb: () => void;
@@ -32,6 +36,7 @@ export const useShell = (): ShellState => {
   const [nestedDb, setNestedDb] = useState<NestedDbState>({ open: false, paths: [] });
   const [folderError, setFolderError] = useState<string | null>(null);
   const [folderAcceptedToken, setFolderAcceptedToken] = useState(0);
+  const acceptSequenceRef = useRef(0);
 
   const refreshFolders = useCallback(async () => {
     const [current, recent] = await Promise.all([
@@ -55,22 +60,35 @@ export const useShell = (): ShellState => {
   }, [refreshFolders]);
 
   const acceptFolder = useCallback(
-    async (folderPath: string) => {
+    async (folderPath: string, options?: SelectFolderOptions) => {
+      const sequence = acceptSequenceRef.current + 1;
+      acceptSequenceRef.current = sequence;
+      const isStale = (): boolean => acceptSequenceRef.current !== sequence;
+
       setIsCheckingFolder(true);
       setFolderError(null);
       try {
-        const check = await queryClient.fetchQuery(actions.check({ folder: folderPath }));
-        if (check.hasNestedDatabases) {
-          setNestedDb({ open: true, paths: check.nestedPaths });
-          return;
+        if (options?.skipNestedCheck !== true) {
+          const check = await queryClient.fetchQuery(actions.check({ folder: folderPath }));
+          if (isStale()) return;
+          if (check.hasNestedDatabases) {
+            setNestedDb({ open: true, paths: check.nestedPaths });
+            return;
+          }
         }
         await bridge.folder.setCurrent(folderPath);
+        if (isStale()) return;
         await refreshFolders();
+        if (isStale()) return;
         setFolderAcceptedToken((token) => token + 1);
       } catch (error) {
-        setFolderError(error instanceof Error ? error.message : String(error));
+        if (!isStale()) {
+          setFolderError(error instanceof Error ? error.message : String(error));
+        }
       } finally {
-        setIsCheckingFolder(false);
+        if (!isStale()) {
+          setIsCheckingFolder(false);
+        }
       }
     },
     [refreshFolders, queryClient],
@@ -94,8 +112,8 @@ export const useShell = (): ShellState => {
   }, [acceptFolder]);
 
   const selectRecentFolder = useCallback(
-    (folderPath: string) => {
-      void acceptFolder(folderPath);
+    (folderPath: string, options?: SelectFolderOptions) => {
+      void acceptFolder(folderPath, options);
     },
     [acceptFolder],
   );

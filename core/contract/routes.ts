@@ -2289,6 +2289,7 @@ export const libraryFacetFolderSchema = z.object({
   currentPath: z.string().min(1),
   online: z.boolean(),
   count: z.number().int().nonnegative(),
+  media: z.enum(['video', 'photo', 'both']).optional(),
 }).strict();
 
 export const libraryFacetsOutputSchema = z.object({

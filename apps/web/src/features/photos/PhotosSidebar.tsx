@@ -141,6 +141,7 @@ export const PhotosSidebar = ({
             <PhotosTree
               root={state.treeRoot}
               selectedFingerprint={state.selectedFingerprint}
+              revealFolderPath={state.selectedPhotoFolder}
               processingFingerprints={state.processingFingerprints}
               onSelect={state.selectFingerprint}
               onContextMenu={revealMenu.open}

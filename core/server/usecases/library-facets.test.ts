@@ -229,6 +229,80 @@ describe('libraryFacets', () => {
     ]);
   });
 
+  it('includes photo folders from photos.db, merges dual paths, and probes only photo roots instead of every subfolder', async () => {
+    const globalCatalog = new InMemoryGlobalCatalogStore();
+    const photos = new InMemoryPhotosStore();
+    const fs = new InMemoryFileSystem();
+    fs.addDirectory(folderOnline.currentPath);
+    fs.addDirectory('/media/photos');
+    await globalCatalog.upsertFolder(folderOnline);
+    await globalCatalog.upsertFile(file('fp-1', folderOnline.folderId));
+    await photos.startPhotoRun({
+      runId: 'run-1',
+      root: '/media/photos',
+      stage: 'scan',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T00:01:00.000Z',
+      filesTotal: 2,
+      filesDone: 2,
+      filesSkipped: 0,
+      filesFailed: 0,
+      lastActivityAt: '2026-01-01T00:01:00.000Z',
+      batchJson: null,
+    });
+    await photos.upsertFolder({
+      folderId: 'path-11111111',
+      currentPath: '/media/photos/2025-04-07 Zażółć',
+      displayName: '2025-04-07 Zażółć',
+      firstSeenAt: '2026-01-01T00:00:00.000Z',
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+      defaultConfigId: null,
+    });
+    await photos.upsertFolder({
+      folderId: 'path-22222222',
+      currentPath: folderOnline.currentPath,
+      displayName: 'online',
+      firstSeenAt: '2026-01-01T00:00:00.000Z',
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+      defaultConfigId: null,
+    });
+    const basePhoto = {
+      ext: 'jpg' as const, size: 100, width: null, height: null, orientation: null,
+      cameraMake: null, cameraModel: null, lens: null, iso: null, fNumber: null, exposureTime: null,
+      exifRating: null, capturedAt: '2026-01-01T00:00:00.000Z', capturedAtSource: 'file_mtime' as const,
+      gpsLat: null, gpsLon: null, gpsSource: null, gpsAccuracyM: null, gpsIntervalKind: null, gpsResolvedAt: null,
+      placeName: null, placeRegion: null, placeCountry: null, placeCountryCode: null, placeDistanceM: null,
+      placeDataset: null, discoveredAt: '2026-01-01T00:00:00.000Z', exifReadAt: '2026-01-01T00:00:00.000Z',
+      proxyState: 'done' as const, proxyWidth: 100, proxyHeight: 100, thumbState: 'done' as const,
+      missingAt: null, hiddenAt: null, selectedConfigId: null,
+    };
+    await photos.upsertPhoto({
+      ...basePhoto,
+      fingerprint: 'ph-1',
+      folderId: 'path-11111111',
+      fileName: 'a.jpg',
+      currentPath: '/media/photos/2025-04-07 Zażółć/a.jpg',
+    });
+    await photos.upsertPhoto({
+      ...basePhoto,
+      fingerprint: 'ph-2',
+      folderId: 'path-22222222',
+      fileName: 'b.jpg',
+      currentPath: `${folderOnline.currentPath}/b.jpg`,
+    });
+
+    const existsSpy = vi.spyOn(fs, 'exists');
+    const result = await libraryFacets({ globalCatalog, fs, photos });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.folders).toEqual([
+      { folderId: folderOnline.folderId, displayName: 'online', currentPath: '/media/online', online: true, count: 2, media: 'both' },
+      { folderId: 'path-11111111', displayName: '2025-04-07 Zażółć', currentPath: '/media/photos/2025-04-07 Zażółć', online: true, count: 1, media: 'photo' },
+    ]);
+    expect(existsSpy.mock.calls.map(([p]) => p)).not.toContain('/media/photos/2025-04-07 Zażółć');
+  });
+
   it('counts people from the observation summary projection, never by loading every face embedding', async () => {
     const globalCatalog = new ObservationScanCountingCatalog();
     const fs = new InMemoryFileSystem();

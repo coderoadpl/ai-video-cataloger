@@ -22,7 +22,7 @@ export const ReadinessNotice = ({
     <Alert severity="warning" data-testid="readiness-notice" sx={{ m: 2 }}>
       <Typography variant="h2">{dictionary.readinessNotice.title}</Typography>
       <Typography variant="body2">
-        {dictionary.readinessNotice.missing(readiness.missingPieces.map((piece) => piece.name).join(', '))}
+        {dictionary.readinessNotice.missing(readiness.missingPieces.map((piece) => piece.name).join(', '), readiness.missingPieces.length)}
       </Typography>
       {readiness.suggestedAction === null ? null : (
         <Typography variant="caption">{readiness.suggestedAction}</Typography>
