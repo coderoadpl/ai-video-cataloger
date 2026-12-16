@@ -39,7 +39,15 @@ export const createApp = (config: AppConfig = {}, inMemoryDepsFactory?: InMemory
     honoApp,
     jobs: deps.jobs,
     watchFolder: (root, onChange, onStopped) =>
-      watchCatalogFolder({ watcher: deps.folderWatcher, jobs: deps.jobs }, root, onChange, { onStopped }),
+      watchCatalogFolder(
+        { watcher: deps.folderWatcher, jobs: deps.jobs },
+        root,
+        () => {
+          deps.folderProbeCache?.invalidateAll();
+          onChange();
+        },
+        { onStopped },
+      ),
     catalogFolderPaths: async () => {
       const folders = await deps.globalCatalog.listFolders();
       return folders.ok ? folders.value.map((folder) => folder.currentPath) : [];

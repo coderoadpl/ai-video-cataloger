@@ -8,6 +8,7 @@ import {
   cancelJob,
   acquireCatalogWriteLock,
   catalogLockStatus,
+  batchFoldersOnline,
   catalogLocations,
   checkHealth,
   checkReady,
@@ -210,6 +211,9 @@ export const buildApp = (deps: AppDeps): Hono => {
       try {
         await next();
       } finally {
+        if (context.req.method !== 'GET' && context.req.method !== 'HEAD') {
+          deps.folderProbeCache?.invalidateAll();
+        }
         const durationMs = Math.round(performance.now() - startedAt);
         const errorCode = await responseErrorCode(context.res);
         span.setAttributes({
@@ -286,11 +290,12 @@ export const buildApp = (deps: AppDeps): Hono => {
   app.get(API_ROUTES.catalogLocations.path, async () => {
     const revision = storesRevision();
     if (revision !== null && locationsCache !== null && locationsCache.revision === revision) {
-      const checks = await Promise.all(locationsCache.folders.map(async (entry) => ({
-        expected: entry.online,
-        actual: await deps.fs.exists(entry.path),
-      })));
-      if (checks.every((check) => check.actual.ok && check.actual.value === check.expected)) {
+      const onlineMap = await batchFoldersOnline(
+        deps.fs,
+        locationsCache.folders.map((entry) => entry.path),
+        deps.folderProbeCache,
+      );
+      if (onlineMap.ok && locationsCache.folders.every((entry) => (onlineMap.value.get(entry.path) ?? false) === entry.online)) {
         return new Response(locationsCache.body, {
           status: 200,
           headers: { 'content-type': 'application/json' },

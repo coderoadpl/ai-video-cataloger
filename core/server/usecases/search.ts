@@ -4,6 +4,7 @@ import { appError, ok, type AppError, type CatalogPlace, type Result } from '@co
 import type { CatalogFilePerson, CatalogSearchInput, CatalogSearchRow, CatalogSearchSort, FileSystemPort, GlobalCatalogStore, MediaPort } from '../ports.js';
 import { artifactPaths, classifyOfflineFolder, formatDuration, formatSize, readRichSegments, variantProvenanceLabel, type OfflineReason } from './shared.js';
 import { discoverArtifactRoot, prepareArtifactRootForWrite, type ArtifactRoot } from './artifact-root.js';
+import { batchFoldersOnline, type DirectoryListingIndex, type FolderProbeCache } from './folder-probe-cache.js';
 import { ensureGridThumbnail, generateThumbnail, storedAnalysisFramePath } from './thumbnail.js';
 import { filterTranscript } from './transcript-hallucinations.js';
 
@@ -11,6 +12,7 @@ export interface SearchDeps {
   globalCatalog: GlobalCatalogStore;
   fs: FileSystemPort;
   media: MediaPort;
+  folderProbeCache?: FolderProbeCache | undefined;
 }
 
 export interface SearchFiltersInput {
@@ -145,16 +147,48 @@ export const search = async (
   const searchResult = await deps.globalCatalog.search(searched);
   if (!searchResult.ok) return searchResult;
 
+  const onlineMap = await batchFoldersOnline(
+    deps.fs,
+    searchResult.value.rows.map((row) => row.folder.currentPath),
+    deps.folderProbeCache,
+  );
+  if (!onlineMap.ok) return onlineMap;
+
   const results: SearchResult[] = [];
   for (const row of searchResult.value.rows) {
-    const online = await deps.fs.exists(row.folder.currentPath);
-    if (!online.ok) return online;
-    const offlineReason = await resolveOfflineReason(deps.fs, row.folder.currentPath, online.value);
+    const online = onlineMap.value.get(row.folder.currentPath) ?? false;
+    const offlineReason = await resolveOfflineReason(deps.fs, row.folder.currentPath, online);
     if (!offlineReason.ok) return offlineReason;
-    const thumbnailPath = await resolveThumbnailPath(deps, row, online.value, input.thumbnails);
-    if (!thumbnailPath.ok) return thumbnailPath;
-    const gridThumbnailPath = await resolveGridThumbnailPath(deps, row, online.value, input.thumbnails);
-    if (!gridThumbnailPath.ok) return gridThumbnailPath;
+    let thumbnailPathValue: string | null;
+    let gridThumbnailPathValue: string | null;
+    if (input.thumbnails === 'existing' && online) {
+      const root = deps.folderProbeCache !== undefined
+        ? await deps.folderProbeCache.discoverArtifactRoot(deps.fs, row.folder.currentPath, row.folder.folderId)
+        : await discoverArtifactRoot(deps.fs, row.folder.currentPath, row.folder.folderId);
+      if (!root.ok) return root;
+      const thumbsListing = deps.folderProbeCache !== undefined
+        ? await deps.folderProbeCache.listDirectoryIndex(deps.fs, deps.fs.join(root.value.catalogDirectory, 'thumbnails'))
+        : null;
+      const folderListing = deps.folderProbeCache !== undefined && row.finalName !== null && row.finalName !== row.fileName
+        ? await deps.folderProbeCache.listDirectoryIndex(deps.fs, row.folder.currentPath)
+        : null;
+      const resolved = await resolveExistingVideoThumbnails(deps, row, online, {
+        artifactRoot: root.value,
+        thumbsListing: thumbsListing !== null && thumbsListing.ok ? thumbsListing.value : null,
+        folderListing: folderListing !== null && folderListing.ok ? folderListing.value : null,
+        folderProbeCache: deps.folderProbeCache,
+      });
+      if (!resolved.ok) return resolved;
+      thumbnailPathValue = resolved.value.thumbnailPath;
+      gridThumbnailPathValue = resolved.value.gridThumbnailPath;
+    } else {
+      const thumbnailPath = await resolveThumbnailPath(deps, row, online, input.thumbnails);
+      if (!thumbnailPath.ok) return thumbnailPath;
+      const gridThumbnailPath = await resolveGridThumbnailPath(deps, row, online, input.thumbnails);
+      if (!gridThumbnailPath.ok) return gridThumbnailPath;
+      thumbnailPathValue = thumbnailPath.value;
+      gridThumbnailPathValue = gridThumbnailPath.value;
+    }
     results.push({
       fingerprint: row.fingerprint,
       variantCount: row.variantCount,
@@ -162,14 +196,14 @@ export const search = async (
       finalName: row.finalName,
       description: row.description,
       snippet: row.snippet,
-      thumbnailPath: thumbnailPath.value,
-      gridThumbnailPath: gridThumbnailPath.value,
+      thumbnailPath: thumbnailPathValue,
+      gridThumbnailPath: gridThumbnailPathValue,
       tags: row.tags,
       folder: {
         folderId: row.folder.folderId,
         currentPath: row.folder.currentPath,
         displayName: row.folder.displayName,
-        online: online.value,
+        online,
         offlineReason: offlineReason.value,
       },
       gps: row.gps,
@@ -187,6 +221,98 @@ export const search = async (
     count: results.length,
     total: searchResult.value.total,
     results,
+  });
+};
+
+export interface VideoThumbnailProbeContext {
+  artifactRoot: ArtifactRoot;
+  thumbsListing?: DirectoryListingIndex | null | undefined;
+  folderListing?: DirectoryListingIndex | null | undefined;
+  folderProbeCache?: FolderProbeCache | undefined;
+}
+
+const checkThumbnailExists = async (
+  fs: FileSystemPort,
+  listing: DirectoryListingIndex | null | undefined,
+  fullPath: string,
+): Promise<Result<boolean, AppError>> => {
+  if (listing === null || listing === undefined) return fs.exists(fullPath);
+  const name = fs.basename(fullPath);
+  if (listing.exact.has(name)) return ok(true);
+  if (listing.lower.has(name.toLowerCase())) return fs.exists(fullPath);
+  return ok(false);
+};
+
+const listingHasAnyCandidate = (
+  fs: FileSystemPort,
+  listing: DirectoryListingIndex,
+  paths: readonly string[],
+): boolean =>
+  paths.some((fullPath) => {
+    const name = fs.basename(fullPath);
+    return listing.exact.has(name) || listing.lower.has(name.toLowerCase());
+  });
+
+const resolveOnDiskVideoPathWithListing = async (
+  fs: FileSystemPort,
+  row: CatalogSearchRow,
+  context: VideoThumbnailProbeContext,
+): Promise<Result<string | null, AppError>> => {
+  const recorded = fs.join(row.folder.currentPath, row.fileName);
+  if (row.finalName === null || row.finalName === row.fileName) return ok(recorded);
+  const folderListing = context.folderListing;
+  if (folderListing === null || folderListing === undefined) {
+    return onDiskVideoPath(fs, row.folder.currentPath, row.fileName, row.finalName, row.fingerprint);
+  }
+  const origEntry = folderListing.exact.get(row.fileName);
+  if (origEntry !== undefined && origEntry.kind === 'file') return ok(recorded);
+  const finalEntry = folderListing.exact.get(row.finalName);
+  const hasOrigCase = origEntry !== undefined || folderListing.lower.has(row.fileName.toLowerCase());
+  const hasFinalCase = finalEntry !== undefined || folderListing.lower.has(row.finalName.toLowerCase());
+  if (!hasOrigCase && !hasFinalCase) return ok(recorded);
+  if (!hasOrigCase && finalEntry !== undefined && finalEntry.kind === 'file') {
+    const renamed = fs.join(row.folder.currentPath, row.finalName);
+    if (context.thumbsListing !== null && context.thumbsListing !== undefined) {
+      const origPaths = artifactPaths(fs, context.artifactRoot, recorded, null);
+      const finalPaths = artifactPaths(fs, context.artifactRoot, renamed, null);
+      if (!listingHasAnyCandidate(fs, context.thumbsListing, [
+        origPaths.thumbnailPath,
+        origPaths.gridThumbnailPath,
+        finalPaths.thumbnailPath,
+        finalPaths.gridThumbnailPath,
+      ])) {
+        return ok(null);
+      }
+    }
+    const hash = context.folderProbeCache !== undefined
+      ? await context.folderProbeCache.partialContentHash(fs, renamed)
+      : await fs.partialContentHash(renamed);
+    if (!hash.ok) return hash;
+    return ok(hash.value === row.fingerprint ? renamed : recorded);
+  }
+  return onDiskVideoPath(fs, row.folder.currentPath, row.fileName, row.finalName, row.fingerprint);
+};
+
+export const resolveExistingVideoThumbnails = async (
+  deps: SearchDeps,
+  row: CatalogSearchRow,
+  online: boolean,
+  context: VideoThumbnailProbeContext,
+): Promise<Result<{ thumbnailPath: string | null; gridThumbnailPath: string | null }, AppError>> => {
+  if (!online) return ok({ thumbnailPath: null, gridThumbnailPath: null });
+  const videoPath = await resolveOnDiskVideoPathWithListing(deps.fs, row, context);
+  if (!videoPath.ok) return videoPath;
+  if (videoPath.value === null) return ok({ thumbnailPath: null, gridThumbnailPath: null });
+  const { thumbnailPath, gridThumbnailPath } = artifactPaths(deps.fs, context.artifactRoot, videoPath.value, null);
+  const [thumbOk, gridOk] = await Promise.all([
+    checkThumbnailExists(deps.fs, context.thumbsListing, thumbnailPath),
+    checkThumbnailExists(deps.fs, context.thumbsListing, gridThumbnailPath),
+  ]);
+  if (!thumbOk.ok) return thumbOk;
+  if (!gridOk.ok) return gridOk;
+  return ok({
+    thumbnailPath: thumbOk.value ? thumbnailPath : null,
+    gridThumbnailPath: gridOk.value ? gridThumbnailPath : null,
   });
 };
 

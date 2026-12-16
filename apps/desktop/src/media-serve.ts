@@ -68,14 +68,19 @@ export const serveFile = async (
   filePath: string,
   rangeHeader: string | null,
   method = 'GET',
+  knownSize?: number,
 ): Promise<Response> => {
   let size: number;
-  try {
-    const stats = await stat(filePath);
-    if (!stats.isFile()) return new Response(null, { status: 404 });
-    size = stats.size;
-  } catch {
-    return new Response(null, { status: 404 });
+  if (knownSize !== undefined) {
+    size = knownSize;
+  } else {
+    try {
+      const stats = await stat(filePath);
+      if (!stats.isFile()) return new Response(null, { status: 404 });
+      size = stats.size;
+    } catch {
+      return new Response(null, { status: 404 });
+    }
   }
 
   const contentType = contentTypeFor(filePath);
@@ -101,17 +106,29 @@ export const serveFile = async (
   }
 
   if (range.kind === 'ignore') {
-    const body = headersOnly ? null
-      : method === 'GET' && rangeHeader === null && contentType.startsWith('image/') && size <= 512 * 1024
-        ? new Uint8Array(await readFile(filePath))
-        : streamBody(filePath, 0, size - 1);
-    const contentLength = body instanceof Uint8Array ? body.byteLength : size;
-    return new Response(body, {
+    if (!headersOnly && method === 'GET' && rangeHeader === null && contentType.startsWith('image/') && size <= 512 * 1024) {
+      let bytes: Uint8Array<ArrayBuffer>;
+      try {
+        bytes = new Uint8Array(await readFile(filePath));
+      } catch {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          ...cacheHeaders,
+          'Content-Type': contentType,
+          'Content-Length': String(bytes.byteLength),
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    }
+    return new Response(headersOnly ? null : streamBody(filePath, 0, size - 1), {
       status: 200,
       headers: {
         ...cacheHeaders,
         'Content-Type': contentType,
-        'Content-Length': String(contentLength),
+        'Content-Length': String(size),
         'Accept-Ranges': 'bytes',
       },
     });

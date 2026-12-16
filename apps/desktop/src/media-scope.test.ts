@@ -13,7 +13,9 @@ import {
   resolveRevealPath,
   resolveScopedImage,
   resolveScopedMedia,
+  resolveScopedMediaFile,
   resolveScopedPath,
+  type MediaScopeFsOps,
 } from './media-scope.js';
 
 const tempRoots: string[] = [];
@@ -109,6 +111,18 @@ describe('resolveScopedImage', () => {
 
     expect(await resolveScopedImage(imageA, symlinkedRoot)).toBeNull();
     expect(await resolveScopedImage(imageB, symlinkedRoot)).toBe(await realpath(imageB));
+  });
+
+  it('resolves a matching root directly among hundreds of unrelated roots and returns file size', async () => {
+    const targetRoot = await tempRoot();
+    const imagePath = path.join(targetRoot, 'thumb.jpg');
+    await writeFile(imagePath, '123456789', 'utf8');
+    const unrelated = Array.from({ length: 400 }, (_, index) => ({
+      path: path.join('/nonexistent-nas-volume', `folder-${String(index)}`),
+    }));
+
+    const resolved = await resolveScopedMediaFile(imagePath, null, [...unrelated, { path: targetRoot }]);
+    expect(resolved).toEqual({ path: await realpath(imagePath), size: 9 });
   });
 
   it('allows images inside an extra faces scope', async () => {
@@ -408,6 +422,130 @@ describe('resolveRevealPath', () => {
     await store.deletePhotoRuns(photoRoot);
     expect(await resolveRegisteredRevealPath(target, current, [], await registeredRoots())).toBeNull();
     await store.dispose();
+  });
+});
+
+const createSimulatedNasFsOps = (input: {
+  nasPrefix: string;
+  nasDelayMs: number;
+  maxConcurrency: number;
+  symlinks?: ReadonlyMap<string, string>;
+}): {
+  ops: MediaScopeFsOps;
+  counts: { nasRealpath: number; nasStat: number; localRealpath: number; localStat: number };
+} => {
+  const counts = { nasRealpath: 0, nasStat: 0, localRealpath: 0, localStat: 0 };
+  let active = 0;
+  const queue: (() => void)[] = [];
+
+  const withNasSlot = async <T>(work: () => T): Promise<T> => {
+    if (active >= input.maxConcurrency) {
+      await new Promise<void>((resolve) => {
+        queue.push(resolve);
+      });
+    }
+    active += 1;
+    try {
+      if (input.nasDelayMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, input.nasDelayMs));
+      }
+      return work();
+    } finally {
+      active -= 1;
+      const next = queue.shift();
+      if (next !== undefined) next();
+    }
+  };
+
+  const isNas = (targetPath: string): boolean => targetPath.startsWith(input.nasPrefix);
+  const resolveTarget = (targetPath: string): string => input.symlinks?.get(targetPath) ?? path.resolve(targetPath);
+
+  const ops: MediaScopeFsOps = {
+    realpath: async (targetPath) => {
+      if (isNas(targetPath)) {
+        counts.nasRealpath += 1;
+        return withNasSlot(() => resolveTarget(targetPath));
+      }
+      counts.localRealpath += 1;
+      return resolveTarget(targetPath);
+    },
+    stat: async (targetPath) => {
+      if (isNas(targetPath)) {
+        counts.nasStat += 1;
+        return withNasSlot(() => ({ isFile: () => true, size: 12_345 }));
+      }
+      counts.localStat += 1;
+      return { isFile: () => true, size: 12_345 };
+    },
+  };
+
+  return { ops, counts };
+};
+
+describe('NAS-scale media root authorization budgets', () => {
+  const NAS_PREFIX = '/Volumes/test-volume-1/';
+  const HOME = '/var/tmp/avc-nas-guard-home';
+  const NAS_FOLDERS = Array.from(
+    { length: 500 },
+    (_, index) => `${NAS_PREFIX}group-${String(index % 20).padStart(2, '0')}/folder-${String(index).padStart(3, '0')}`,
+  );
+  const ROOTS = catalogMediaRoots(HOME, [], NAS_FOLDERS);
+
+  it('authorizes 20 local photo thumbnails across 1,000+ NAS roots with zero NAS syscalls', async () => {
+    const { ops, counts } = createSimulatedNasFsOps({
+      nasPrefix: NAS_PREFIX,
+      nasDelayMs: 12,
+      maxConcurrency: 4,
+    });
+    const requests = Array.from(
+      { length: 20 },
+      (_, index) => path.join(HOME, '.ai-video-cataloger', 'photo-artifacts', 'thumbs', `photo-${String(index)}.grid.jpg`),
+    );
+
+    const startedAt = performance.now();
+    const resolved = await Promise.all(requests.map((target) => resolveScopedMediaFile(target, null, ROOTS, ops)));
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(resolved.every((entry) => entry !== null && entry.size === 12_345)).toBe(true);
+    expect(counts.nasRealpath).toBe(0);
+    expect(counts.nasStat).toBe(0);
+    expect(counts.localRealpath).toBe(20);
+    expect(counts.localStat).toBe(20);
+    expect(elapsedMs).toBeLessThan(200);
+  });
+
+  it('authorizes 20 late-folder NAS thumbnails across 1,000+ roots in O(1) NAS syscalls per file under 12ms SMB latency', async () => {
+    const { ops, counts } = createSimulatedNasFsOps({
+      nasPrefix: NAS_PREFIX,
+      nasDelayMs: 12,
+      maxConcurrency: 4,
+    });
+    const requests = Array.from({ length: 20 }, (_, index) => {
+      const folder = NAS_FOLDERS[400 + (index % 10)] ?? NAS_FOLDERS[0] ?? '';
+      return path.join(folder, '.ai-video-cataloger', 'thumbnails', `clip-${String(index)}.grid.jpg`);
+    });
+
+    const startedAt = performance.now();
+    const resolved = await Promise.all(requests.map((target) => resolveScopedMediaFile(target, null, ROOTS, ops)));
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(resolved.every((entry) => entry !== null && entry.size === 12_345)).toBe(true);
+    expect(counts.nasRealpath).toBe(20);
+    expect(counts.nasStat).toBe(20);
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
+  it('still rejects a NAS symlink escaping outside every authorized root', async () => {
+    const folder = NAS_FOLDERS[420] ?? '';
+    const linkTarget = path.join(folder, '.ai-video-cataloger', 'thumbnails', 'escape.jpg');
+    const { ops } = createSimulatedNasFsOps({
+      nasPrefix: NAS_PREFIX,
+      nasDelayMs: 0,
+      maxConcurrency: 4,
+      symlinks: new Map([[linkTarget, '/var/tmp/outside/secret.jpg']]),
+    });
+
+    expect(await resolveScopedMediaFile(linkTarget, null, ROOTS, ops)).toBeNull();
   });
 });
 

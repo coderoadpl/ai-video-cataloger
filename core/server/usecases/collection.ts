@@ -15,7 +15,8 @@ import type {
 } from '../ports.js';
 import { photoArtifactsRoot, photoGridThumbPath, photoProxyPath, photoThumbPath } from './photo-artifacts.js';
 import { discoverArtifactRoot, type ArtifactRoot } from './artifact-root.js';
-import { buildSearchMatch, resolveGridThumbnailPath, resolveOfflineReason, resolveThumbnailPath, sanitizeSearchQuery, type SearchDeps } from './search.js';
+import { batchFoldersOnline, type DirectoryListingIndex, type FolderProbeCache } from './folder-probe-cache.js';
+import { buildSearchMatch, resolveExistingVideoThumbnails, resolveOfflineReason, sanitizeSearchQuery, type SearchDeps } from './search.js';
 import type { OfflineReason } from './shared.js';
 
 export interface CollectionDeps {
@@ -23,6 +24,7 @@ export interface CollectionDeps {
   photos: PhotosStore;
   fs: FileSystemPort;
   media: MediaPort;
+  folderProbeCache?: FolderProbeCache | undefined;
 }
 
 export interface CollectionFiltersInput {
@@ -408,14 +410,15 @@ const resolveOfflineFolderIds = async (
   if (!hideUnavailable) return ok([]);
   const folders = await deps.globalCatalog.listFolders();
   if (!folders.ok) return folders;
-  const checks = await Promise.all(folders.value.map(async (folder) => ({
-    folderId: folder.folderId,
-    exists: await deps.fs.exists(folder.currentPath),
-  })));
+  const onlineMap = await batchFoldersOnline(
+    deps.fs,
+    folders.value.map((folder) => folder.currentPath),
+    deps.folderProbeCache,
+  );
+  if (!onlineMap.ok) return onlineMap;
   const offline: string[] = [];
-  for (const check of checks) {
-    if (!check.exists.ok) return check.exists;
-    if (!check.exists.value) offline.push(check.folderId);
+  for (const folder of folders.value) {
+    if (!(onlineMap.value.get(folder.currentPath) ?? false)) offline.push(folder.folderId);
   }
   return ok(offline);
 };
@@ -498,14 +501,35 @@ const mergePage = async (
 
   const folderCache: VideoFolderCache = new Map();
   const uniqueFolders = new Map<string, CatalogSearchRow['folder']>();
+  const foldersNeedingFileList = new Set<string>();
   for (const entry of selected) {
-    if (entry.kind === 'video' && !uniqueFolders.has(entry.row.folder.folderId)) {
-      uniqueFolders.set(entry.row.folder.folderId, entry.row.folder);
+    if (entry.kind === 'video') {
+      if (!uniqueFolders.has(entry.row.folder.folderId)) {
+        uniqueFolders.set(entry.row.folder.folderId, entry.row.folder);
+      }
+      if (entry.row.finalName !== null && entry.row.finalName !== entry.row.fileName) {
+        foldersNeedingFileList.add(entry.row.folder.folderId);
+      }
     }
   }
-  const folderStates = await Promise.all([...uniqueFolders.values()].map((folder) => videoFolderStateFrom(deps, folderCache, folder)));
-  for (const folderState of folderStates) {
-    if (!folderState.ok) return folderState;
+  if (uniqueFolders.size > 0) {
+    const onlineMap = await batchFoldersOnline(
+      deps.fs,
+      [...uniqueFolders.values()].map((folder) => folder.currentPath),
+      deps.folderProbeCache,
+    );
+    if (!onlineMap.ok) return onlineMap;
+    const folderStates = await Promise.all([...uniqueFolders.values()].map((folder) =>
+      videoFolderStateFrom(
+        deps,
+        folderCache,
+        folder,
+        onlineMap.value.get(folder.currentPath) ?? false,
+        foldersNeedingFileList.has(folder.folderId),
+      )));
+    for (const folderState of folderStates) {
+      if (!folderState.ok) return folderState;
+    }
   }
 
   const artifactsRoot = photoArtifactsRoot(deps.fs, deps.photos);
@@ -522,12 +546,19 @@ const mergePage = async (
   return ok({ items, videoConsumed: videoIndex, photoConsumed: photoIndex });
 };
 
-const searchDepsFrom = (deps: CollectionDeps): SearchDeps => ({ globalCatalog: deps.globalCatalog, fs: deps.fs, media: deps.media });
+const searchDepsFrom = (deps: CollectionDeps): SearchDeps => ({
+  globalCatalog: deps.globalCatalog,
+  fs: deps.fs,
+  media: deps.media,
+  folderProbeCache: deps.folderProbeCache,
+});
 
 interface VideoFolderState {
   online: boolean;
   offlineReason: OfflineReason | null;
   artifactRoot: ArtifactRoot | undefined;
+  thumbsListing: DirectoryListingIndex | null;
+  folderListing: DirectoryListingIndex | null;
 }
 
 type VideoFolderCache = Map<string, VideoFolderState>;
@@ -536,21 +567,45 @@ const videoFolderStateFrom = async (
   deps: CollectionDeps,
   cache: VideoFolderCache,
   folder: CatalogSearchRow['folder'],
+  knownOnline?: boolean,
+  needsFolderListing = false,
 ): Promise<Result<VideoFolderState, AppError>> => {
   const cached = cache.get(folder.folderId);
   if (cached !== undefined) return ok(cached);
-  const online = await deps.fs.exists(folder.currentPath);
-  if (!online.ok) return online;
-  const offlineReason = await resolveOfflineReason(deps.fs, folder.currentPath, online.value);
+  const onlineResult = knownOnline !== undefined
+    ? ok(knownOnline)
+    : deps.folderProbeCache !== undefined
+      ? await deps.folderProbeCache.folderExists(deps.fs, folder.currentPath)
+      : await deps.fs.exists(folder.currentPath);
+  if (!onlineResult.ok) return onlineResult;
+  const online = onlineResult.value;
+  const offlineReason = await resolveOfflineReason(deps.fs, folder.currentPath, online);
   if (!offlineReason.ok) return offlineReason;
-  const artifactRoot = online.value
-    ? await discoverArtifactRoot(deps.fs, folder.currentPath, folder.folderId)
+  const artifactRootResult = online
+    ? deps.folderProbeCache !== undefined
+      ? await deps.folderProbeCache.discoverArtifactRoot(deps.fs, folder.currentPath, folder.folderId)
+      : await discoverArtifactRoot(deps.fs, folder.currentPath, folder.folderId)
     : ok(undefined);
-  if (!artifactRoot.ok) return artifactRoot;
+  if (!artifactRootResult.ok) return artifactRootResult;
+
+  let thumbsListing: DirectoryListingIndex | null = null;
+  let folderListing: DirectoryListingIndex | null = null;
+  if (online && artifactRootResult.value !== undefined && deps.folderProbeCache !== undefined) {
+    const thumbsDir = deps.fs.join(artifactRootResult.value.catalogDirectory, 'thumbnails');
+    const [thumbsResult, folderResult] = await Promise.all([
+      deps.folderProbeCache.listDirectoryIndex(deps.fs, thumbsDir),
+      needsFolderListing ? deps.folderProbeCache.listDirectoryIndex(deps.fs, folder.currentPath) : Promise.resolve(null),
+    ]);
+    if (thumbsResult.ok) thumbsListing = thumbsResult.value;
+    if (folderResult !== null && folderResult.ok) folderListing = folderResult.value;
+  }
+
   const state: VideoFolderState = {
-    online: online.value,
+    online,
     offlineReason: offlineReason.value,
-    artifactRoot: artifactRoot.value,
+    artifactRoot: artifactRootResult.value,
+    thumbsListing,
+    folderListing,
   };
   cache.set(folder.folderId, state);
   return ok(state);
@@ -564,11 +619,16 @@ const videoItemFrom = async (
   const searchDeps = searchDepsFrom(deps);
   const folderState = await videoFolderStateFrom(deps, cache, row.folder);
   if (!folderState.ok) return folderState;
-  const { online, offlineReason, artifactRoot } = folderState.value;
-  const thumbnailPath = await resolveThumbnailPath(searchDeps, row, online, 'existing', artifactRoot);
-  if (!thumbnailPath.ok) return thumbnailPath;
-  const gridThumbnailPath = await resolveGridThumbnailPath(searchDeps, row, online, 'existing', artifactRoot);
-  if (!gridThumbnailPath.ok) return gridThumbnailPath;
+  const { online, offlineReason, artifactRoot, thumbsListing, folderListing } = folderState.value;
+  const thumbnails = online && artifactRoot !== undefined
+    ? await resolveExistingVideoThumbnails(searchDeps, row, online, {
+      artifactRoot,
+      thumbsListing,
+      folderListing,
+      folderProbeCache: deps.folderProbeCache,
+    })
+    : ok({ thumbnailPath: null, gridThumbnailPath: null });
+  if (!thumbnails.ok) return thumbnails;
   return ok({
     media: 'video',
     fingerprint: row.fingerprint,
@@ -577,8 +637,8 @@ const videoItemFrom = async (
     finalName: row.finalName,
     description: row.description,
     snippet: row.snippet,
-    thumbnailPath: thumbnailPath.value,
-    gridThumbnailPath: gridThumbnailPath.value,
+    thumbnailPath: thumbnails.value.thumbnailPath,
+    gridThumbnailPath: thumbnails.value.gridThumbnailPath,
     tags: row.tags,
     folder: {
       folderId: row.folder.folderId,

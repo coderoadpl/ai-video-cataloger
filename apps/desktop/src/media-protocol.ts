@@ -1,6 +1,6 @@
 import { protocol } from 'electron';
 
-import { parseMediaUrl, resolveScopedMedia, type MediaRoot } from './media-scope.js';
+import { parseMediaUrl, resolveScopedMediaFile, type MediaRoot } from './media-scope.js';
 import { serveFile } from './media-serve.js';
 
 export interface MediaProtocolDeps {
@@ -30,9 +30,9 @@ export const registerMediaProtocolHandler = (deps: MediaProtocolDeps): void => {
     if (requestedPath === null) return new Response(null, { status: 403 });
 
     const folder = await deps.getCurrentFolder();
-    const realPath = await resolveScopedMedia(requestedPath, folder, await rootsFor(folder));
-    if (realPath === null) return new Response(null, { status: 403 });
+    const resolved = await resolveScopedMediaFile(requestedPath, folder, await rootsFor(folder));
+    if (resolved === null) return new Response(null, { status: 403 });
 
-    return serveFile(realPath, request.headers.get('Range'), request.method);
+    return serveFile(resolved.path, request.headers.get('Range'), request.method, resolved.size);
   });
 };

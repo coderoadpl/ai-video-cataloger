@@ -1,12 +1,14 @@
 import { ok, type AppError, type CatalogPlace, type GpsSource, type Result, type TimelineIntervalKind } from '@core/domain/index.js';
 
 import type { FileSystemPort, GlobalCatalogStore, PhotosStore } from '../ports.js';
+import { batchFoldersOnline, type FolderProbeCache } from './folder-probe-cache.js';
 import { photoArtifactsRoot, photoThumbPath } from './photo-artifacts.js';
 
 export interface CatalogLocationsDeps {
   globalCatalog: GlobalCatalogStore;
   photos: PhotosStore;
   fs: FileSystemPort;
+  folderProbeCache?: FolderProbeCache | undefined;
 }
 
 export interface CatalogLocationFolder {
@@ -53,15 +55,9 @@ export const catalogLocations = async (
   const uniqueFolderPaths = new Set<string>();
   for (const row of snapshot.value.rows) uniqueFolderPaths.add(row.folder.currentPath);
   for (const row of photoSnapshot.value.rows) uniqueFolderPaths.add(row.folder.currentPath);
-  const onlineChecks = await Promise.all([...uniqueFolderPaths].map(async (folderPath) => ({
-    folderPath,
-    exists: await deps.fs.exists(folderPath),
-  })));
-  const onlineByFolderPath = new Map<string, boolean>();
-  for (const check of onlineChecks) {
-    if (!check.exists.ok) return check.exists;
-    onlineByFolderPath.set(check.folderPath, check.exists.value);
-  }
+  const onlineResult = await batchFoldersOnline(deps.fs, [...uniqueFolderPaths], deps.folderProbeCache);
+  if (!onlineResult.ok) return onlineResult;
+  const onlineByFolderPath = onlineResult.value;
 
   const locations: CatalogLocation[] = [];
   const folders: Record<string, CatalogLocationFolder> = {};
