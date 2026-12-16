@@ -76,6 +76,7 @@ export const LibraryPhotoStage = ({ item }: { item: LibraryPhotoItem }) => {
         justifyContent: 'center',
         width: '100%',
         height: '100%',
+        pointerEvents: 'none',
       }}
     >
       {!fullLoaded && placeholderPath !== null ? (
