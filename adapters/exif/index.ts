@@ -60,20 +60,30 @@ const gpsInstantFromStamps = (dateStamp: unknown, timeStamp: unknown): string | 
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 };
 
-const toExifSummary = (tags: Record<string, unknown>): ExifSummary => ({
-  width: toNumber(tags.ExifImageWidth ?? tags.PixelXDimension ?? tags.ImageWidth),
-  height: toNumber(tags.ExifImageHeight ?? tags.PixelYDimension ?? tags.ImageHeight),
-  orientation: toNumber(tags.Orientation),
-  cameraMake: toString(tags.Make),
-  cameraModel: toString(tags.Model),
-  lens: toString(tags.LensModel),
-  iso: toNumber(tags.ISO ?? tags.ISOSpeedRatings),
-  fNumber: toNumber(tags.FNumber),
-  exposureTime: toNumber(tags.ExposureTime),
-  rating: toNumber(tags.Rating),
-  dateTimeOriginal: toString(tags.DateTimeOriginal),
-  offsetTimeOriginal: toString(tags.OffsetTimeOriginal),
-  gpsInstant: gpsInstantFromStamps(tags.GPSDateStamp, tags.GPSTimeStamp),
-  gpsLat: dmsToDecimal(tags.GPSLatitude, tags.GPSLatitudeRef),
-  gpsLon: dmsToDecimal(tags.GPSLongitude, tags.GPSLongitudeRef),
-});
+const NULL_ISLAND_EPSILON = 1e-6;
+
+const toExifSummary = (tags: Record<string, unknown>): ExifSummary => {
+  const rawLat = dmsToDecimal(tags.GPSLatitude, tags.GPSLatitudeRef);
+  const rawLon = dmsToDecimal(tags.GPSLongitude, tags.GPSLongitudeRef);
+  const isNullIsland = rawLat !== null
+    && rawLon !== null
+    && Math.abs(rawLat) < NULL_ISLAND_EPSILON
+    && Math.abs(rawLon) < NULL_ISLAND_EPSILON;
+  return {
+    width: toNumber(tags.ExifImageWidth ?? tags.PixelXDimension ?? tags.ImageWidth),
+    height: toNumber(tags.ExifImageHeight ?? tags.PixelYDimension ?? tags.ImageHeight),
+    orientation: toNumber(tags.Orientation),
+    cameraMake: toString(tags.Make),
+    cameraModel: toString(tags.Model),
+    lens: toString(tags.LensModel),
+    iso: toNumber(tags.ISO ?? tags.ISOSpeedRatings),
+    fNumber: toNumber(tags.FNumber),
+    exposureTime: toNumber(tags.ExposureTime),
+    rating: toNumber(tags.Rating),
+    dateTimeOriginal: toString(tags.DateTimeOriginal),
+    offsetTimeOriginal: toString(tags.OffsetTimeOriginal),
+    gpsInstant: gpsInstantFromStamps(tags.GPSDateStamp, tags.GPSTimeStamp),
+    gpsLat: isNullIsland ? null : rawLat,
+    gpsLon: isNullIsland ? null : rawLon,
+  };
+};

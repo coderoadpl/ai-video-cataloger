@@ -177,7 +177,7 @@ describe('Library collection activation triggers a thumbnails backfill', () => {
     expect(backfillRequests).toHaveLength(0);
   });
 
-  it('backfills every distinct online folder that contributed a visible tile, once each', async () => {
+  it('never requests a backfill when every visible video already has a grid thumbnail', async () => {
     stubBaseline([
       searchResult({ fingerprint: 'fp-1', fileName: 'clip.mp4' }),
       searchResult({
@@ -186,13 +186,42 @@ describe('Library collection activation triggers a thumbnails backfill', () => {
         gridThumbnailPath: `${OTHER_FOLDER}/.ai-video-cataloger/thumbnails/beach.grid.jpg`,
         folder: { folderId: '22222222-2222-4222-8222-222222222222', currentPath: OTHER_FOLDER, displayName: 'holidays', online: true },
       }),
-      searchResult({ fingerprint: 'fp-3', fileName: 'clip2.mp4' }),
     ]);
     const backfillRequests: unknown[] = [];
     server.use(
       http.post('/api/thumbnails', async ({ request }) => {
         backfillRequests.push(await request.json());
-        return HttpResponse.json({ ok: true, data: { jobId: 'job-1' } });
+        return HttpResponse.json({ ok: true, data: { jobId: 'job-noop' } });
+      }),
+    );
+
+    renderRoute();
+
+    await screen.findAllByTestId('library-tile');
+    await Promise.resolve();
+    expect(backfillRequests).toHaveLength(0);
+  });
+
+  it('backfills every distinct online folder missing a grid thumbnail, serially once each', async () => {
+    stubBaseline([
+      searchResult({ fingerprint: 'fp-1', fileName: 'clip.mp4', gridThumbnailPath: null }),
+      searchResult({
+        fingerprint: 'fp-2',
+        fileName: 'beach.mp4',
+        gridThumbnailPath: null,
+        folder: { folderId: '22222222-2222-4222-8222-222222222222', currentPath: OTHER_FOLDER, displayName: 'holidays', online: true },
+      }),
+      searchResult({ fingerprint: 'fp-3', fileName: 'clip2.mp4', gridThumbnailPath: null }),
+    ]);
+    const backfillRequests: unknown[] = [];
+    server.use(
+      http.post('/api/thumbnails', async ({ request }) => {
+        backfillRequests.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { jobId: `job-${String(backfillRequests.length)}` } });
+      }),
+      http.get('/api/jobs/status', ({ request }) => {
+        const jobId = new URL(request.url).searchParams.get('jobId') ?? 'job-1';
+        return HttpResponse.json({ ok: true, data: { ...completedPhotoGridJob(jobId), kind: 'thumbnails' } });
       }),
     );
 
@@ -200,12 +229,45 @@ describe('Library collection activation triggers a thumbnails backfill', () => {
 
     await screen.findAllByTestId('library-tile');
     await waitFor(() => expect(backfillRequests).toHaveLength(2));
-    expect(backfillRequests).toEqual(
-      expect.arrayContaining([
-        { root: FOLDER, force: false },
-        { root: OTHER_FOLDER, force: false },
-      ]),
+    expect(backfillRequests).toEqual([
+      { root: FOLDER, force: false },
+      { root: OTHER_FOLDER, force: false },
+    ]);
+  });
+
+  it('does not invalidate the collection when a thumbnail backfill job generated zero thumbnails', async () => {
+    const collection = stubVideoCollection(() => [searchResult({ gridThumbnailPath: null })]);
+    server.use(
+      http.post('/api/thumbnails', () => HttpResponse.json({ ok: true, data: { jobId: 'job-zero' } })),
+      http.get('/api/jobs/status', () => HttpResponse.json({
+        ok: true,
+        data: {
+          ...completedPhotoGridJob('job-zero'),
+          kind: 'thumbnails',
+          result: {
+            root: FOLDER,
+            foldersScanned: 1,
+            filesScanned: 5,
+            candidates: 5,
+            generated: 0,
+            skipped: 5,
+            fromFrame: 0,
+            fromSource: 0,
+            failed: 0,
+            gridGenerated: 0,
+            gridSkipped: 5,
+            gridFailed: 0,
+            failures: [],
+          },
+        },
+      })),
     );
+
+    renderRoute();
+
+    await screen.findByTestId('library-tile');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(collection).toHaveBeenCalledTimes(1);
   });
 
   it('backfills a folder whose visible tile still falls back to the small cover, the blurriest case of all', async () => {
@@ -291,12 +353,13 @@ describe('Library collection activation triggers a thumbnails backfill', () => {
 
     renderRoute();
 
-    await waitFor(() => expect(started).toEqual(expect.arrayContaining(['job-first', 'job-second'])));
+    await waitFor(() => expect(started).toEqual(['job-first']));
     const firstImage = await findTileThumbnail('clip-0.mp4');
     const secondImage = await findTileThumbnail('clip-1.mp4');
     ready.add(FOLDER);
     firstCompleted.resolve(true);
     await waitFor(() => expect(decodeURIComponent(firstImage.getAttribute('src') ?? '')).toContain(`${FOLDER}/clip.grid.jpg`));
+    await waitFor(() => expect(started).toEqual(['job-first', 'job-second']));
     expect(decodeURIComponent(secondImage.getAttribute('src') ?? '')).toContain(`${OTHER_FOLDER}/clip.jpg`);
     ready.add(OTHER_FOLDER);
     secondCompleted.resolve(true);

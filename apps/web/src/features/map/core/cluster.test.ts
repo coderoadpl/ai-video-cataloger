@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildSpatialIndex, visibleClusters, type LocatedItem, type SpatialIndex } from './cluster.js';
-import { fitViewport, project, unitBounds, zoomViewport } from './projection.js';
+import { fitViewport, panViewport, project, unitBounds, zoomViewport } from './projection.js';
 
 const baseViewport = { width: 800, height: 600, scale: 512, centerX: 0.5, centerY: 0.5 };
 
@@ -112,5 +112,33 @@ describe('visibleClusters', () => {
     const allIds = clusters.flatMap((cluster) => cluster.items.map((item) => item.id));
     expect(allIds).toContain('near');
     expect(allIds).not.toContain('far');
+  });
+
+  it('keeps cluster ids, counts and membership invariant while panning at a fixed zoom', () => {
+    const items: LocatedItem[] = Array.from({ length: 180 }, (_, index) => ({
+      id: `item-${String(index)}`,
+      lon: 10 + (index % 15) * 0.45,
+      lat: 48 + Math.floor(index / 15) * 0.35,
+    }));
+    const index = buildSpatialIndex(items);
+    const zoomed = fitViewport(unitBounds(items.map((item) => project(item))), 800, 600, 120);
+    const before = visibleClusters(index, zoomed);
+    const panned = panViewport(zoomed, 23, -19);
+    const after = visibleClusters(index, panned);
+
+    const beforeById = new Map(before.map((cluster) => [cluster.id, cluster]));
+    const afterById = new Map(after.map((cluster) => [cluster.id, cluster]));
+    const sharedIds = before
+      .filter((cluster) => cluster.x > 80 && cluster.x < 720 && cluster.y > 80 && cluster.y < 520)
+      .map((cluster) => cluster.id);
+
+    expect(sharedIds.length).toBeGreaterThan(0);
+    for (const id of sharedIds) {
+      const first = beforeById.get(id);
+      const second = afterById.get(id);
+      expect(second).toBeDefined();
+      expect(second?.count).toBe(first?.count);
+      expect(second?.items.map((item) => item.id)).toEqual(first?.items.map((item) => item.id));
+    }
   });
 });

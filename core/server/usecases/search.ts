@@ -30,6 +30,7 @@ export type ThumbnailsMode = 'ensure' | 'existing';
 
 export interface SearchInput {
   query: string | null;
+  broad?: boolean | undefined;
   filters: SearchFiltersInput;
   sort: CatalogSearchSort | undefined;
   thumbnails: ThumbnailsMode;
@@ -122,7 +123,7 @@ export const search = async (
   if (!expansions.ok) return expansions;
   const equivalents = new Map(expansions.value.map((entry) => [entry.term, entry.equivalents]));
 
-  const match = input.query === null ? null : buildSearchMatch(parts, equivalents);
+  const match = input.query === null ? null : buildSearchMatch(parts, equivalents, { broad: input.broad });
   const tagTermSets = input.filters.tags.map((tag) => [tag, ...(equivalents.get(tag) ?? [])]);
 
   const searched: CatalogSearchInput = {
@@ -261,6 +262,13 @@ const resolveOnDiskVideoPathWithListing = async (
 ): Promise<Result<string | null, AppError>> => {
   const recorded = fs.join(row.folder.currentPath, row.fileName);
   if (row.finalName === null || row.finalName === row.fileName) return ok(recorded);
+  const renamed = fs.join(row.folder.currentPath, row.finalName);
+  if (context.thumbsListing !== null && context.thumbsListing !== undefined) {
+    const finalPaths = artifactPaths(fs, context.artifactRoot, renamed, null);
+    if (!listingHasAnyCandidate(fs, context.thumbsListing, [finalPaths.thumbnailPath, finalPaths.gridThumbnailPath])) {
+      return ok(recorded);
+    }
+  }
   const folderListing = context.folderListing;
   if (folderListing === null || folderListing === undefined) {
     return onDiskVideoPath(fs, row.folder.currentPath, row.fileName, row.finalName, row.fingerprint);
@@ -272,7 +280,6 @@ const resolveOnDiskVideoPathWithListing = async (
   const hasFinalCase = finalEntry !== undefined || folderListing.lower.has(row.finalName.toLowerCase());
   if (!hasOrigCase && !hasFinalCase) return ok(recorded);
   if (!hasOrigCase && finalEntry !== undefined && finalEntry.kind === 'file') {
-    const renamed = fs.join(row.folder.currentPath, row.finalName);
     if (context.thumbsListing !== null && context.thumbsListing !== undefined) {
       const origPaths = artifactPaths(fs, context.artifactRoot, recorded, null);
       const finalPaths = artifactPaths(fs, context.artifactRoot, renamed, null);
@@ -560,14 +567,18 @@ export const sanitizeSearchQuery = (query: string): Result<SanitizedSearchQuery,
 export const buildSearchMatch = (
   parts: readonly SearchMatchPart[],
   equivalents: ReadonlyMap<string, readonly string[]>,
-): string =>
-  parts
+  options: { broad?: boolean | undefined } = {},
+): string => {
+  const broad = options.broad === true;
+  return parts
     .map((part) => {
       if (part.kind === 'phrase') return `"${part.tokens.join(' ')}"`;
+      const term = broad ? `${part.token}*` : part.token;
       const alternatives = (equivalents.get(part.token) ?? []).map(renderEquivalent).filter((value) => value !== null);
-      return alternatives.length === 0 ? `${part.token}*` : `(${part.token}* OR ${alternatives.join(' OR ')})`;
+      return alternatives.length === 0 ? term : `(${term} OR ${alternatives.join(' OR ')})`;
     })
     .join(' AND ');
+};
 
 const renderEquivalent = (equivalent: string): string | null => {
   const tokens = tokenize(equivalent);

@@ -696,6 +696,7 @@ export const buildApp = (deps: AppDeps): Hono => {
     if (!input.ok) return respond(input, API_ROUTES.searchQuery.output);
     return respond(await search(deps, {
       query: input.value.query ?? null,
+      broad: input.value.broad,
       filters: {
         tags: input.value.tags,
         people: input.value.people,
@@ -770,6 +771,7 @@ export const buildApp = (deps: AppDeps): Hono => {
     if (!input.ok) return respond(input, API_ROUTES.libraryCollection.output);
     return respond(await libraryCollection(deps, {
       query: input.value.query ?? null,
+      broad: input.value.broad,
       filters: {
         tags: input.value.tags,
         people: input.value.people,

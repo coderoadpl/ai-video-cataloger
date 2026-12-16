@@ -91,6 +91,74 @@ describe('GET /api/catalog/locations', () => {
     expect(detachedSecond.status).toBe(200);
     expect(listSpy).toHaveBeenCalledTimes(5);
   });
+
+  it('excludes Null Island (0, 0) coordinates from catalog locations and located counts', async () => {
+    const deps = createInMemoryDeps({ version: '4.5.6' });
+    await deps.globalCatalog.upsertFolder({
+      folderId: 'path-00000001',
+      currentPath: '/media/trip',
+      displayName: 'trip',
+      firstSeenAt: '2026-01-01T00:00:00.000Z',
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+    });
+    await deps.globalCatalog.upsertFile({
+      fingerprint: 'fp-null-video',
+      folderId: 'path-00000001',
+      fileName: 'zero.mp4',
+      size: 100,
+      durationS: 5,
+      width: null,
+      height: null,
+      capturedAt: null,
+      capturedAtSource: null,
+      processedAt: '2026-01-01T00:00:00.000Z',
+      analyzer: 'local',
+      model: 'test',
+      gpsLat: 0,
+      gpsLon: 0,
+      gpsSource: 'camera',
+      gpsAccuracyM: null,
+      gpsIntervalKind: null,
+      gpsResolvedAt: null,
+      missingAt: null,
+      place: null,
+    });
+    await deps.globalCatalog.upsertFile({
+      fingerprint: 'fp-real-video',
+      folderId: 'path-00000001',
+      fileName: 'real.mp4',
+      size: 100,
+      durationS: 5,
+      width: null,
+      height: null,
+      capturedAt: null,
+      capturedAtSource: null,
+      processedAt: '2026-01-01T00:00:00.000Z',
+      analyzer: 'local',
+      model: 'test',
+      gpsLat: 50.06,
+      gpsLon: 19.94,
+      gpsSource: 'camera',
+      gpsAccuracyM: null,
+      gpsIntervalKind: null,
+      gpsResolvedAt: null,
+      missingAt: null,
+      place: null,
+    });
+
+    const app = buildApp(deps);
+    const response = await app.request('/api/catalog/locations');
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload).toMatchObject({
+      ok: true,
+      data: {
+        totalFiles: 2,
+        locatedFiles: 1,
+        locations: [expect.objectContaining({ fingerprint: 'fp-real-video' })],
+      },
+    });
+  });
 });
 
 describe('GET /api/faces/people cache', () => {

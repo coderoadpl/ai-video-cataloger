@@ -107,14 +107,19 @@ const clampToViewportRange = (
   cellPx: number,
 ): { minX: number; minY: number; maxX: number; maxY: number } => {
   const world = worldSizePx(viewport);
-  const screenMin = Math.floor(-overscanPx / cellPx) * cellPx;
-  const screenMaxX = Math.ceil((viewport.width + overscanPx) / cellPx) * cellPx;
-  const screenMaxY = Math.ceil((viewport.height + overscanPx) / cellPx) * cellPx;
+  const leftWorldPx = viewport.centerX * world - viewport.width / 2 - overscanPx;
+  const rightWorldPx = viewport.centerX * world + viewport.width / 2 + overscanPx;
+  const topWorldPx = viewport.centerY * world - viewport.height / 2 - overscanPx;
+  const bottomWorldPx = viewport.centerY * world + viewport.height / 2 + overscanPx;
+  const minCol = Math.floor(leftWorldPx / cellPx);
+  const maxCol = Math.ceil(rightWorldPx / cellPx);
+  const minRow = Math.floor(topWorldPx / cellPx);
+  const maxRow = Math.ceil(bottomWorldPx / cellPx);
   return {
-    minX: viewport.centerX + (screenMin - viewport.width / 2) / world,
-    minY: viewport.centerY + (screenMin - viewport.height / 2) / world,
-    maxX: viewport.centerX + (screenMaxX - viewport.width / 2) / world,
-    maxY: viewport.centerY + (screenMaxY - viewport.height / 2) / world,
+    minX: (minCol * cellPx) / world,
+    minY: (minRow * cellPx) / world,
+    maxX: (maxCol * cellPx) / world,
+    maxY: (maxRow * cellPx) / world,
   };
 };
 
@@ -130,6 +135,7 @@ export const visibleClusters = (
 ): MapCluster[] => {
   const cellPx = options.cellPx ?? 56;
   const overscanPx = options.overscanPx ?? 64;
+  const world = worldSizePx(viewport);
   const { minX, minY, maxX, maxY } = clampToViewportRange(viewport, overscanPx, cellPx);
   const buckets = new Map<string, MapCluster>();
 
@@ -138,7 +144,7 @@ export const visibleClusters = (
     const point = node.point;
     if (point.x >= minX && point.x < maxX && point.y >= minY && point.y < maxY) {
       const screen: UnitPoint = toScreen(point, viewport);
-      const id = `${Math.floor(screen.x / cellPx)}:${Math.floor(screen.y / cellPx)}`;
+      const id = `${Math.floor((point.x * world) / cellPx)}:${Math.floor((point.y * world) / cellPx)}`;
       const bucket = buckets.get(id) ?? { id, x: 0, y: 0, count: 0, items: [] };
       bucket.x += screen.x;
       bucket.y += screen.y;

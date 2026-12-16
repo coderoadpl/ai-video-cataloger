@@ -14,6 +14,17 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Added
+
+- Collection search now offers an opt-in **Broad search** (**Szukaj szeroko**) prefix-matching toggle with an inline explanation; default queries match whole tokens and tag aliases so short words no longer match unrelated longer prefixes.
+
+### Changed
+
+- Media scope checks now handle NFC/NFD Unicode paths without scanning unrelated network volume roots on a miss, and the photo viewer prefers the local SSD proxy with an instant thumbnail placeholder while loading.
+- Collection thumbnail backfill now triggers only for online folders missing a grid thumbnail, runs one folder at a time, avoids refreshing when a job generated zero thumbnails, and checks photo grid thumbnails via a single directory listing instead of per-file `stat` calls.
+- Collection video hydration reuses confirmed `grid_thumbnail_state` entries from SQLite and reads video directories lazily only when renamed thumbnails exist, while `FolderProbeCache` keeps longer TTLs with mutation/watcher invalidation.
+- Map clusters now bucket in world-space grid cells so panning keeps cluster counts and membership stable, pin detail cards are non-modal with an explicit close button and `Escape`/canvas dismiss while zoom and pan stay active, opening a photo from a map pin opens that exact photo in the Collection viewer, and `(0, 0)` Null Island GPS placeholders are excluded from map locations and EXIF parsing.
+
 ## [0.6.46] - 2026-12-16
 
 ### Changed

@@ -43,6 +43,11 @@ export interface CatalogLocationsOutput {
   locations: CatalogLocation[];
 }
 
+const NULL_ISLAND_EPSILON = 1e-6;
+
+const isNullIsland = (lat: number, lon: number): boolean =>
+  Math.abs(lat) < NULL_ISLAND_EPSILON && Math.abs(lon) < NULL_ISLAND_EPSILON;
+
 export const catalogLocations = async (
   deps: CatalogLocationsDeps,
 ): Promise<Result<CatalogLocationsOutput, AppError>> => {
@@ -52,9 +57,12 @@ export const catalogLocations = async (
   const photoSnapshot = await deps.photos.listPhotoLocations();
   if (!photoSnapshot.ok) return photoSnapshot;
 
+  const validVideoRows = snapshot.value.rows.filter((row) => !isNullIsland(row.lat, row.lon));
+  const validPhotoRows = photoSnapshot.value.rows.filter((row) => !isNullIsland(row.lat, row.lon));
+
   const uniqueFolderPaths = new Set<string>();
-  for (const row of snapshot.value.rows) uniqueFolderPaths.add(row.folder.currentPath);
-  for (const row of photoSnapshot.value.rows) uniqueFolderPaths.add(row.folder.currentPath);
+  for (const row of validVideoRows) uniqueFolderPaths.add(row.folder.currentPath);
+  for (const row of validPhotoRows) uniqueFolderPaths.add(row.folder.currentPath);
   const onlineResult = await batchFoldersOnline(deps.fs, [...uniqueFolderPaths], deps.folderProbeCache);
   if (!onlineResult.ok) return onlineResult;
   const onlineByFolderPath = onlineResult.value;
@@ -72,7 +80,7 @@ export const catalogLocations = async (
     };
     return folder.folderId;
   };
-  for (const row of snapshot.value.rows) {
+  for (const row of validVideoRows) {
     const folderId = addFolder(row.folder);
     locations.push({
       fingerprint: row.fingerprint,
@@ -92,7 +100,7 @@ export const catalogLocations = async (
   }
 
   const artifactsRoot = photoArtifactsRoot(deps.fs, deps.photos);
-  for (const row of photoSnapshot.value.rows) {
+  for (const row of validPhotoRows) {
     const folderId = addFolder(row.folder);
     locations.push({
       fingerprint: row.fingerprint,
@@ -113,9 +121,9 @@ export const catalogLocations = async (
 
   return ok({
     totalFiles: snapshot.value.totalFiles,
-    locatedFiles: snapshot.value.rows.length,
+    locatedFiles: validVideoRows.length,
     totalPhotos: photoSnapshot.value.totalPhotos,
-    locatedPhotos: photoSnapshot.value.rows.length,
+    locatedPhotos: validPhotoRows.length,
     folders,
     locations,
   });

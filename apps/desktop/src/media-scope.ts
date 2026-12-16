@@ -1,6 +1,8 @@
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
+import { canonicalPath } from '@core/domain/index.js';
+
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const ALLOWED_VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.avi', '.mkv', '.webm']);
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
@@ -154,9 +156,13 @@ interface PreparedRoot {
   rawPath: string;
   normalizedRoot: string;
   prefix: string;
+  normalizedRootNfc: string;
+  prefixNfc: string;
   canUseLexicalFastPath: boolean;
+  isVolumePath: boolean;
 }
 
+const MAX_NON_LEXICAL_LIVE_PROBES = 16;
 const inFlightRootRealpaths = new Map<string, Promise<string | null>>();
 const preparedRootCache = new WeakMap<MediaRoot, PreparedRoot>();
 
@@ -171,12 +177,17 @@ const prepareRoot = (root: MediaRoot): PreparedRoot => {
   if (cached !== undefined && cached.rawPath === root.path) return cached;
   const normalizedRoot = path.resolve(root.path);
   const prefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
+  const normalizedRootNfc = canonicalPath(normalizedRoot);
+  const prefixNfc = canonicalPath(prefix);
   const prepared: PreparedRoot = {
     root,
     rawPath: root.path,
     normalizedRoot,
     prefix,
+    normalizedRootNfc,
+    prefixNfc,
     canUseLexicalFastPath: isLexicallyCleanAbsolute(root.path),
+    isVolumePath: normalizedRoot.startsWith('/Volumes/'),
   };
   preparedRootCache.set(root, prepared);
   return prepared;
@@ -184,16 +195,27 @@ const prepareRoot = (root: MediaRoot): PreparedRoot => {
 
 const prepareRoots = (roots: readonly MediaRoot[]): readonly PreparedRoot[] => roots.map(prepareRoot);
 
-const lexicalContains = (prepared: PreparedRoot, candidate: string): boolean => {
+const matchesAllowedChild = (allowedChildren: ReadonlySet<string> | undefined, rest: string): boolean => {
+  if (allowedChildren === undefined) return true;
+  const sepIndex = rest.indexOf(path.sep);
+  const firstChild = sepIndex === -1 ? rest : rest.slice(0, sepIndex);
+  return allowedChildren.has(firstChild) || allowedChildren.has(canonicalPath(firstChild));
+};
+
+const lexicalContainsExact = (prepared: PreparedRoot, candidate: string): boolean => {
   if (candidate === prepared.normalizedRoot) {
     return prepared.root.allowedChildren === undefined;
   }
   if (!candidate.startsWith(prepared.prefix)) return false;
-  if (prepared.root.allowedChildren === undefined) return true;
-  const rest = candidate.slice(prepared.prefix.length);
-  const sepIndex = rest.indexOf(path.sep);
-  const firstChild = sepIndex === -1 ? rest : rest.slice(0, sepIndex);
-  return prepared.root.allowedChildren.has(firstChild);
+  return matchesAllowedChild(prepared.root.allowedChildren, candidate.slice(prepared.prefix.length));
+};
+
+const lexicalContainsNfc = (prepared: PreparedRoot, candidateNfc: string): boolean => {
+  if (candidateNfc === prepared.normalizedRootNfc) {
+    return prepared.root.allowedChildren === undefined;
+  }
+  if (!candidateNfc.startsWith(prepared.prefixNfc)) return false;
+  return matchesAllowedChild(prepared.root.allowedChildren, candidateNfc.slice(prepared.prefixNfc.length));
 };
 
 const liveCanonicalRoot = (rootPath: string, fsOps: MediaScopeFsOps): Promise<string | null> => {
@@ -215,7 +237,10 @@ const liveCanonicalRoot = (rootPath: string, fsOps: MediaScopeFsOps): Promise<st
 const containsScopedPath = (realRoot: string, realRequested: string, root: MediaRoot): boolean => {
   const relative = path.relative(realRoot, realRequested);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false;
-  if (root.allowedChildren !== undefined && !root.allowedChildren.has(relative.split(path.sep)[0] ?? '')) return false;
+  if (root.allowedChildren !== undefined) {
+    const firstChild = relative.split(path.sep)[0] ?? '';
+    if (!root.allowedChildren.has(firstChild) && !root.allowedChildren.has(canonicalPath(firstChild))) return false;
+  }
   return true;
 };
 
@@ -234,11 +259,17 @@ const resolveAnyScopedPath = async (
   }
 
   const requestedIsCanonical = realRequested === normalizedRequested;
+  const realRequestedNfc = canonicalPath(realRequested);
+  const normalizedRequestedNfc = canonicalPath(normalizedRequested);
   const prepared = prepareRoots(roots);
   const lexicalMatches: PreparedRoot[] = [];
   const nonLexicalRoots: PreparedRoot[] = [];
   for (const entry of prepared) {
-    if (lexicalContains(entry, realRequested) || (!requestedIsCanonical && lexicalContains(entry, normalizedRequested))) {
+    if (
+      lexicalContainsExact(entry, realRequested)
+      || lexicalContainsNfc(entry, realRequestedNfc)
+      || (!requestedIsCanonical && (lexicalContainsExact(entry, normalizedRequested) || lexicalContainsNfc(entry, normalizedRequestedNfc)))
+    ) {
       lexicalMatches.push(entry);
     } else {
       nonLexicalRoots.push(entry);
@@ -247,7 +278,7 @@ const resolveAnyScopedPath = async (
 
   for (const entry of lexicalMatches) {
     // When both requested and root are lexically clean and realpath(requested) === path.resolve(requested), no prefix component including root is a symlink or traversal segment.
-    if (requestedIsCanonical && entry.canUseLexicalFastPath && lexicalContains(entry, realRequested)) {
+    if (requestedIsCanonical && entry.canUseLexicalFastPath && lexicalContainsExact(entry, realRequested)) {
       return realRequested;
     }
     const verifiedRoot = await liveCanonicalRoot(entry.root.path, fsOps);
@@ -256,7 +287,15 @@ const resolveAnyScopedPath = async (
     }
   }
 
+  // Never walk hundreds of unrelated network roots on a miss: check all roots on small sets,
+  // and on large catalogs check only traversal roots plus up to MAX_NON_LEXICAL_LIVE_PROBES local roots.
+  let localProbesRemaining = MAX_NON_LEXICAL_LIVE_PROBES;
+  const largeSet = nonLexicalRoots.length > MAX_NON_LEXICAL_LIVE_PROBES;
   for (const entry of nonLexicalRoots) {
+    if (largeSet && entry.canUseLexicalFastPath) {
+      if (entry.isVolumePath || localProbesRemaining <= 0) continue;
+      localProbesRemaining -= 1;
+    }
     const verifiedRoot = await liveCanonicalRoot(entry.root.path, fsOps);
     if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, entry.root)) {
       return realRequested;

@@ -1126,7 +1126,10 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
         JOIN folders fo ON fo.folder_id = f.folder_id
         LEFT JOIN analyses a ON a.fingerprint = f.fingerprint
           AND a.config_id = ${SELECTED_ANALYSIS_CONFIG_ID_SQL}
-        WHERE f.hidden_at IS NULL AND f.gps_lat IS NOT NULL AND f.gps_lon IS NOT NULL
+        WHERE f.hidden_at IS NULL
+          AND f.gps_lat IS NOT NULL
+          AND f.gps_lon IS NOT NULL
+          AND NOT (ABS(f.gps_lat) < 0.000001 AND ABS(f.gps_lon) < 0.000001)
         ORDER BY f.file_name`,
       );
       const values = result[0]?.values ?? [];

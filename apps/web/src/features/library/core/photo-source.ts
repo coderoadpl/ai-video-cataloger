@@ -7,9 +7,9 @@ export const photoViewerSourceCandidates = (
   proxyPath: string | null,
 ): string[] => {
   const candidates: string[] = [];
+  if (proxyPath !== null) candidates.push(proxyPath);
   if (ORIGINAL_RENDERABLE_EXTENSIONS.includes(item.ext) && item.missingAt === null) {
     candidates.push(item.currentPath);
   }
-  if (proxyPath !== null) candidates.push(proxyPath);
   return candidates;
 };

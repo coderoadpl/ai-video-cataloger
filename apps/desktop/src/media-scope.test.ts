@@ -426,7 +426,7 @@ describe('resolveRevealPath', () => {
 });
 
 const createSimulatedNasFsOps = (input: {
-  nasPrefix: string;
+  nasPrefix: string | readonly string[];
   nasDelayMs: number;
   maxConcurrency: number;
   symlinks?: ReadonlyMap<string, string>;
@@ -457,7 +457,8 @@ const createSimulatedNasFsOps = (input: {
     }
   };
 
-  const isNas = (targetPath: string): boolean => targetPath.startsWith(input.nasPrefix);
+  const nasPrefixes = typeof input.nasPrefix === 'string' ? [input.nasPrefix] : input.nasPrefix;
+  const isNas = (targetPath: string): boolean => nasPrefixes.some((prefix) => targetPath.startsWith(prefix));
   const resolveTarget = (targetPath: string): string => input.symlinks?.get(targetPath) ?? path.resolve(targetPath);
 
   const ops: MediaScopeFsOps = {
@@ -527,6 +528,47 @@ describe('NAS-scale media root authorization budgets', () => {
     expect(resolved.every((entry) => entry !== null && entry.size === 12_345)).toBe(true);
     expect(counts.nasRealpath).toBe(20);
     expect(counts.nasStat).toBe(20);
+  });
+
+  it('rejects an out-of-scope path across 1,000+ NAS roots without scanning any NAS root via realpath', async () => {
+    const { ops, counts } = createSimulatedNasFsOps({
+      nasPrefix: [NAS_PREFIX, '/Volumes/test-volume-2/'],
+      nasDelayMs: 12,
+      maxConcurrency: 4,
+    });
+    const otherVolumePhoto = '/Volumes/test-volume-2/albums/photo-01.jpg';
+    const unregisteredSameVolume = `${NAS_PREFIX}unregistered-folder/photo-02.jpg`;
+
+    expect(await resolveScopedMediaFile(otherVolumePhoto, null, ROOTS, ops)).toBeNull();
+    expect(counts.nasRealpath).toBe(1);
+    expect(counts.nasStat).toBe(0);
+
+    expect(await resolveScopedMediaFile(unregisteredSameVolume, null, ROOTS, ops)).toBeNull();
+    expect(counts.nasRealpath).toBe(2);
+    expect(counts.nasStat).toBe(0);
+  });
+
+  it('authorizes a NAS thumbnail whose realpath returns NFD while the catalog root is stored in NFC without walking unrelated roots', async () => {
+    const nfcFolder = `${NAS_PREFIX}2025-04-07 Zażółć Gęślą`;
+    const nfdFolder = nfcFolder.normalize('NFD');
+    const nfcThumb = path.join(nfcFolder, '.ai-video-cataloger', 'thumbnails', 'clip.grid.jpg');
+    const nfdThumb = nfcThumb.normalize('NFD');
+    const rootsWithUnicode = catalogMediaRoots(HOME, [], [...NAS_FOLDERS, nfcFolder]);
+    const { ops, counts } = createSimulatedNasFsOps({
+      nasPrefix: NAS_PREFIX,
+      nasDelayMs: 12,
+      maxConcurrency: 4,
+      symlinks: new Map([
+        [nfcThumb, nfdThumb],
+        [path.join(nfcFolder, '.ai-video-cataloger'), path.join(nfdFolder, '.ai-video-cataloger')],
+      ]),
+    });
+
+    const resolved = await resolveScopedMediaFile(nfcThumb, null, rootsWithUnicode, ops);
+
+    expect(resolved).toEqual({ path: nfdThumb, size: 12_345 });
+    expect(counts.nasRealpath).toBe(2);
+    expect(counts.nasStat).toBe(1);
   });
 
   it('still rejects a NAS symlink escaping outside every authorized root', async () => {

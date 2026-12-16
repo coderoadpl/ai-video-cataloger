@@ -32,7 +32,7 @@ const worldCopyOffsetsPx = (viewport: Viewport): number[] => {
 };
 
 const isControlTarget = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest('button') !== null;
+  target instanceof Element && target.closest('button, [data-testid="map-pin-popover"]') !== null;
 
 const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
 
@@ -68,7 +68,6 @@ export const MapCanvas = ({
   const theme = useTheme();
   const dictionary = useDictionary();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [anchorPosition, setAnchorPosition] = useState<{ top: number; left: number } | null>(null);
   const [size, setSize] = useState(FALLBACK_SIZE);
   const [viewport, setViewport] = useState<Viewport>(
     () => initialViewport ?? fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX),
@@ -85,7 +84,7 @@ export const MapCanvas = ({
   useEffect(() => () => {
     if (panFrame.current !== null) cancelAnimationFrame(panFrame.current);
   }, []);
-  const dragState = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+  const dragState = useRef<{ pointerId: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean } | null>(null);
 
   useEffect(() => {
     const node = containerRef.current;
@@ -156,16 +155,19 @@ export const MapCanvas = ({
   };
 
   const selectedLocation = selectedFingerprint === null ? null : byFingerprint.get(selectedFingerprint) ?? null;
+  const selectedAnchor = useMemo(
+    () => (selectedLocation === null ? null : toScreen(project(selectedLocation), viewport)),
+    [selectedLocation, viewport],
+  );
+
   useEffect(() => {
-    const container = containerRef.current;
-    if (selectedLocation === null || container === null) {
-      setAnchorPosition(null);
-      return;
-    }
-    const point = toScreen(project(selectedLocation), viewport);
-    const bounds = container.getBoundingClientRect();
-    setAnchorPosition({ left: bounds.left + point.x, top: bounds.top + point.y - 16 });
-  }, [selectedLocation, viewport]);
+    if (selectedLocation === null) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedFingerprint(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedLocation]);
 
   return (
     <Box
@@ -174,7 +176,8 @@ export const MapCanvas = ({
       tabIndex={0}
       aria-label={dictionary.map.canvasLabel}
       onKeyDown={(event) => {
-        if (event.key === 'ArrowLeft') setViewport((current) => panViewport(current, -PAN_STEP_PX, 0));
+        if (event.key === 'Escape') setSelectedFingerprint(null);
+        else if (event.key === 'ArrowLeft') setViewport((current) => panViewport(current, -PAN_STEP_PX, 0));
         else if (event.key === 'ArrowRight') setViewport((current) => panViewport(current, PAN_STEP_PX, 0));
         else if (event.key === 'ArrowUp') setViewport((current) => panViewport(current, 0, -PAN_STEP_PX));
         else if (event.key === 'ArrowDown') setViewport((current) => panViewport(current, 0, PAN_STEP_PX));
@@ -183,7 +186,14 @@ export const MapCanvas = ({
       }}
       onPointerDown={(event) => {
         if (isControlTarget(event.target)) return;
-        dragState.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+        dragState.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          moved: false,
+        };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
@@ -191,13 +201,18 @@ export const MapCanvas = ({
         if (drag === null || drag.pointerId !== event.pointerId) return;
         const dx = event.clientX - drag.lastX;
         const dy = event.clientY - drag.lastY;
-        dragState.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY };
+        const moved = drag.moved || Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 5;
+        dragState.current = { ...drag, lastX: event.clientX, lastY: event.clientY, moved };
         pendingPan.current.dx += dx;
         pendingPan.current.dy += dy;
         panFrame.current ??= requestAnimationFrame(applyPan);
       }}
       onPointerUp={(event) => {
-        if (dragState.current?.pointerId === event.pointerId) dragState.current = null;
+        const drag = dragState.current;
+        if (drag !== null && drag.pointerId === event.pointerId) {
+          dragState.current = null;
+          if (!drag.moved) setSelectedFingerprint(null);
+        }
       }}
       sx={{ position: 'relative', flex: 1, minHeight: 320, outline: 'none', overflow: 'hidden', touchAction: 'none' }}
       data-testid="map-canvas"
@@ -319,7 +334,8 @@ export const MapCanvas = ({
       })}
 
       <MapPinPopover
-        anchorPosition={anchorPosition}
+        anchor={selectedAnchor}
+        canvasSize={size}
         location={selectedLocation}
         onClose={() => setSelectedFingerprint(null)}
         onOpenPreview={onOpenPreview}

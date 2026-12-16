@@ -31,7 +31,10 @@ const collectionUrl = (query: string | null): string => {
     hidden: 'exclude',
     limit: '200',
   });
-  if (query !== null) params.set('query', query);
+  if (query !== null) {
+    params.set('query', query);
+    params.set('broad', 'true');
+  }
   return `/api/library/collection?${params.toString()}`;
 };
 

@@ -316,4 +316,61 @@ describe('libraryCollection against real SqliteGlobalCatalogStore + SqlitePhotos
     if (!result.ok) return;
     expect(result.value.items.map((item) => item.fileName)).toEqual(['a.jpg', 'b.mp4', 'c.jpg']);
   });
+
+  it('matches "koń" strictly by default without pulling in "konferencja", and matches both when broad is true', async () => {
+    const { deps, photos } = await buildDeps();
+    await photos.upsertFolder(photoFolder);
+    await photos.upsertPhoto(photo('p-horse', '2026-01-02T00:00:00.000Z', 'horse.jpg'));
+    await photos.upsertPhoto(photo('p-conf', '2026-01-03T00:00:00.000Z', 'conference.jpg'));
+    await photos.upsertAnalysisConfig({
+      configId: 'cfg-koń',
+      descriptorJson: '{"analyzer":"local"}',
+      label: 'local',
+      now: '2026-01-02T00:00:00.000Z',
+    });
+    await photos.recordPhotoAnalysis({
+      fingerprint: 'p-horse',
+      configId: 'cfg-koń',
+      description: 'Biały koń biegnie po łące.',
+      scene: 'animal',
+      quality: 'good',
+      language: 'pl',
+      analyzer: 'local',
+      model: 'test',
+      batchSize: 1,
+      usageJson: null,
+      tags: ['koń'],
+      createdAt: '2026-01-02T00:00:00.000Z',
+    });
+    await photos.recordPhotoAnalysis({
+      fingerprint: 'p-conf',
+      configId: 'cfg-koń',
+      description: 'Duża konferencja branżowa w hali.',
+      scene: 'event',
+      quality: 'good',
+      language: 'pl',
+      analyzer: 'local',
+      model: 'test',
+      batchSize: 1,
+      usageJson: null,
+      tags: ['konferencja'],
+      createdAt: '2026-01-03T00:00:00.000Z',
+    });
+
+    const exact = await libraryCollection(deps, {
+      query: 'koń', filters: EMPTY_FILTERS, sort: 'captured_desc', media: 'photo', limit: 50, cursor: null,
+    });
+    expect(exact.ok).toBe(true);
+    if (exact.ok) {
+      expect(exact.value.items.map((item) => item.fingerprint)).toEqual(['p-horse']);
+    }
+
+    const broad = await libraryCollection(deps, {
+      query: 'koń', broad: true, filters: EMPTY_FILTERS, sort: 'captured_desc', media: 'photo', limit: 50, cursor: null,
+    });
+    expect(broad.ok).toBe(true);
+    if (broad.ok) {
+      expect(broad.value.items.map((item) => item.fingerprint).sort()).toEqual(['p-conf', 'p-horse']);
+    }
+  });
 });

@@ -801,6 +801,18 @@ export const runPhotoGridThumbsPass = async (
     );
   if (!stale.ok) return stale;
   const stalePaths = new Set(stale.value);
+  const thumbsDir = deps.fs.join(artifactsRoot, 'thumbs');
+  let existingThumbFiles: ReadonlySet<string> | null = null;
+  if (!input.force && stalePaths.size < fingerprints.length) {
+    const listedThumbs = await deps.fs.listDirectory(thumbsDir);
+    if (listedThumbs.ok) {
+      const files = new Set<string>();
+      for (const entry of listedThumbs.value) {
+        if (entry.kind === 'file') files.add(entry.name);
+      }
+      existingThumbFiles = files;
+    }
+  }
   await report(progress, 'photo-grid-thumbs-scanning', { candidates: fingerprints.length });
 
   let generated = 0;
@@ -813,6 +825,10 @@ export const runPhotoGridThumbsPass = async (
     const proxyPath = photoProxyPath(deps.fs, artifactsRoot, fingerprint);
     const gridThumbnailPath = photoGridThumbPath(deps.fs, artifactsRoot, fingerprint);
     if (!stalePaths.has(gridThumbnailPath)) {
+      if (existingThumbFiles !== null && existingThumbFiles.has(`${fingerprint}.grid.jpg`)) {
+        skipped += 1;
+        continue;
+      }
       const cached = await deps.fs.isFile(gridThumbnailPath);
       if (!cached.ok) return cached;
       if (cached.value) { skipped += 1; continue; }
