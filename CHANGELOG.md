@@ -14,20 +14,28 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+## [0.6.45] - 2026-12-16
+
 ### Added
 
-- The English and Polish landing pages compare AI Video Cataloger with Peakto, Invenio and Jumper in a table dated 15 December 2026 that links each product's official sources, with a competitor picker on narrow screens.
+- The English and Polish landing pages compare AI Video Cataloger with Peakto, Invenio and Jumper in a table dated 15 December 2026 that links each product's official sources, with a competitor picker on narrow screens
+  ([`d5fc422`](https://github.com/coderoadpl/ai-video-cataloger/commit/d5fc422b05dd373f9f09a49be77ef18859cb4bc2)).
 
 ### Changed
 
-- Large-library database and server read paths now use SQLite `mmap_size`, covering collection/tag/GPS/hidden indexes, two-stage hydration, `O(M log K)` relevance ranking, parallel folder probes, and revision-keyed response/count/facet caches.
-- Media previews cache image responses and catalog scopes; maps, large people/photo lists and thumbnail generation avoid repeated filesystem, layout and full-list work while preserving existing controls.
-- The English and Polish landing pages now demonstrate video renaming, RAW photos, People review, offline maps, the CLI and analyzer choices in an interactive walkthrough.
-- The landing pages and getting-started guide no longer show obsolete first-open instructions for the notarized macOS release.
+- Large-library database and server read paths now use SQLite `mmap_size`, covering collection/tag/GPS/hidden indexes, two-stage hydration, `O(M log K)` relevance ranking, parallel folder probes, and revision-keyed response/count/facet caches
+  ([`2678e65`](https://github.com/coderoadpl/ai-video-cataloger/commit/2678e65f93651323525e05c759e37281ad589259)).
+- Media previews cache image responses and catalog scopes; maps, large people/photo lists and thumbnail generation avoid repeated filesystem, layout and full-list work while preserving existing controls
+  ([`2678e65`](https://github.com/coderoadpl/ai-video-cataloger/commit/2678e65f93651323525e05c759e37281ad589259)).
+- The English and Polish landing pages now demonstrate video renaming, RAW photos, People review, offline maps, the CLI and analyzer choices in an interactive walkthrough
+  ([`d5fc422`](https://github.com/coderoadpl/ai-video-cataloger/commit/d5fc422b05dd373f9f09a49be77ef18859cb4bc2)).
+- The landing pages and getting-started guide no longer show obsolete first-open instructions for the notarized macOS release
+  ([`d5fc422`](https://github.com/coderoadpl/ai-video-cataloger/commit/d5fc422b05dd373f9f09a49be77ef18859cb4bc2)).
 
 ### Fixed
 
-- The landing page's mobile navigation now supports keyboard access and returns focus to its toggle on Escape; wide blog tables scroll locally instead of overflowing the page.
+- The landing page's mobile navigation now supports keyboard access and returns focus to its toggle on Escape; wide blog tables scroll locally instead of overflowing the page
+  ([`d5fc422`](https://github.com/coderoadpl/ai-video-cataloger/commit/d5fc422b05dd373f9f09a49be77ef18859cb4bc2)).
 
 ## [0.6.44] - 2026-12-15
 
