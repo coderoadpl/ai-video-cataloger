@@ -1100,7 +1100,7 @@ export interface PhotosSearchOutput {
 
 export const photosSearch = async (
   deps: PhotosDeps,
-  input: { query: string; hidden?: 'exclude' | 'only' | 'include' | undefined; limit: number; offset: number },
+  input: { query: string; broad?: boolean | undefined; hidden?: 'exclude' | 'only' | 'include' | undefined; limit: number; offset: number },
 ): Promise<Result<PhotosSearchOutput, AppError>> => {
   const sanitized = sanitizeSearchQuery(input.query);
   if (!sanitized.ok) return sanitized;
@@ -1108,7 +1108,7 @@ export const photosSearch = async (
   if (!expansions.ok) return expansions;
   const equivalents = new Map(expansions.value.map((entry) => [entry.term, entry.equivalents]));
   const rows = await deps.photos.searchPhotos({
-    match: buildSearchMatch(sanitized.value.parts, equivalents),
+    match: buildSearchMatch(sanitized.value.parts, equivalents, { broad: input.broad }),
     rankingTerms: sanitized.value.rankingTerms,
     hidden: input.hidden ?? 'exclude',
     limit: input.limit,

@@ -287,8 +287,7 @@ const resolveAnyScopedPath = async (
     }
   }
 
-  // Never walk hundreds of unrelated network roots on a miss: check all roots on small sets,
-  // and on large catalogs check only traversal roots plus up to MAX_NON_LEXICAL_LIVE_PROBES local roots.
+  // Cap non-lexical probes on large catalogs so an out-of-scope miss cannot walk hundreds of network roots.
   let localProbesRemaining = MAX_NON_LEXICAL_LIVE_PROBES;
   const largeSet = nonLexicalRoots.length > MAX_NON_LEXICAL_LIVE_PROBES;
   for (const entry of nonLexicalRoots) {

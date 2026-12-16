@@ -166,6 +166,7 @@ interface CredentialOptions extends JsonOption {
 }
 
 interface SearchOptions extends JsonOption {
+  broad?: boolean | undefined;
   limit: number;
   offset: number;
   tag: string[];
@@ -181,6 +182,7 @@ interface SearchOptions extends JsonOption {
 
 interface LibraryCommandOptions extends JsonOption {
   fingerprint: string[];
+  broad?: boolean | undefined;
   tag: string[];
   person: string[];
   place?: string | undefined;
@@ -1296,6 +1298,7 @@ const resolveSearchFolderId = async (folder: string | undefined): Promise<Result
 program
   .command('search')
   .argument('[query]')
+  .option('--broad', 'match word prefixes as well as whole tokens', false)
   .option('--tag <name>', 'filter by tag (repeatable, AND semantics, aliases auto-expand)', collectRepeatable, [])
   .option('--person <nameOrId>', 'filter by person name or id (repeatable, OR semantics)', collectRepeatable, [])
   .option('--place <text>', 'case-insensitive substring match over place name/region/country')
@@ -1321,6 +1324,7 @@ program
         if (!folderId.ok) return folderId;
         return api.search({
           query,
+          broad: options.broad === true ? true : undefined,
           tags: options.tag,
           people: personIds.value,
           place: options.place,
@@ -1379,6 +1383,7 @@ const libraryScopeFrom = async (
       kind: 'filter',
       filter: {
         query,
+        broad: options.broad === true,
         tags: options.tag,
         people: people.value,
         place: options.place,
@@ -1397,6 +1402,7 @@ const libraryScopeFrom = async (
 const addLibraryScopeOptions = <T extends Command>(command: T): T =>
   command
     .argument('[query]')
+    .option('--broad', 'match word prefixes as well as whole tokens', false)
     .option('--fingerprint <fp>', 'select a fingerprint (repeatable)', collectRepeatable, [])
     .option('--tag <name>', 'filter by tag (repeatable, AND semantics, aliases auto-expand)', collectRepeatable, [])
     .option('--person <nameOrId>', 'filter by person name or id (repeatable, OR semantics)', collectRepeatable, [])

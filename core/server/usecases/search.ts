@@ -74,7 +74,7 @@ export interface SearchOutput {
 
 export type SearchMatchPart =
   | { kind: 'phrase'; tokens: string[] }
-  | { kind: 'term'; token: string };
+  | { kind: 'term'; token: string; prefix?: boolean | undefined };
 
 export interface SanitizedSearchQuery {
   parts: SearchMatchPart[];
@@ -548,14 +548,19 @@ export const sanitizeSearchQuery = (query: string): Result<SanitizedSearchQuery,
   const parts: SearchMatchPart[] = [];
   const rankingTerms: string[] = [];
   for (const segment of parseQuerySegments(query)) {
-    const tokens = tokenize(segment.value);
-    if (tokens.length === 0) continue;
-    rankingTerms.push(...tokens);
     if (segment.quoted) {
+      const tokens = tokenize(segment.value);
+      if (tokens.length === 0) continue;
+      rankingTerms.push(...tokens);
       parts.push({ kind: 'phrase', tokens });
       continue;
     }
-    for (const token of tokens) parts.push({ kind: 'term', token });
+    const terms = tokenizeWithWildcard(segment.value);
+    if (terms.length === 0) continue;
+    for (const term of terms) {
+      rankingTerms.push(term.token);
+      parts.push(term.prefix ? { kind: 'term', token: term.token, prefix: true } : { kind: 'term', token: term.token });
+    }
   }
   const uniqueRankingTerms = [...new Set(rankingTerms)];
   if (parts.length === 0) {
@@ -573,7 +578,7 @@ export const buildSearchMatch = (
   return parts
     .map((part) => {
       if (part.kind === 'phrase') return `"${part.tokens.join(' ')}"`;
-      const term = broad ? `${part.token}*` : part.token;
+      const term = broad || part.prefix === true ? `${part.token}*` : part.token;
       const alternatives = (equivalents.get(part.token) ?? []).map(renderEquivalent).filter((value) => value !== null);
       return alternatives.length === 0 ? term : `(${term} OR ${alternatives.join(' OR ')})`;
     })
@@ -610,3 +615,9 @@ const parseQuerySegments = (query: string): QuerySegment[] => {
 
 const tokenize = (value: string): string[] =>
   Array.from(value.toLocaleLowerCase().matchAll(/[\p{L}\p{N}]+/gu), (match) => match[0]);
+
+const tokenizeWithWildcard = (value: string): { token: string; prefix: boolean }[] =>
+  Array.from(value.toLocaleLowerCase().matchAll(/([\p{L}\p{N}]+)(\*)?/gu), (match) => ({
+    token: match[1] ?? match[0],
+    prefix: match[2] === '*',
+  }));

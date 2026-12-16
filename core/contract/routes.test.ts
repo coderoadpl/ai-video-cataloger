@@ -579,6 +579,7 @@ describe('route schemas', () => {
       offset: '10',
     });
     expect(parsed).toEqual({
+      broad: false,
       tags: ['beach', 'sunset'],
       people: ['p1', 'p2'],
       place: 'wroc',
@@ -1546,7 +1547,7 @@ describe('route schemas', () => {
 
   it('round-trips photosSearch, photosVariants* routes, and photosDetailOutputSchema.analysis both null and non-null (P6)', () => {
     expect(API_ROUTES.photosSearch.input.safeParse({ query: '', limit: 50, offset: 0 }).success).toBe(false);
-    expect(API_ROUTES.photosSearch.input.parse({ query: 'bicycle' })).toEqual({ query: 'bicycle', hidden: 'exclude', limit: 50, offset: 0 });
+    expect(API_ROUTES.photosSearch.input.parse({ query: 'bicycle' })).toEqual({ query: 'bicycle', broad: false, hidden: 'exclude', limit: 50, offset: 0 });
 
     const searched = photosSearchOutputSchema.parse({
       media: 'photo',

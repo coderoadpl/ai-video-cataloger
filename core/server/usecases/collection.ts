@@ -525,18 +525,15 @@ const mergePage = async (
 
     if (deps.folderProbeCache !== undefined) {
       const candidateGridPaths: string[] = [];
-      const rowCandidates: { row: CatalogSearchRow; origGrid: string; finalGrid: string | null }[] = [];
+      const rowCandidates: { row: CatalogSearchRow; origGrid: string }[] = [];
       for (const entry of selected) {
         if (entry.kind !== 'video') continue;
         if (onlineMap.value.get(entry.row.folder.currentPath) !== true) continue;
+        if (entry.row.finalName !== null && entry.row.finalName !== entry.row.fileName) continue;
         const root = folderArtifactRoot(deps.fs, entry.row.folder.currentPath);
         const origGrid = artifactPaths(deps.fs, root, deps.fs.join(entry.row.folder.currentPath, entry.row.fileName), null).gridThumbnailPath;
         candidateGridPaths.push(origGrid);
-        const finalGrid = entry.row.finalName !== null && entry.row.finalName !== entry.row.fileName
-          ? artifactPaths(deps.fs, root, deps.fs.join(entry.row.folder.currentPath, entry.row.finalName), null).gridThumbnailPath
-          : null;
-        if (finalGrid !== null) candidateGridPaths.push(finalGrid);
-        rowCandidates.push({ row: entry.row, origGrid, finalGrid });
+        rowCandidates.push({ row: entry.row, origGrid });
       }
       if (candidateGridPaths.length > 0) {
         const staleGrid = await deps.globalCatalog.listGridThumbnailCandidates(candidateGridPaths, GRID_THUMBNAIL_GENERATION_VERSION);
@@ -545,8 +542,6 @@ const mergePage = async (
           for (const candidate of rowCandidates) {
             if (!staleSet.has(candidate.origGrid)) {
               confirmedGridByFingerprint.set(candidate.row.fingerprint, candidate.origGrid);
-            } else if (candidate.finalGrid !== null && !staleSet.has(candidate.finalGrid)) {
-              confirmedGridByFingerprint.set(candidate.row.fingerprint, candidate.finalGrid);
             }
           }
         }

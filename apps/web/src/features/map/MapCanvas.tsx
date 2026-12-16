@@ -163,7 +163,9 @@ export const MapCanvas = ({
   useEffect(() => {
     if (selectedLocation === null) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSelectedFingerprint(null);
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return;
+      setSelectedFingerprint(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

@@ -908,6 +908,7 @@ export const photosSearchResultSchema = z.object({
 
 export const photosSearchInputSchema = z.object({
   query: z.string().min(1),
+  broad: queryBoolean,
   hidden: hiddenScopeSchema.default('exclude'),
   limit: queryInteger(50, 1, 200),
   offset: queryInteger(0, 0, 100_000),

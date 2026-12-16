@@ -76,7 +76,7 @@ describe('sanitizeSearchQuery', () => {
     if (!sanitized.ok) return;
     expect(sanitized.value.rankingTerms).toEqual(['drone', 'bay', 'test', 'golden', 'gate', 'łódź']);
     expect(buildSearchMatch(sanitized.value.parts, new Map())).toBe(
-      'drone AND bay AND test AND "golden gate" AND łódź',
+      'drone AND bay* AND test AND "golden gate" AND łódź',
     );
     expect(buildSearchMatch(sanitized.value.parts, new Map(), { broad: true })).toBe(
       'drone* AND bay* AND test* AND "golden gate" AND łódź*',
@@ -92,12 +92,17 @@ describe('sanitizeSearchQuery', () => {
 });
 
 describe('buildSearchMatch', () => {
-  it('matches short words like "koń" exactly by default and expands to prefix only with broad search', () => {
-    const sanitized = sanitizeSearchQuery('koń');
-    expect(sanitized.ok).toBe(true);
-    if (!sanitized.ok) return;
-    expect(buildSearchMatch(sanitized.value.parts, new Map())).toBe('koń');
-    expect(buildSearchMatch(sanitized.value.parts, new Map(), { broad: true })).toBe('koń*');
+  it('matches short words like "koń" exactly by default and expands to prefix only with broad search or an explicit trailing *', () => {
+    const exact = sanitizeSearchQuery('koń');
+    expect(exact.ok).toBe(true);
+    if (!exact.ok) return;
+    expect(buildSearchMatch(exact.value.parts, new Map())).toBe('koń');
+    expect(buildSearchMatch(exact.value.parts, new Map(), { broad: true })).toBe('koń*');
+
+    const explicitPrefix = sanitizeSearchQuery('koń*');
+    expect(explicitPrefix.ok).toBe(true);
+    if (!explicitPrefix.ok) return;
+    expect(buildSearchMatch(explicitPrefix.value.parts, new Map())).toBe('koń*');
   });
 
   it('expands a term into an alternation when it has an alias equivalent (alias -> canonical)', () => {

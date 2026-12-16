@@ -2278,6 +2278,7 @@ describe('LibraryView', () => {
         scope: {
           kind: 'filter',
           filter: {
+            broad: false,
             tags: [],
             people: [],
             hasGps: null,

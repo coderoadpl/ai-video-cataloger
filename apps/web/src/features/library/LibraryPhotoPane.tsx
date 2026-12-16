@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, CircularProgress, Typography } from '@mui/material';
 
@@ -58,15 +58,10 @@ export const LibraryPhotoStage = ({ item }: { item: LibraryPhotoItem }) => {
   const dictionary = useDictionary();
   const detail = useQuery(actions.photosDetail({ fingerprint: item.fingerprint }));
   const candidates = photoViewerSourceCandidates(item, detail.data?.proxyPath ?? item.proxyPath);
-  const [attempt, setAttempt] = useState(0);
+  const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
   const [loadedSource, setLoadedSource] = useState<string | null>(null);
 
-  useEffect(() => {
-    setAttempt(0);
-    setLoadedSource(null);
-  }, [item.fingerprint]);
-
-  const source = candidates[attempt] ?? null;
+  const source = candidates.find((candidate) => !failedSources.has(candidate)) ?? null;
   if (source === null) return <Typography>{dictionary.photos.noProxyYet}</Typography>;
 
   const placeholderPath = item.gridThumbPath ?? item.thumbPath;
@@ -100,13 +95,18 @@ export const LibraryPhotoStage = ({ item }: { item: LibraryPhotoItem }) => {
         />
       ) : null}
       <Box
+        key={source}
         component="img"
         alt={item.fileName}
         src={mediaUrl(source, item.fingerprint)}
         onLoad={() => setLoadedSource(source)}
         onError={() => {
           setLoadedSource(null);
-          setAttempt((current) => current + 1);
+          setFailedSources((current) => {
+            const next = new Set(current);
+            next.add(source);
+            return next;
+          });
         }}
         data-testid="library-media-viewer-image"
         sx={{

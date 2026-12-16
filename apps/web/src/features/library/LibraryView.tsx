@@ -153,6 +153,8 @@ export const LibraryView = ({
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchDismissed, setSearchDismissed] = useState(false);
   const [viewerFingerprint, setViewerFingerprint] = useState<string | null>(null);
+  const [pendingPhotoSeed, setPendingPhotoSeed] = useState<string | null>(null);
+  const [recoveryFolders, setRecoveryFolders] = useState<string[]>([]);
   const [selection, dispatchSelection] = useReducer(librarySelectionReducer, undefined, emptyLibrarySelection);
   const guard = useMountGuard();
   const [trashScope, setTrashScope] = useState<LibrarySelectionScope | null>(null);
@@ -193,7 +195,8 @@ export const LibraryView = ({
       setMedia('photo');
       setHiddenActive(false);
       setHideUnavailable(false);
-      setViewerFingerprint(seed.fingerprint);
+      setViewerFingerprint(null);
+      setPendingPhotoSeed(seed.fingerprint);
     } else {
       setMedia(seed.media);
     }
@@ -224,13 +227,19 @@ export const LibraryView = ({
   }), [dictionary, facetPeopleById]);
   const photoRoots = usePhotoRoots({ active });
   const backfillFolders = useMemo(
-    () => [...new Set(
-      library.items
+    () => [...new Set([
+      ...library.items
         .filter((item): item is LibraryVideoItem => item.media === 'video' && item.folder.online && item.gridThumbnailPath === null)
         .map((item) => item.folder.currentPath),
-    )],
-    [library.items],
+      ...recoveryFolders,
+    ])],
+    [library.items, recoveryFolders],
   );
+  const handleThumbnailError = useCallback((item: LibraryItem) => {
+    if (item.media !== 'video' || !item.folder.online) return;
+    const folderPath = item.folder.currentPath;
+    setRecoveryFolders((current) => (current.includes(folderPath) ? current : [...current, folderPath]));
+  }, []);
   useThumbnailsBackfillTrigger({ active, folders: backfillFolders });
   usePhotoThumbnailsBackfillTrigger({ active, hasRoots: photoRoots.length > 0 });
   const searchOptions = useMemo<SearchOption[]>(() => [
@@ -268,16 +277,22 @@ export const LibraryView = ({
     () => sections.flatMap((section) => section.items.map((item) => item.fingerprint)),
     [sections],
   );
-  const viewerItemInGrid = viewerFingerprint === null
+  const activeViewerFingerprint = viewerFingerprint ?? pendingPhotoSeed;
+  const viewerItemInGrid = activeViewerFingerprint === null
     ? null
-    : library.items.find((item) => item.fingerprint === viewerFingerprint) ?? null;
+    : library.items.find((item) => item.fingerprint === activeViewerFingerprint) ?? null;
   const seededPhotoDetail = useQuery({
-    ...actions.photosDetail({ fingerprint: viewerFingerprint ?? 'ph_0000000000000000' }),
-    enabled: active && viewerFingerprint !== null && viewerItemInGrid === null,
+    ...actions.photosDetail({ fingerprint: pendingPhotoSeed ?? 'ph_0000000000000000' }),
+    enabled: active && pendingPhotoSeed !== null && viewerItemInGrid === null,
   });
+  useEffect(() => {
+    if (pendingPhotoSeed === null || !seededPhotoDetail.isError) return;
+    setPendingPhotoSeed(null);
+    setMutationError(messageOf(seededPhotoDetail.error));
+  }, [pendingPhotoSeed, seededPhotoDetail.isError, seededPhotoDetail.error]);
   const seededPhotoItem: LibraryPhotoItem | null = useMemo(() => {
     const detail = seededPhotoDetail.data;
-    if (viewerFingerprint === null || viewerItemInGrid !== null || detail === undefined) return null;
+    if (pendingPhotoSeed === null || viewerItemInGrid !== null || detail === undefined) return null;
     return {
       media: 'photo',
       fingerprint: detail.photo.fingerprint,
@@ -294,7 +309,7 @@ export const LibraryView = ({
       gridThumbPath: detail.gridThumbPath,
       proxyPath: detail.proxyPath,
     };
-  }, [seededPhotoDetail.data, viewerFingerprint, viewerItemInGrid]);
+  }, [seededPhotoDetail.data, pendingPhotoSeed, viewerItemInGrid]);
   const viewerItem = viewerItemInGrid ?? seededPhotoItem;
   const selectionTotal = selectedFingerprintCount(selection, library.total);
   const selectedFingerprintLookup = useMemo(() => {
@@ -307,10 +322,11 @@ export const LibraryView = ({
   const scopeInput = useMemo(() => ({
     filters,
     query: library.debouncedQuery,
+    broad: broadSearch,
     media,
     hideUnavailable,
     hidden,
-  }), [filters, library.debouncedQuery, media, hideUnavailable, hidden]);
+  }), [filters, library.debouncedQuery, broadSearch, media, hideUnavailable, hidden]);
   const currentScope = useMemo(() => selectionScopeOf(selection, scopeInput), [selection, scopeInput]);
   const trashPreview = useQuery({
     ...actions.librarySelectionPreview({ scope: trashScope ?? { kind: 'fingerprints', fingerprints: ['preview-placeholder'] } }),
@@ -433,7 +449,10 @@ export const LibraryView = ({
     onOpenPhotoInAnalysis(root, item.fingerprint);
   }, [onOpenResult, onOpenPhotoInAnalysis, photoRoots]);
 
-  const openViewer = useCallback((item: LibraryItem): void => setViewerFingerprint(item.fingerprint), []);
+  const openViewer = useCallback((item: LibraryItem): void => {
+    setPendingPhotoSeed(null);
+    setViewerFingerprint(item.fingerprint);
+  }, []);
   const selectTile = useCallback((item: LibraryItem, modifiers: LibrarySelectionModifiers): void => {
     if (modifiers.shiftKey) {
       dispatchSelection({ type: 'extendTo', fingerprint: item.fingerprint, order: viewerOrder });
@@ -549,6 +568,7 @@ export const LibraryView = ({
           hiddenView={hiddenActive}
           onHideItem={hideItem}
           onRestoreItem={restoreItem}
+          onThumbnailError={handleThumbnailError}
         />
         {library.hasMore ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 1.5 }}>
@@ -766,17 +786,26 @@ export const LibraryView = ({
       {viewerItem === null ? null : (
         <LibraryMediaViewer
           item={viewerItem}
-          onClose={() => setViewerFingerprint(null)}
+          onClose={() => {
+            setViewerFingerprint(null);
+            setPendingPhotoSeed(null);
+          }}
           onOpenInAnalysis={() => openInAnalysis(viewerItem)}
           onPrevious={
             adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1) === null
               ? null
-              : () => setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1))
+              : () => {
+                setPendingPhotoSeed(null);
+                setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1));
+              }
           }
           onNext={
             adjacentFingerprint(viewerOrder, viewerItem.fingerprint, 1) === null
               ? null
-              : () => setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, 1))
+              : () => {
+                setPendingPhotoSeed(null);
+                setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, 1));
+              }
           }
         />
       )}

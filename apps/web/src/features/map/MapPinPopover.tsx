@@ -30,14 +30,25 @@ export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPre
     Math.max(POPOVER_HALF_WIDTH + EDGE_MARGIN, canvasSize.width - POPOVER_HALF_WIDTH - EDGE_MARGIN),
   );
   const placeBelow = anchor.y < FLIP_BELOW_Y;
+  const maxHeight = Math.max(140, canvasSize.height - EDGE_MARGIN * 2);
+  const top = placeBelow
+    ? Math.min(anchor.y + 12, Math.max(EDGE_MARGIN, canvasSize.height - EDGE_MARGIN - 140))
+    : Math.max(anchor.y - 20, EDGE_MARGIN + 140);
 
   return (
     <Paper
       elevation={6}
+      role="dialog"
+      aria-label={location.finalName ?? location.fileName}
       data-testid="map-pin-popover"
+      onWheel={(event) => {
+        if (event.currentTarget.scrollHeight > event.currentTarget.clientHeight) {
+          event.stopPropagation();
+        }
+      }}
       style={{
         left: clampedX,
-        top: placeBelow ? anchor.y + 12 : anchor.y - 20,
+        top,
         transform: placeBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
       }}
       sx={{
@@ -45,6 +56,8 @@ export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPre
         zIndex: 10,
         width: 260,
         maxWidth: 'calc(100% - 24px)',
+        maxHeight,
+        overflowY: 'auto',
         p: 2,
         display: 'flex',
         flexDirection: 'column',

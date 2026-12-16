@@ -26,7 +26,10 @@ export const useThumbnailsBackfillTrigger = ({ active, folders }: UseThumbnailsB
   const triggered = useRef<Set<string>>(new Set());
   const queue = useRef<string[]>([]);
   const running = useRef(false);
+  const activeRef = useRef(active);
   const currentJob = useRef<{ controller: AbortController; jobId: string | null } | null>(null);
+
+  activeRef.current = active;
 
   useEffect(() => () => {
     queue.current.length = 0;
@@ -51,7 +54,7 @@ export const useThumbnailsBackfillTrigger = ({ active, folders }: UseThumbnailsB
 
     void (async () => {
       try {
-        while (queue.current.length > 0) {
+        while (activeRef.current && queue.current.length > 0) {
           const folder = queue.current.shift();
           if (folder === undefined) break;
           const job: { controller: AbortController; jobId: string | null } = {
@@ -60,6 +63,7 @@ export const useThumbnailsBackfillTrigger = ({ active, folders }: UseThumbnailsB
           };
           currentJob.current = job;
           let shouldInvalidate = true;
+          let pollError = false;
           try {
             const accepted = await runBackfill({ root: folder, force: false });
             job.jobId = accepted.jobId;
@@ -71,14 +75,15 @@ export const useThumbnailsBackfillTrigger = ({ active, folders }: UseThumbnailsB
             });
             shouldInvalidate = jobGeneratedAnyThumbnail(snapshot.result);
           } catch {
-            shouldInvalidate = job.jobId !== null;
+            pollError = job.jobId !== null;
+            shouldInvalidate = pollError;
           } finally {
             if (currentJob.current === job) currentJob.current = null;
             if (!job.controller.signal.aborted && shouldInvalidate) {
               await Promise.allSettled([invalidateCollectionQueries(queryClient)]);
             }
           }
-          if (job.controller.signal.aborted) break;
+          if (job.controller.signal.aborted || pollError) break;
         }
       } finally {
         running.current = false;

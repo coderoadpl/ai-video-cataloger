@@ -16,7 +16,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Added
 
-- Collection search now offers an opt-in **Broad search** (**Szukaj szeroko**) prefix-matching toggle with an inline explanation; default queries match whole tokens and tag aliases so short words no longer match unrelated longer prefixes.
+- Collection search (UI toggle with tooltip, bulk selection filters, CLI `--broad`, and search APIs) now offers opt-in **Broad search** (**Szukaj szeroko**) prefix matching; default queries match whole tokens, tag aliases, and explicit trailing `*` wildcards so short words no longer match unrelated longer prefixes.
 
 ### Changed
 
