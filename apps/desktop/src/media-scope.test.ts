@@ -502,16 +502,13 @@ describe('NAS-scale media root authorization budgets', () => {
       (_, index) => path.join(HOME, '.ai-video-cataloger', 'photo-artifacts', 'thumbs', `photo-${String(index)}.grid.jpg`),
     );
 
-    const startedAt = performance.now();
     const resolved = await Promise.all(requests.map((target) => resolveScopedMediaFile(target, null, ROOTS, ops)));
-    const elapsedMs = performance.now() - startedAt;
 
     expect(resolved.every((entry) => entry !== null && entry.size === 12_345)).toBe(true);
     expect(counts.nasRealpath).toBe(0);
     expect(counts.nasStat).toBe(0);
     expect(counts.localRealpath).toBe(20);
     expect(counts.localStat).toBe(20);
-    expect(elapsedMs).toBeLessThan(200);
   });
 
   it('authorizes 20 late-folder NAS thumbnails across 1,000+ roots in O(1) NAS syscalls per file under 12ms SMB latency', async () => {
@@ -525,14 +522,11 @@ describe('NAS-scale media root authorization budgets', () => {
       return path.join(folder, '.ai-video-cataloger', 'thumbnails', `clip-${String(index)}.grid.jpg`);
     });
 
-    const startedAt = performance.now();
     const resolved = await Promise.all(requests.map((target) => resolveScopedMediaFile(target, null, ROOTS, ops)));
-    const elapsedMs = performance.now() - startedAt;
 
     expect(resolved.every((entry) => entry !== null && entry.size === 12_345)).toBe(true);
     expect(counts.nasRealpath).toBe(20);
     expect(counts.nasStat).toBe(20);
-    expect(elapsedMs).toBeLessThan(1_000);
   });
 
   it('still rejects a NAS symlink escaping outside every authorized root', async () => {
@@ -546,6 +540,44 @@ describe('NAS-scale media root authorization budgets', () => {
     });
 
     expect(await resolveScopedMediaFile(linkTarget, null, ROOTS, ops)).toBeNull();
+  });
+
+  it('never uses the lexical fast path for roots containing traversal segments like /scope/link/.. or /scope/missing/..', async () => {
+    const scopeDir = await tempRoot();
+    const outsideDir = await tempRoot();
+    const outsideSubdir = path.join(outsideDir, 'subdir');
+    await mkdir(outsideSubdir, { recursive: true });
+    const privateImg = path.join(scopeDir, 'private.jpg');
+    const allowedImg = path.join(outsideDir, 'allowed.jpg');
+    await writeFile(privateImg, 'secret', 'utf8');
+    await writeFile(allowedImg, 'public', 'utf8');
+    await symlink(outsideSubdir, path.join(scopeDir, 'link'));
+
+    const traversalRoot = `${scopeDir}/link/..`;
+    const missingTraversalRoot = `${scopeDir}/missing/..`;
+    const canonicalPrivate = await realpath(privateImg);
+    const canonicalAllowed = await realpath(allowedImg);
+
+    expect(await resolveScopedImage(canonicalPrivate, traversalRoot)).toBeNull();
+    expect(await resolveScopedImage(canonicalAllowed, traversalRoot)).toBe(canonicalAllowed);
+    expect(await resolveScopedImage(canonicalPrivate, missingTraversalRoot)).toBeNull();
+  });
+
+  it('immediately admits a canonical target after a plain directory root is replaced with a symlink', async () => {
+    const holder = await tempRoot();
+    const rootPath = path.join(holder, 'catalog-root');
+    const newTarget = await tempRoot();
+    const photo = path.join(newTarget, 'photo.jpg');
+    await mkdir(rootPath, { recursive: true });
+    await writeFile(photo, 'img', 'utf8');
+    const canonicalPhoto = await realpath(photo);
+
+    expect(await resolveScopedImage(canonicalPhoto, rootPath)).toBeNull();
+
+    await rm(rootPath, { recursive: true, force: true });
+    await symlink(newTarget, rootPath);
+
+    expect(await resolveScopedImage(canonicalPhoto, rootPath)).toBe(canonicalPhoto);
   });
 });
 

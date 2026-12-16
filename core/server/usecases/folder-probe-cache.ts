@@ -54,6 +54,10 @@ export class FolderProbeCache {
   private readonly maxEntries: number;
   private readonly now: () => number;
 
+  private generation = 0;
+  private readonly dirGenerations = new Map<string, number>();
+  private readonly artifactRootGenerations = new Map<string, number>();
+
   private readonly existsCache = new Map<string, TimedEntry<boolean>>();
   private readonly existsInFlight = new Map<string, Promise<Result<boolean, AppError>>>();
   private readonly artifactRootCache = new Map<string, TimedEntry<ArtifactRoot>>();
@@ -73,10 +77,30 @@ export class FolderProbeCache {
   }
 
   invalidateAll(): void {
+    this.generation += 1;
+    this.dirGenerations.clear();
+    this.artifactRootGenerations.clear();
     this.existsCache.clear();
+    this.existsInFlight.clear();
     this.artifactRootCache.clear();
+    this.artifactRootInFlight.clear();
     this.dirCache.clear();
+    this.dirInFlight.clear();
     this.hashCache.clear();
+    this.hashInFlight.clear();
+  }
+
+  invalidateDirectory(dirPath: string): void {
+    this.dirGenerations.set(dirPath, (this.dirGenerations.get(dirPath) ?? 0) + 1);
+    this.dirCache.delete(dirPath);
+    this.dirInFlight.delete(dirPath);
+  }
+
+  invalidateArtifactRoot(folderPath: string, folderId?: string): void {
+    const key = `${folderPath}\0${folderId ?? ''}`;
+    this.artifactRootGenerations.set(key, (this.artifactRootGenerations.get(key) ?? 0) + 1);
+    this.artifactRootCache.delete(key);
+    this.artifactRootInFlight.delete(key);
   }
 
   private putBounded<T>(cache: Map<string, TimedEntry<T>>, key: string, value: T, ttlMs: number): void {
@@ -103,8 +127,11 @@ export class FolderProbeCache {
     if (fresh !== undefined) return Promise.resolve(ok(fresh));
     const running = this.existsInFlight.get(targetPath);
     if (running !== undefined) return running;
+    const gen = this.generation;
     const promise = fs.exists(targetPath).then((result) => {
-      if (result.ok) this.putBounded(this.existsCache, targetPath, result.value, this.folderExistsTtlMs);
+      if (result.ok && gen === this.generation) {
+        this.putBounded(this.existsCache, targetPath, result.value, this.folderExistsTtlMs);
+      }
       return result;
     }).finally(() => {
       if (this.existsInFlight.get(targetPath) === promise) this.existsInFlight.delete(targetPath);
@@ -118,10 +145,14 @@ export class FolderProbeCache {
     if (fresh !== undefined) return Promise.resolve(ok(fresh));
     const running = this.dirInFlight.get(dirPath);
     if (running !== undefined) return running;
+    const gen = this.generation;
+    const dirGen = this.dirGenerations.get(dirPath) ?? 0;
     const promise = fs.listDirectory(dirPath).then((result) => {
       if (!result.ok) return result;
       const indexed = indexDirectoryEntries(result.value);
-      this.putBounded(this.dirCache, dirPath, indexed, this.dirListTtlMs);
+      if (gen === this.generation && (this.dirGenerations.get(dirPath) ?? 0) === dirGen) {
+        this.putBounded(this.dirCache, dirPath, indexed, this.dirListTtlMs);
+      }
       return ok(indexed);
     }).finally(() => {
       if (this.dirInFlight.get(dirPath) === promise) this.dirInFlight.delete(dirPath);
@@ -140,8 +171,12 @@ export class FolderProbeCache {
     if (fresh !== undefined) return Promise.resolve(ok(fresh));
     const running = this.artifactRootInFlight.get(key);
     if (running !== undefined) return running;
+    const gen = this.generation;
+    const rootGen = this.artifactRootGenerations.get(key) ?? 0;
     const promise = discoverArtifactRoot(fs, folderPath, folderId).then((result) => {
-      if (result.ok) this.putBounded(this.artifactRootCache, key, result.value, this.artifactRootTtlMs);
+      if (result.ok && gen === this.generation && (this.artifactRootGenerations.get(key) ?? 0) === rootGen) {
+        this.putBounded(this.artifactRootCache, key, result.value, this.artifactRootTtlMs);
+      }
       return result;
     }).finally(() => {
       if (this.artifactRootInFlight.get(key) === promise) this.artifactRootInFlight.delete(key);
@@ -155,8 +190,11 @@ export class FolderProbeCache {
     if (fresh !== undefined) return Promise.resolve(ok(fresh));
     const running = this.hashInFlight.get(filePath);
     if (running !== undefined) return running;
+    const gen = this.generation;
     const promise = fs.partialContentHash(filePath).then((result) => {
-      if (result.ok) this.putBounded(this.hashCache, filePath, result.value, this.hashTtlMs);
+      if (result.ok && gen === this.generation) {
+        this.putBounded(this.hashCache, filePath, result.value, this.hashTtlMs);
+      }
       return result;
     }).finally(() => {
       if (this.hashInFlight.get(filePath) === promise) this.hashInFlight.delete(filePath);
@@ -169,6 +207,7 @@ export class FolderProbeCache {
     fs: FileSystemPort,
     folderPaths: readonly string[],
   ): Promise<Result<Map<string, boolean>, AppError>> {
+    const gen = this.generation;
     const results = new Map<string, boolean>();
     const uncached: string[] = [];
     const seen = new Set<string>();
@@ -207,7 +246,7 @@ export class FolderProbeCache {
       const mountRoot = macMountRootOf(folderPath);
       if (mountRoot !== null && offlineMounts.has(mountRoot)) {
         results.set(folderPath, false);
-        this.putBounded(this.existsCache, folderPath, false, this.folderExistsTtlMs);
+        if (gen === this.generation) this.putBounded(this.existsCache, folderPath, false, this.folderExistsTtlMs);
         continue;
       }
       const parent = fs.dirname(folderPath);
@@ -247,7 +286,7 @@ export class FolderProbeCache {
         if (exact !== undefined) {
           if (exact.kind === 'directory') {
             results.set(child, true);
-            this.putBounded(this.existsCache, child, true, this.folderExistsTtlMs);
+            if (gen === this.generation) this.putBounded(this.existsCache, child, true, this.folderExistsTtlMs);
           } else {
             directChecks.push(child);
           }
@@ -259,7 +298,7 @@ export class FolderProbeCache {
           continue;
         }
         results.set(child, false);
-        this.putBounded(this.existsCache, child, false, this.folderExistsTtlMs);
+        if (gen === this.generation) this.putBounded(this.existsCache, child, false, this.folderExistsTtlMs);
       }
     }
 

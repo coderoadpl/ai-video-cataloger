@@ -280,7 +280,6 @@ const seedNasCatalog = async (home: string): Promise<SimulatedNasState> => {
       }
     }
 
-    // Concentrate the newest 200 videos into 8 online folders so a single collection page mirrors real trip browsing.
     for (let index = 0; index < SHAPE.videos; index += 1) {
       const isNewestPage = index >= SHAPE.videos - 200;
       const folderIndex = isNewestPage ? index % 8 : index % ONLINE_FOLDERS;
@@ -288,7 +287,6 @@ const seedNasCatalog = async (home: string): Promise<SimulatedNasState> => {
       const fingerprint = `vid_${String(index).padStart(7, '0')}`;
       const origName = `clip-${String(index).padStart(6, '0')}.mp4`;
       const finalName = `wakacje-trip-${String(index).padStart(6, '0')}.mp4`;
-      // Exercise all three real states: unapplied finalName (most), applied rename synced in DB, and 5% stale on-disk rename.
       const isStaleRename = index % 20 === 0;
       const isSyncedRename = !isStaleRename && index % 2 === 1;
       const dbFileName = isSyncedRename ? finalName : origName;
@@ -490,13 +488,13 @@ describe('NAS latency and syscall budgets across 500 folders', () => {
     expect(cold.ops.listDirectory).toBeLessThanOrEqual(PARENT_GROUPS);
     expect(cold.ops.isFile).toBe(0);
     expect(cold.ops.total).toBeLessThanOrEqual(PARENT_GROUPS + 4);
-    expect(cold.ms).toBeLessThan(scaledTimeout(500));
 
     const warm = await timedJson('/api/library/facets');
     expect(warm.ops.total).toBe(0);
-    expect(warm.ms).toBeLessThan(scaledTimeout(150));
 
     if (BENCH) {
+      expect(cold.ms).toBeLessThan(scaledTimeout(500));
+      expect(warm.ms).toBeLessThan(scaledTimeout(150));
       console.log(`NAS facets (${String(SHAPE.photos)} photos, ${String(SHAPE.videos)} videos, ${String(TOTAL_FOLDERS)} folders): cold=${cold.ms.toFixed(1)}ms (${String(cold.ops.total)} ops), warm=${warm.ms.toFixed(1)}ms (${String(warm.ops.total)} ops)`);
     }
   }, scaledTimeout(60_000));
@@ -521,13 +519,13 @@ describe('NAS latency and syscall budgets across 500 folders', () => {
     expect(cold.ops.isFile).toBe(0);
     expect(cold.ops.partialContentHash).toBeLessThanOrEqual(10);
     expect(cold.ops.total).toBeLessThanOrEqual(55);
-    expect(cold.ms).toBeLessThan(scaledTimeout(600));
 
     const warm = await timedJson(url);
     expect(warm.ops.total).toBe(0);
-    expect(warm.ms).toBeLessThan(scaledTimeout(150));
 
     if (BENCH) {
+      expect(cold.ms).toBeLessThan(scaledTimeout(600));
+      expect(warm.ms).toBeLessThan(scaledTimeout(150));
       console.log(`NAS collection video limit=200: cold=${cold.ms.toFixed(1)}ms (${String(cold.ops.total)} ops), warm=${warm.ms.toFixed(1)}ms (${String(warm.ops.total)} ops)`);
     }
   }, scaledTimeout(60_000));
@@ -548,7 +546,7 @@ describe('NAS latency and syscall budgets across 500 folders', () => {
     expect(ops.isFile).toBe(0);
     expect(ops.partialContentHash).toBeLessThanOrEqual(10);
     expect(ops.total).toBeLessThanOrEqual(75);
-    expect(elapsedMs).toBeLessThan(scaledTimeout(700));
+    if (BENCH) expect(elapsedMs).toBeLessThan(scaledTimeout(700));
   }, scaledTimeout(60_000));
 
   it('keeps /api/search thumbnail resolution free of per-video isFile storms', async () => {

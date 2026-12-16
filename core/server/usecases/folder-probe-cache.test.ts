@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ok, type AppError, type Result } from '@core/domain/index.js';
 
-import type { DirectoryEntry, FileSystemPort } from '../ports.js';
+import type { CatalogSearchRow, DirectoryEntry, FileSystemPort } from '../ports.js';
 import { FolderProbeCache } from './folder-probe-cache.js';
+import { resolveExistingVideoThumbnails } from './search.js';
 
 const makeFakeFs = (overrides: {
   exists?: (target: string) => Promise<Result<boolean, AppError>>;
@@ -121,5 +122,121 @@ describe('FolderProbeCache', () => {
     clock += 5_001;
     expect(await cache.folderExists(fs, '/media/trip')).toEqual(ok(true));
     expect(existsSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('prevents an in-flight probe started before invalidateAll from repopulating stale cache state', async () => {
+    let resolveStale: ((result: Result<boolean, AppError>) => void) | undefined;
+    let callCount = 0;
+    const existsSpy = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<Result<boolean, AppError>>((resolve) => {
+          resolveStale = resolve;
+        });
+      }
+      return Promise.resolve(ok(false));
+    });
+    const fs = makeFakeFs({ exists: existsSpy });
+    const cache = new FolderProbeCache({ folderExistsTtlMs: 15_000 });
+
+    const staleProbe = cache.folderExists(fs, '/media/relocated');
+    cache.invalidateAll();
+    const freshProbe = cache.folderExists(fs, '/media/relocated');
+    expect(await freshProbe).toEqual(ok(false));
+    expect(existsSpy).toHaveBeenCalledTimes(2);
+
+    resolveStale?.(ok(true));
+    expect(await staleProbe).toEqual(ok(true));
+    expect(await cache.folderExists(fs, '/media/relocated')).toEqual(ok(false));
+    expect(existsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a single cached directory listing via invalidateDirectory without repopulating from an older in-flight read', async () => {
+    let resolveFirst: ((result: Result<DirectoryEntry[], AppError>) => void) | undefined;
+    let calls = 0;
+    const listSpy = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<Result<DirectoryEntry[], AppError>>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(ok<DirectoryEntry[]>([
+        { name: 'clip.jpg', path: '/media/trip/.ai-video-cataloger/thumbnails/clip.jpg', kind: 'file' },
+      ]));
+    });
+    const fs = makeFakeFs({ listDirectory: listSpy });
+    const cache = new FolderProbeCache({ dirListTtlMs: 15_000 });
+    const thumbsDir = '/media/trip/.ai-video-cataloger/thumbnails';
+
+    const first = cache.listDirectoryIndex(fs, thumbsDir);
+    cache.invalidateDirectory(thumbsDir);
+    const second = await cache.listDirectoryIndex(fs, thumbsDir);
+    expect(second.ok && second.value.exact.has('clip.jpg')).toBe(true);
+
+    resolveFirst?.(ok([]));
+    await first;
+
+    const after = await cache.listDirectoryIndex(fs, thumbsDir);
+    expect(after.ok && after.value.exact.has('clip.jpg')).toBe(true);
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to fs.exists for symlink entries in thumbnail listings so broken symlinks return null', async () => {
+    const thumbsDir = '/media/trip/.ai-video-cataloger/thumbnails';
+    const brokenThumb = `${thumbsDir}/clip.jpg`;
+    const validGrid = `${thumbsDir}/clip.grid.jpg`;
+    const existsSpy = vi.fn((target: string) => Promise.resolve(ok(target === validGrid)));
+    const listSpy = vi.fn(() => Promise.resolve(ok<DirectoryEntry[]>([
+      { name: 'clip.jpg', path: brokenThumb, kind: 'symlink' },
+      { name: 'clip.grid.jpg', path: validGrid, kind: 'symlink' },
+    ])));
+    const fs = makeFakeFs({ exists: existsSpy, listDirectory: listSpy });
+    const cache = new FolderProbeCache();
+    const listing = await cache.listDirectoryIndex(fs, thumbsDir);
+    expect(listing.ok).toBe(true);
+    if (!listing.ok) return;
+
+    const row: CatalogSearchRow = {
+      fingerprint: 'fp-1',
+      variantCount: 1,
+      fileName: 'clip.mp4',
+      finalName: null,
+      description: null,
+      snippet: '',
+      tags: [],
+      folder: {
+        folderId: 'folder-1',
+        currentPath: '/media/trip',
+        displayName: 'trip',
+        firstSeenAt: '2026-01-01T00:00:00.000Z',
+        lastSeenAt: '2026-01-01T00:00:00.000Z',
+      },
+      gps: null,
+      missing: false,
+      score: 0,
+      capturedAt: null,
+      place: null,
+      width: null,
+      height: null,
+    };
+
+    const resolved = await resolveExistingVideoThumbnails(
+      { fs },
+      row,
+      true,
+      {
+        artifactRoot: {
+          path: '/media/trip',
+          catalogDirectory: '/media/trip/.ai-video-cataloger',
+        },
+        thumbsListing: listing.value,
+        folderProbeCache: cache,
+      },
+    );
+
+    expect(resolved).toEqual(ok({ thumbnailPath: null, gridThumbnailPath: validGrid }));
+    expect(existsSpy).toHaveBeenCalledWith(brokenThumb);
+    expect(existsSpy).toHaveBeenCalledWith(validGrid);
   });
 });

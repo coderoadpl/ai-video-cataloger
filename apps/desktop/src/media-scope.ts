@@ -149,31 +149,35 @@ export const resolveRegisteredRevealPath = async (
 ): Promise<string | null> =>
   resolveRevealPath(requestedPath, [currentFolder, ...catalogFolderPaths, ...photoRootPaths]);
 
-const NON_SYMLINK_CACHE_TTL_MS = 60_000;
-const ROOT_CACHE_LIMIT = 2_048;
-
-interface CachedRootState {
-  expiresAt: number;
-  realRoot: string | null;
-  isSymlink: boolean;
-}
-
 interface PreparedRoot {
   root: MediaRoot;
+  rawPath: string;
   normalizedRoot: string;
   prefix: string;
+  canUseLexicalFastPath: boolean;
 }
 
-const canonicalRootStates = new Map<string, CachedRootState>();
 const inFlightRootRealpaths = new Map<string, Promise<string | null>>();
 const preparedRootCache = new WeakMap<MediaRoot, PreparedRoot>();
 
+const isLexicallyCleanAbsolute = (value: string): boolean => {
+  if (!path.isAbsolute(value)) return false;
+  const segments = value.split(path.sep);
+  return !segments.includes('.') && !segments.includes('..');
+};
+
 const prepareRoot = (root: MediaRoot): PreparedRoot => {
   const cached = preparedRootCache.get(root);
-  if (cached !== undefined && cached.normalizedRoot === path.resolve(root.path)) return cached;
+  if (cached !== undefined && cached.rawPath === root.path) return cached;
   const normalizedRoot = path.resolve(root.path);
   const prefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
-  const prepared: PreparedRoot = { root, normalizedRoot, prefix };
+  const prepared: PreparedRoot = {
+    root,
+    rawPath: root.path,
+    normalizedRoot,
+    prefix,
+    canUseLexicalFastPath: isLexicallyCleanAbsolute(root.path),
+  };
   preparedRootCache.set(root, prepared);
   return prepared;
 };
@@ -193,35 +197,18 @@ const lexicalContains = (prepared: PreparedRoot, candidate: string): boolean => 
 };
 
 const liveCanonicalRoot = (rootPath: string, fsOps: MediaScopeFsOps): Promise<string | null> => {
-  const useSharedCache = fsOps === DEFAULT_FS_OPS;
-  if (useSharedCache) {
+  const useSharedInFlight = fsOps === DEFAULT_FS_OPS;
+  if (useSharedInFlight) {
     const running = inFlightRootRealpaths.get(rootPath);
     if (running !== undefined) return running;
   }
-  const normalizedRoot = path.resolve(rootPath);
   const promise = fsOps.realpath(rootPath).then(
-    (resolved) => {
-      if (useSharedCache) {
-        if (canonicalRootStates.size >= ROOT_CACHE_LIMIT && !canonicalRootStates.has(rootPath)) {
-          const oldest = canonicalRootStates.keys().next().value;
-          if (oldest !== undefined) canonicalRootStates.delete(oldest);
-        }
-        canonicalRootStates.set(rootPath, {
-          expiresAt: Date.now() + NON_SYMLINK_CACHE_TTL_MS,
-          realRoot: resolved,
-          isSymlink: resolved !== normalizedRoot,
-        });
-      }
-      return resolved;
-    },
-    () => {
-      if (useSharedCache) canonicalRootStates.delete(rootPath);
-      return null;
-    },
+    (resolved) => resolved,
+    () => null,
   ).finally(() => {
-    if (useSharedCache && inFlightRootRealpaths.get(rootPath) === promise) inFlightRootRealpaths.delete(rootPath);
+    if (useSharedInFlight && inFlightRootRealpaths.get(rootPath) === promise) inFlightRootRealpaths.delete(rootPath);
   });
-  if (useSharedCache) inFlightRootRealpaths.set(rootPath, promise);
+  if (useSharedInFlight) inFlightRootRealpaths.set(rootPath, promise);
   return promise;
 };
 
@@ -259,8 +246,8 @@ const resolveAnyScopedPath = async (
   }
 
   for (const entry of lexicalMatches) {
-    // When realpath(requested) equals path.resolve(requested), no prefix component including root is a symlink.
-    if (requestedIsCanonical && lexicalContains(entry, realRequested)) {
+    // When both requested and root are lexically clean and realpath(requested) === path.resolve(requested), no prefix component including root is a symlink or traversal segment.
+    if (requestedIsCanonical && entry.canUseLexicalFastPath && lexicalContains(entry, realRequested)) {
       return realRequested;
     }
     const verifiedRoot = await liveCanonicalRoot(entry.root.path, fsOps);
@@ -269,15 +256,7 @@ const resolveAnyScopedPath = async (
     }
   }
 
-  const useSharedCache = fsOps === DEFAULT_FS_OPS;
-  const now = Date.now();
   for (const entry of nonLexicalRoots) {
-    if (useSharedCache) {
-      const cached = canonicalRootStates.get(entry.root.path);
-      if (cached !== undefined && cached.expiresAt > now && !cached.isSymlink) {
-        continue;
-      }
-    }
     const verifiedRoot = await liveCanonicalRoot(entry.root.path, fsOps);
     if (verifiedRoot !== null && containsScopedPath(verifiedRoot, realRequested, entry.root)) {
       return realRequested;

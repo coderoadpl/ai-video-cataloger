@@ -238,7 +238,8 @@ const checkThumbnailExists = async (
 ): Promise<Result<boolean, AppError>> => {
   if (listing === null || listing === undefined) return fs.exists(fullPath);
   const name = fs.basename(fullPath);
-  if (listing.exact.has(name)) return ok(true);
+  const exact = listing.exact.get(name);
+  if (exact !== undefined) return exact.kind === 'file' ? ok(true) : fs.exists(fullPath);
   if (listing.lower.has(name.toLowerCase())) return fs.exists(fullPath);
   return ok(false);
 };
@@ -294,7 +295,7 @@ const resolveOnDiskVideoPathWithListing = async (
 };
 
 export const resolveExistingVideoThumbnails = async (
-  deps: SearchDeps,
+  deps: Pick<SearchDeps, 'fs'>,
   row: CatalogSearchRow,
   online: boolean,
   context: VideoThumbnailProbeContext,
@@ -353,6 +354,12 @@ export const resolveThumbnailPath = async (
   if (!analysis.ok) return analysis;
   if (analysis.value === null) return ok(null);
   const generated = await generateThumbnail(deps, { videoPath: videoPath.value, force: false });
+  if (generated.ok) {
+    deps.folderProbeCache?.invalidateDirectory(deps.fs.dirname(generated.value.thumbnailPath));
+    if (root.value.catalogDirectory !== discovered.value.catalogDirectory) {
+      deps.folderProbeCache?.invalidateArtifactRoot(row.folder.currentPath, row.folder.folderId);
+    }
+  }
   return ok(generated.ok ? generated.value.thumbnailPath : null);
 };
 
@@ -394,6 +401,10 @@ export const resolveGridThumbnailPath = async (
     force: false,
   });
   if (!generated.ok || generated.value.source === null) return ok(null);
+  deps.folderProbeCache?.invalidateDirectory(deps.fs.dirname(generated.value.path));
+  if (root.value.catalogDirectory !== discovered.value.catalogDirectory) {
+    deps.folderProbeCache?.invalidateArtifactRoot(row.folder.currentPath, row.folder.folderId);
+  }
   return ok(generated.value.path);
 };
 
