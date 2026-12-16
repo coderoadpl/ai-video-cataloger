@@ -2,7 +2,7 @@ import { Hono, type Context, type ErrorHandler } from 'hono';
 import { trace } from '@opentelemetry/api';
 import { z } from 'zod';
 
-import { API_ROUTES, looseEnvelopeSchema } from '@core/contract/index.js';
+import { API_ROUTES, catalogLocationsCompactOutputSchema, looseEnvelopeSchema } from '@core/contract/index.js';
 import { appError, err, ok, type AppError, type Result } from '@core/domain/index.js';
 import {
   cancelJob,
@@ -184,6 +184,20 @@ export const handleUnhandledError: ErrorHandler = (error) =>
 
 export const buildApp = (deps: AppDeps): Hono => {
   const facesPairsCache: FacesPairsCache = { revision: null, output: null };
+  let locationsCache: {
+    revision: string;
+    folders: { path: string; online: boolean }[];
+    body: Uint8Array<ArrayBuffer>;
+  } | null = null;
+  let facesPeopleCache: {
+    revision: string;
+    body: Uint8Array<ArrayBuffer>;
+  } | null = null;
+  const storesRevision = (): string | null => {
+    const catalogRev = deps.globalCatalog.stateRevision?.() ?? null;
+    const photosRev = deps.photos.stateRevision?.() ?? null;
+    return catalogRev !== null && photosRev !== null ? `${catalogRev}|${photosRev}` : null;
+  };
   const app = new Hono();
   const tracer = trace.getTracer('ai-video-cataloger');
   let pendingBackupConnect: AbortController | null = null;
@@ -269,8 +283,35 @@ export const buildApp = (deps: AppDeps): Hono => {
     return respond(await folderCatalogRecords(deps, input.value), API_ROUTES.catalogFolder.output);
   });
 
-  app.get(API_ROUTES.catalogLocations.path, async () =>
-    respond(await catalogLocations(deps), API_ROUTES.catalogLocations.output));
+  app.get(API_ROUTES.catalogLocations.path, async () => {
+    const revision = storesRevision();
+    if (revision !== null && locationsCache !== null && locationsCache.revision === revision) {
+      const checks = await Promise.all(locationsCache.folders.map(async (entry) => ({
+        expected: entry.online,
+        actual: await deps.fs.exists(entry.path),
+      })));
+      if (checks.every((check) => check.actual.ok && check.actual.value === check.expected)) {
+        return new Response(locationsCache.body, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
+    const result = await catalogLocations(deps);
+    const response = respond(result, catalogLocationsCompactOutputSchema);
+    if (revision !== null && result.ok && response.status === 200) {
+      const body = new Uint8Array(await response.clone().arrayBuffer());
+      const seen = new Set<string>();
+      const folders: { path: string; online: boolean }[] = [];
+      for (const folder of Object.values(result.value.folders)) {
+        if (seen.has(folder.currentPath)) continue;
+        seen.add(folder.currentPath);
+        folders.push({ path: folder.currentPath, online: folder.online });
+      }
+      locationsCache = { revision, folders, body };
+    }
+    return response;
+  });
 
   app.get(API_ROUTES.libraryFacets.path, async () =>
     respond(await libraryFacets(deps), API_ROUTES.libraryFacets.output));
@@ -842,9 +883,24 @@ export const buildApp = (deps: AppDeps): Hono => {
     return respond(await facesPairs(deps, input.value, facesPairsCache), API_ROUTES.facesPairs.output);
   });
 
-  app.get(API_ROUTES.facesPeople.path, async () =>
-    respond(await facesPeople(deps), API_ROUTES.facesPeople.output),
-  );
+  app.get(API_ROUTES.facesPeople.path, async () => {
+    const revision = storesRevision();
+    if (revision !== null && facesPeopleCache !== null && facesPeopleCache.revision === revision) {
+      const config = await getConfig(deps, { key: 'faces_enabled' });
+      if (config.ok && 'effectiveValue' in config.value && config.value.effectiveValue === 'true') {
+        return new Response(facesPeopleCache.body, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
+    const result = await facesPeople(deps);
+    const response = respond(result, API_ROUTES.facesPeople.output);
+    if (revision !== null && result.ok && response.status === 200) {
+      facesPeopleCache = { revision, body: new Uint8Array(await response.clone().arrayBuffer()) };
+    }
+    return response;
+  });
 
   app.post(API_ROUTES.facesName.path, async (context) => {
     const body = await readBody(context);

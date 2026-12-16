@@ -13,6 +13,7 @@ import {
   canonicalPath,
   compareUtf8Bytes,
   normalizeTagList,
+  normalizeTagName,
   ok,
   photoExtensionSchema,
   rebasePath,
@@ -80,7 +81,7 @@ import {
 import { clearAutoFlush, clearAutoFlushTimer, createAutoFlushState, registerAutoFlushExit, scheduleAutoFlush } from './auto-flush.js';
 import { closeHomeDatabase, ensureHomeDatabase, type HomeDatabaseConnection } from './home-database.js';
 import { CatalogAppError, HomeLock, type CatalogLockFs } from './home-lock.js';
-import { countTerm } from './search-score.js';
+import { prepareRankingTerms, pushTopRanked, sumNormalizedTermCounts } from './search-score.js';
 import { acquireSnapshotLease } from './folder-catalog.js';
 import { checkpointSqlite, snapshotSqlite, withSqliteTransaction, type SqliteClient, type SqliteValue } from './sqlite-client.js';
 import { drizzleSqlite, type SqliteDatabase } from './sqlite-drizzle.js';
@@ -116,6 +117,10 @@ export class SqlitePhotosStore implements PhotosStore {
   private readonly nowMs: () => number;
   private readonly onPersist: () => void;
   private dirtyCount = 0;
+  private connectionEpoch = 0;
+  private writeEpoch = 0;
+  private readonly countCache = new Map<string, number>();
+  private countCacheRevision = '';
   private durabilityErrorCode: AppError['code'] | null = null;
   private lastPersistedAtMs: number;
   private batchDepth = 0;
@@ -154,6 +159,32 @@ export class SqlitePhotosStore implements PhotosStore {
 
   databasePath(): string {
     return this.filePath;
+  }
+
+  stateRevision(): string | null {
+    if (this.state === null || this.state.kind === 'detached') return null;
+    return `${String(this.connectionEpoch)}:${String(this.writeEpoch)}:${String(this.state.client.dataVersion)}`;
+  }
+
+  private stateRevisionOf(client: SqliteClient): string {
+    return `${String(this.connectionEpoch)}:${String(this.writeEpoch)}:${String(client.dataVersion)}`;
+  }
+
+  private cachedCount(client: SqliteClient, key: string, compute: () => number): number {
+    const revision = this.stateRevisionOf(client);
+    if (this.countCacheRevision !== revision) {
+      this.countCache.clear();
+      this.countCacheRevision = revision;
+    }
+    const cached = this.countCache.get(key);
+    if (cached !== undefined) return cached;
+    const computed = compute();
+    if (this.countCache.size >= 64) {
+      const oldest = this.countCache.keys().next().value;
+      if (oldest !== undefined) this.countCache.delete(oldest);
+    }
+    this.countCache.set(key, computed);
+    return computed;
   }
 
   durabilityStatus(): ReturnType<PhotosStore['durabilityStatus']> {
@@ -245,6 +276,7 @@ export class SqlitePhotosStore implements PhotosStore {
       return failure(cause);
     } finally {
       this.batchDepth -= 1;
+      this.writeEpoch += 1;
       if (this.batchDepth === 0 && this.dirtyCount > 0) {
         if (this.checkpointRetryDue()) this.flushCheckpoint({ releaseLock: false });
         else this.scheduleAutoFlush();
@@ -923,6 +955,7 @@ export class SqlitePhotosStore implements PhotosStore {
   }): Promise<Result<PhotoSearchRow[], AppError>> {
     return this.read((_db, client) => {
       if (input.limit === 0) return [];
+      const normalizedTerms = prepareRankingTerms(input.rankingTerms);
       const hiddenClause = photoHiddenWhereClause(input.hidden);
       const matchFrom = `FROM photo_search_documents_fts
           CROSS JOIN photo_search_documents sd ON sd.docid = photo_search_documents_fts.docid
@@ -930,7 +963,7 @@ export class SqlitePhotosStore implements PhotosStore {
       const ranked = collectRankedFingerprints({
         client,
         sql: `SELECT
-            p.fingerprint, p.file_name, COALESCE(sd.tags_text, ''), COALESCE(sd.place, ''), COALESCE(NULLIF(sd.description, ''), '')
+            p.fingerprint, p.file_name, COALESCE(sd.tags_text, ''), COALESCE(sd.place, ''), COALESCE(NULLIF(sd.description, ''), ''), sd.docid
           ${matchFrom}
           WHERE photo_search_documents_fts MATCH $match${hiddenClause}`,
         params: { $match: input.match },
@@ -939,28 +972,29 @@ export class SqlitePhotosStore implements PhotosStore {
           const fileName = stringValue(row[1]);
           return {
             fingerprint: stringValue(row[0]),
+            docid: numberValue(row[5]),
             fileName,
             score: photoSearchScore({
               fileName,
               tagsText: stringValue(row[2]),
               place: stringValue(row[3]),
               description: stringValue(row[4]),
-            }, input.rankingTerms),
+            }, normalizedTerms),
           };
         },
         compare: comparePhotoRankedMatch,
       });
-      const page = ranked.fingerprints.slice(input.offset);
+      const page = ranked.entries.slice(input.offset);
       if (page.length === 0) return [];
-      const placeholders = page.map((_, index) => `$page${String(index)}`);
-      const pageParams = Object.fromEntries(page.map((fingerprint, index) => [`$page${String(index)}`, fingerprint]));
+      const placeholders = page.map((_, index) => `$doc${String(index)}`);
+      const pageParams = Object.fromEntries(page.map((entry, index) => [`$doc${String(index)}`, entry.docid]));
       const result = client.exec(
         `SELECT
             ${PHOTO_COLLECTION_COLUMNS_MATCHED}
           FROM photo_search_documents_fts
           CROSS JOIN photo_search_documents sd ON sd.docid = photo_search_documents_fts.docid
           CROSS JOIN photos p ON p.fingerprint = sd.fingerprint
-          WHERE photo_search_documents_fts MATCH $match AND p.fingerprint IN (${placeholders.join(', ')})`,
+          WHERE photo_search_documents_fts MATCH $match AND photo_search_documents_fts.docid IN (${placeholders.join(', ')})`,
         { $match: input.match, ...pageParams },
       );
       const byFingerprint = new Map((result[0]?.values ?? []).map((row) => {
@@ -968,7 +1002,7 @@ export class SqlitePhotosStore implements PhotosStore {
         return [mapped.fingerprint, mapped];
       }));
       return page
-        .map((fingerprint) => byFingerprint.get(fingerprint))
+        .map((entry) => byFingerprint.get(entry.fingerprint))
         .filter((row): row is PhotoSearchRow => row !== undefined);
     });
   }
@@ -1014,36 +1048,43 @@ export class SqlitePhotosStore implements PhotosStore {
             CROSS JOIN photos p ON p.fingerprint = sd.fingerprint`;
         const matchWhere = `photo_search_documents_fts MATCH $match AND ${[analysedClause, ...clauses].join(' AND ')}`;
         const matchParams = { $match: input.match, ...params };
-        const hydrate = (fingerprints: readonly string[]): PhotoSearchRow[] => {
-          if (fingerprints.length === 0) return [];
-          const placeholders = fingerprints.map((_, index) => `$page${String(index)}`);
+        const hydrateByDocids = (entries: readonly { docid: number; fingerprint: string }[]): PhotoSearchRow[] => {
+          if (entries.length === 0) return [];
+          const placeholders = entries.map((_, index) => `$doc${String(index)}`);
           const pageParams = Object.fromEntries(
-            fingerprints.map((fingerprint, index) => [`$page${String(index)}`, fingerprint]),
+            entries.map((entry, index) => [`$doc${String(index)}`, entry.docid]),
           );
           const hydrated = client.exec(
             `SELECT ${PHOTO_COLLECTION_COLUMNS_MATCHED}
-              ${matchFrom}
-              WHERE photo_search_documents_fts MATCH $match AND p.fingerprint IN (${placeholders.join(', ')})`,
+              FROM photo_search_documents_fts
+              CROSS JOIN photo_search_documents sd ON sd.docid = photo_search_documents_fts.docid
+              CROSS JOIN photos p ON p.fingerprint = sd.fingerprint
+              WHERE photo_search_documents_fts MATCH $match AND photo_search_documents_fts.docid IN (${placeholders.join(', ')})`,
             { $match: input.match, ...pageParams },
           );
           const byFingerprint = new Map((hydrated[0]?.values ?? []).map((row) => {
             const mapped = photoSearchRowFromValues(row, input.rankingTerms).row;
             return [mapped.fingerprint, mapped];
           }));
-          return fingerprints
-            .map((fingerprint) => byFingerprint.get(fingerprint))
+          return entries
+            .map((entry) => byFingerprint.get(entry.fingerprint))
             .filter((row): row is PhotoSearchRow => row !== undefined);
         };
 
         if (input.sort === 'relevance') {
           if (input.limit === 0) {
-            const matchTotal = client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${matchWhere}`, matchParams);
-            return { total: numberValue(matchTotal[0]?.values[0]?.[0]), rows: [] };
+            const total = this.cachedCount(
+              client,
+              `match:${matchWhere}:${JSON.stringify(matchParams)}`,
+              () => numberValue(client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${matchWhere}`, matchParams)[0]?.values[0]?.[0]),
+            );
+            return { total, rows: [] };
           }
+          const normalizedTerms = prepareRankingTerms(input.rankingTerms);
           const ranked = collectRankedFingerprints({
             client,
             sql: `SELECT
-                p.fingerprint, p.file_name, COALESCE(sd.tags_text, ''), COALESCE(sd.place, ''), COALESCE(NULLIF(sd.description, ''), '')
+                p.fingerprint, p.file_name, COALESCE(sd.tags_text, ''), COALESCE(sd.place, ''), COALESCE(NULLIF(sd.description, ''), ''), sd.docid
               ${matchFrom}
               WHERE ${matchWhere}`,
             params: matchParams,
@@ -1052,24 +1093,30 @@ export class SqlitePhotosStore implements PhotosStore {
               const fileName = stringValue(row[1]);
               return {
                 fingerprint: stringValue(row[0]),
+                docid: numberValue(row[5]),
                 fileName,
                 score: photoSearchScore({
                   fileName,
                   tagsText: stringValue(row[2]),
                   place: stringValue(row[3]),
                   description: stringValue(row[4]),
-                }, input.rankingTerms),
+                }, normalizedTerms),
               };
             },
             compare: comparePhotoRankedMatch,
           });
-          return { total: ranked.total, rows: hydrate(ranked.fingerprints.slice(input.offset)) };
+          return { total: ranked.total, rows: hydrateByDocids(ranked.entries.slice(input.offset)) };
         }
 
-        const matchTotal = client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${matchWhere}`, matchParams);
+        const total = this.cachedCount(
+          client,
+          `match:${matchWhere}:${JSON.stringify(matchParams)}`,
+          () => numberValue(client.exec(`SELECT COUNT(*) ${matchFrom} WHERE ${matchWhere}`, matchParams)[0]?.values[0]?.[0]),
+        );
+        if (input.limit === 0) return { total, rows: [] };
         const matchKeyset = anchor === null ? { sql: '', params: {} } : photoCollectionAfterClause(input.sort, anchor);
         const ordered = client.exec(
-          `SELECT p.fingerprint
+          `SELECT sd.docid, p.fingerprint
             ${matchFrom}
             WHERE ${matchWhere}${matchKeyset.sql}
             ORDER BY ${photoCollectionOrderBySql(input.sort)}
@@ -1082,29 +1129,53 @@ export class SqlitePhotosStore implements PhotosStore {
           },
         );
         return {
-          total: numberValue(matchTotal[0]?.values[0]?.[0]),
-          rows: hydrate((ordered[0]?.values ?? []).map((row) => stringValue(row[0]))),
+          total,
+          rows: hydrateByDocids((ordered[0]?.values ?? []).map((row) => ({
+            docid: numberValue(row[0]),
+            fingerprint: stringValue(row[1]),
+          }))),
         };
       }
 
-      const baseFrom = `FROM photos p
-          LEFT JOIN photo_search_documents sd ON sd.fingerprint = p.fingerprint`;
       const where = [analysedClause, ...clauses].join(' AND ');
-      const countResult = client.exec(`SELECT COUNT(*) ${baseFrom} WHERE ${where}`, params);
-      const total = numberValue(countResult[0]?.values[0]?.[0]);
+      const total = this.cachedCount(
+        client,
+        `unmatched:${where}:${JSON.stringify(params)}`,
+        () => numberValue(client.exec(`SELECT COUNT(*) FROM photos p WHERE ${where}`, params)[0]?.values[0]?.[0]),
+      );
+      if (input.limit === 0) return { total, rows: [] };
       const sort = input.sort === 'relevance' ? 'captured_desc' : input.sort;
       const keyset = anchor === null || input.sort === 'relevance'
         ? { sql: '', params: {} }
         : photoCollectionAfterClause(sort, anchor);
-      const result = client.exec(
-        `SELECT ${PHOTO_COLLECTION_COLUMNS_UNMATCHED}
-          ${baseFrom}
+      const ordered = client.exec(
+        `SELECT p.fingerprint
+          FROM photos p
           WHERE ${where}${keyset.sql}
           ORDER BY ${photoCollectionOrderBySql(sort)}
           LIMIT $limit OFFSET $offset`,
         { ...params, ...keyset.params, $limit: input.limit, $offset: keyset.sql === '' ? input.offset : 0 },
       );
-      const rows = (result[0]?.values ?? []).map((row) => photoSearchRowFromValues(row, input.rankingTerms).row);
+      const fingerprints = (ordered[0]?.values ?? []).map((row) => stringValue(row[0]));
+      if (fingerprints.length === 0) return { total, rows: [] };
+      const placeholders = fingerprints.map((_, index) => `$page${String(index)}`);
+      const pageParams = Object.fromEntries(
+        fingerprints.map((fingerprint, index) => [`$page${String(index)}`, fingerprint]),
+      );
+      const hydrated = client.exec(
+        `SELECT ${PHOTO_COLLECTION_COLUMNS_UNMATCHED}
+          FROM photos p
+          LEFT JOIN photo_search_documents sd ON sd.fingerprint = p.fingerprint
+          WHERE p.fingerprint IN (${placeholders.join(', ')})`,
+        pageParams,
+      );
+      const byFingerprint = new Map((hydrated[0]?.values ?? []).map((row) => {
+        const mapped = photoSearchRowFromValues(row, input.rankingTerms).row;
+        return [mapped.fingerprint, mapped];
+      }));
+      const rows = fingerprints
+        .map((fingerprint) => byFingerprint.get(fingerprint))
+        .filter((row): row is PhotoSearchRow => row !== undefined);
       return { total, rows };
     });
   }
@@ -1113,8 +1184,13 @@ export class SqlitePhotosStore implements PhotosStore {
     const unique = [...new Set(terms)].filter((term) => term.length > 0);
     if (unique.length === 0) return ok([]);
     return this.read((_db, client) => {
-      const placeholders = unique.map((_, index) => `$t${String(index)}`);
-      const params = Object.fromEntries(unique.map((term, index) => [`$t${String(index)}`, term]));
+      const lookupTerms = [...new Set(unique.flatMap((term) => {
+        const normalized = normalizeTagName(term);
+        const lowered = term.toLowerCase();
+        return normalized.length > 0 ? [term, lowered, normalized] : [term, lowered];
+      }))];
+      const placeholders = lookupTerms.map((_, index) => `$t${String(index)}`);
+      const params = Object.fromEntries(lookupTerms.map((term, index) => [`$t${String(index)}`, term]));
       const list = placeholders.join(', ');
       const result = client.exec(
         `SELECT t.name AS canonical, a.alias AS alias
@@ -1142,7 +1218,8 @@ export class SqlitePhotosStore implements PhotosStore {
         for (const member of group) members.set(member, group);
       }
       return unique.flatMap((term) => {
-        const group = members.get(term);
+        const normalized = normalizeTagName(term);
+        const group = members.get(term) ?? members.get(term.toLowerCase()) ?? (normalized.length > 0 ? members.get(normalized) : undefined);
         if (group === undefined) return [];
         const equivalents = [...group].filter((member) => member !== term).sort((left, right) => left.localeCompare(right));
         return equivalents.length === 0 ? [] : [{ term, equivalents }];
@@ -1331,6 +1408,7 @@ export class SqlitePhotosStore implements PhotosStore {
       const { db, client } = this.ensureOpen(true);
       const nested = client.isTransaction;
       const value = withSqliteTransaction(client, () => operation(db, client));
+      this.writeEpoch += 1;
       if (!nested) {
         this.dirtyCount += 1;
         if (this.batchDepth === 0 && this.shouldAutoFlush()) this.flushCheckpoint({ releaseLock: false });
@@ -1397,6 +1475,9 @@ export class SqlitePhotosStore implements PhotosStore {
   private close(): void {
     const state = this.state;
     this.state = null;
+    this.connectionEpoch += 1;
+    this.countCache.clear();
+    this.countCacheRevision = '';
     try {
       closeHomeDatabase(state);
     } finally {
@@ -1412,11 +1493,14 @@ export class SqlitePhotosStore implements PhotosStore {
       filePath: this.filePath,
       canPersist,
       connect: connectPhotos,
-      needsMigration: photosNeedMigration,
+      needsMigration: photosNeedReadOnlyMigration,
       migrate: migrateIfNeeded,
     });
     if (connection !== this.state) {
       this.state = connection;
+      this.connectionEpoch += 1;
+      this.countCache.clear();
+      this.countCacheRevision = '';
       registerAutoFlushExit(this.autoFlushState, this.flushOnExit);
     }
     return connection;
@@ -1428,8 +1512,13 @@ const connectPhotos = (client: SqliteClient): PhotosDrizzle => drizzleSqlite(cli
 const PHOTO_COLLECTION_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_photos_collection_hidden_captured_desc ON photos(hidden_at, (captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
   'CREATE INDEX IF NOT EXISTS idx_photos_collection_visible_captured_desc ON photos((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC) WHERE hidden_at IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_photos_collection_visible_captured_asc ON photos((captured_at IS NULL), captured_at ASC, file_name ASC, fingerprint ASC) WHERE hidden_at IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_photos_collection_visible_name_asc ON photos(file_name ASC, fingerprint ASC) WHERE hidden_at IS NULL',
   'CREATE INDEX IF NOT EXISTS idx_photos_collection_only_hidden_captured_desc ON photos((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC) WHERE hidden_at IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS idx_photos_collection_all_captured_desc ON photos((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC)',
+  'CREATE INDEX IF NOT EXISTS idx_photo_file_tags_tag_fp ON photo_file_tags(tag_id, fingerprint, config_id)',
+  'CREATE INDEX IF NOT EXISTS idx_photos_gps_visible ON photos(folder_id) WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND hidden_at IS NULL',
+  'CREATE INDEX IF NOT EXISTS idx_photos_hidden_fingerprint ON photos(fingerprint) WHERE hidden_at IS NOT NULL',
 ] as const;
 
 const missingPhotoCollectionIndexes = (client: SqliteClient): string[] => {
@@ -1438,8 +1527,11 @@ const missingPhotoCollectionIndexes = (client: SqliteClient): string[] => {
   return PHOTO_COLLECTION_INDEXES.filter((statement) => !existing.has(statement.split(' ')[5] ?? ''));
 };
 
+const photosNeedReadOnlyMigration = (client: SqliteClient, version = readSchemaVersion(client)): boolean =>
+  version < PHOTOS_SCHEMA_VERSION || missingPhotoSearchDocuments(client, true).length > 0;
+
 const photosNeedMigration = (client: SqliteClient, version = readSchemaVersion(client)): boolean =>
-  version < PHOTOS_SCHEMA_VERSION || missingPhotoCollectionIndexes(client).length > 0 || missingPhotoSearchDocuments(client, true).length > 0;
+  photosNeedReadOnlyMigration(client, version) || missingPhotoCollectionIndexes(client).length > 0;
 
 const migrateIfNeeded = (client: SqliteClient): void => {
   const version = readSchemaVersion(client);
@@ -2071,9 +2163,15 @@ const photoSearchRowFromValues = (
       proxyState: parseProxyState(stringValue(row[11])),
       missingAt: nullableNumberValue(row[12]),
     },
-    score: photoSearchScore({ fileName, place, tagsText, description: description ?? '' }, rankingTerms),
+    score: photoSearchScore({ fileName, place, tagsText, description: description ?? '' }, prepareRankingTerms(rankingTerms)),
   };
 };
+
+const PHOTO_SELECTED_ANALYSIS_CONFIG_ID_SQL = `COALESCE(
+  (SELECT pa.config_id FROM photo_analyses pa WHERE pa.fingerprint = p.fingerprint AND pa.config_id = p.selected_config_id),
+  (SELECT pa.config_id FROM photo_analyses pa JOIN photo_folders pf ON pf.folder_id = p.folder_id WHERE pa.fingerprint = p.fingerprint AND pa.config_id = pf.default_config_id),
+  (SELECT pa.config_id FROM photo_analyses pa WHERE pa.fingerprint = p.fingerprint ORDER BY pa.created_at DESC, pa.config_id ASC LIMIT 1)
+)`;
 
 const photoTagWhereClauses = (
   tagTermSets: readonly (readonly string[])[],
@@ -2081,12 +2179,28 @@ const photoTagWhereClauses = (
   const clauses: string[] = [];
   const params: Record<string, string> = {};
   tagTermSets.forEach((termSet, setIndex) => {
-    const alternatives = termSet.map((term, termIndex) => {
+    const candidates = [...new Set(termSet.flatMap((term) => {
+      const lowered = term.toLowerCase();
+      const normalized = normalizeTagName(term);
+      return normalized.length > 0 ? [term, lowered, normalized] : [term, lowered];
+    }))];
+    const placeholders = candidates.map((term, termIndex) => {
       const key = `$tag${String(setIndex)}_${String(termIndex)}`;
-      params[key] = `%\n${term}\n%`;
-      return `('\n' || COALESCE(sd.tags_text, '') || '\n') LIKE ${key}`;
+      params[key] = term;
+      return key;
     });
-    if (alternatives.length > 0) clauses.push(`(${alternatives.join(' OR ')})`);
+    if (placeholders.length > 0) {
+      clauses.push(
+        `EXISTS (
+          SELECT 1
+          FROM photo_tags pt
+          JOIN photo_file_tags pft ON pft.tag_id = pt.tag_id
+          WHERE pt.name IN (${placeholders.join(', ')})
+            AND pft.fingerprint = p.fingerprint
+            AND pft.config_id = ${PHOTO_SELECTED_ANALYSIS_CONFIG_ID_SQL}
+        )`,
+      );
+    }
   });
   return { clauses, params };
 };
@@ -2181,6 +2295,7 @@ const photoCollectionAfterClause = (
 
 interface RankedMatch {
   fingerprint: string;
+  docid: number;
   fileName: string;
   score: number;
 }
@@ -2190,21 +2305,6 @@ const comparePhotoRankedMatch = (left: RankedMatch, right: RankedMatch): number 
   || compareUtf8Bytes(left.fileName, right.fileName)
   || compareUtf8Bytes(left.fingerprint, right.fingerprint);
 
-const insertRankedMatch = (
-  matches: RankedMatch[],
-  match: RankedMatch,
-  maxRows: number,
-  compare: (left: RankedMatch, right: RankedMatch) => number,
-): void => {
-  const index = matches.findIndex((current) => compare(match, current) < 0);
-  if (index === -1) {
-    matches.push(match);
-  } else {
-    matches.splice(index, 0, match);
-  }
-  if (matches.length > maxRows) matches.pop();
-};
-
 const collectRankedFingerprints = (input: {
   client: SqliteClient;
   sql: string;
@@ -2212,33 +2312,31 @@ const collectRankedFingerprints = (input: {
   maxRows: number;
   rank: (row: SqliteValue[]) => RankedMatch;
   compare: (left: RankedMatch, right: RankedMatch) => number;
-}): { total: number; fingerprints: string[] } => {
+}): { total: number; entries: { docid: number; fingerprint: string }[] } => {
   const statement = input.client.prepare(input.sql, input.params);
-  const matches: RankedMatch[] = [];
+  const heap: RankedMatch[] = [];
   let total = 0;
   try {
     while (statement.step()) {
       total += 1;
-      if (input.maxRows > 0) insertRankedMatch(matches, input.rank(statement.get()), input.maxRows, input.compare);
+      if (input.maxRows > 0) pushTopRanked(heap, input.rank(statement.get()), input.maxRows, input.compare);
     }
   } finally {
     statement.free();
   }
-  return { total, fingerprints: matches.map((match) => match.fingerprint) };
+  heap.sort(input.compare);
+  return { total, entries: heap.map((match) => ({ docid: match.docid, fingerprint: match.fingerprint })) };
 };
 
 const photoSearchScore = (
   columns: { fileName: string; place: string; tagsText: string; description: string },
-  rankingTerms: readonly string[],
+  normalizedTerms: readonly string[],
 ): number => {
-  let score = 0;
-  for (const term of rankingTerms) {
-    score += countTerm(columns.fileName, term) * 80;
-    score += countTerm(columns.place, term) * 55;
-    score += countTerm(columns.tagsText, term) * 45;
-    score += countTerm(columns.description, term) * 30;
-  }
-  return score;
+  if (normalizedTerms.length === 0) return 0;
+  return sumNormalizedTermCounts(columns.fileName, normalizedTerms) * 80
+    + sumNormalizedTermCounts(columns.place, normalizedTerms) * 55
+    + sumNormalizedTermCounts(columns.tagsText, normalizedTerms) * 45
+    + sumNormalizedTermCounts(columns.description, normalizedTerms) * 30;
 };
 
 const runToRow = (run: PhotoRunRecord): typeof photoRuns.$inferInsert => ({

@@ -41,11 +41,14 @@ export const libraryFacets = async (
   if (!facets.ok) return facets;
   const facetPeople = sortPeopleFacet(facets.value.people);
 
+  const folderChecks = await Promise.all(facets.value.folders.map(async (folder) => ({
+    folder,
+    exists: await deps.fs.exists(folder.currentPath),
+  })));
   const folders: LibraryFacetsOutputFolder[] = [];
-  for (const folder of facets.value.folders) {
-    const exists = await deps.fs.exists(folder.currentPath);
-    if (!exists.ok) return exists;
-    folders.push({ ...folder, online: exists.value });
+  for (const check of folderChecks) {
+    if (!check.exists.ok) return check.exists;
+    folders.push({ ...check.folder, online: check.exists.value });
   }
 
   return ok({

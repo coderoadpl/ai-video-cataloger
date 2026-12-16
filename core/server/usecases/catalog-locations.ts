@@ -50,34 +50,34 @@ export const catalogLocations = async (
   const photoSnapshot = await deps.photos.listPhotoLocations();
   if (!photoSnapshot.ok) return photoSnapshot;
 
+  const uniqueFolderPaths = new Set<string>();
+  for (const row of snapshot.value.rows) uniqueFolderPaths.add(row.folder.currentPath);
+  for (const row of photoSnapshot.value.rows) uniqueFolderPaths.add(row.folder.currentPath);
+  const onlineChecks = await Promise.all([...uniqueFolderPaths].map(async (folderPath) => ({
+    folderPath,
+    exists: await deps.fs.exists(folderPath),
+  })));
   const onlineByFolderPath = new Map<string, boolean>();
-  const resolveOnline = async (folderPath: string): Promise<Result<boolean, AppError>> => {
-    const cached = onlineByFolderPath.get(folderPath);
-    if (cached !== undefined) return ok(cached);
-    const exists = await deps.fs.exists(folderPath);
-    if (!exists.ok) return exists;
-    onlineByFolderPath.set(folderPath, exists.value);
-    return ok(exists.value);
-  };
+  for (const check of onlineChecks) {
+    if (!check.exists.ok) return check.exists;
+    onlineByFolderPath.set(check.folderPath, check.exists.value);
+  }
 
   const locations: CatalogLocation[] = [];
   const folders: Record<string, CatalogLocationFolder> = {};
-  const addFolder = async (folder: { folderId: string; currentPath: string; displayName: string }): Promise<Result<string, AppError>> => {
+  const addFolder = (folder: { folderId: string; currentPath: string; displayName: string }): string => {
     const cached = folders[folder.folderId];
-    if (cached !== undefined) return ok(cached.folderId);
-    const online = await resolveOnline(folder.currentPath);
-    if (!online.ok) return online;
+    if (cached !== undefined) return cached.folderId;
     folders[folder.folderId] = {
       folderId: folder.folderId,
       currentPath: folder.currentPath,
       displayName: folder.displayName,
-      online: online.value,
+      online: onlineByFolderPath.get(folder.currentPath) ?? false,
     };
-    return ok(folder.folderId);
+    return folder.folderId;
   };
   for (const row of snapshot.value.rows) {
-    const folderId = await addFolder(row.folder);
-    if (!folderId.ok) return folderId;
+    const folderId = addFolder(row.folder);
     locations.push({
       fingerprint: row.fingerprint,
       media: 'video',
@@ -87,7 +87,7 @@ export const catalogLocations = async (
       lat: row.lat,
       lon: row.lon,
       missing: row.missing,
-      folderId: folderId.value,
+      folderId,
       source: row.source,
       accuracyM: row.accuracyM,
       intervalKind: row.intervalKind,
@@ -97,8 +97,7 @@ export const catalogLocations = async (
 
   const artifactsRoot = photoArtifactsRoot(deps.fs, deps.photos);
   for (const row of photoSnapshot.value.rows) {
-    const folderId = await addFolder(row.folder);
-    if (!folderId.ok) return folderId;
+    const folderId = addFolder(row.folder);
     locations.push({
       fingerprint: row.fingerprint,
       media: 'photo',
@@ -108,7 +107,7 @@ export const catalogLocations = async (
       lat: row.lat,
       lon: row.lon,
       missing: row.missing,
-      folderId: folderId.value,
+      folderId,
       source: row.source,
       accuracyM: row.accuracyM,
       intervalKind: row.intervalKind,

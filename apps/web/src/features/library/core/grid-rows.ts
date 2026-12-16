@@ -57,22 +57,30 @@ export const visibleRowRange = (
   headerHeight: number,
   rows: readonly LibraryGridRow[],
   overscan = 3,
+  bounds: readonly LibraryRowBound[] = rowBounds(rows, rowHeight, headerHeight),
 ): LibraryVisibleRowRange => {
-  if (rows.length === 0) return { first: 0, last: 0, topOffset: 0, totalHeight: 0 };
+  if (bounds.length === 0) return { first: 0, last: 0, topOffset: 0, totalHeight: 0 };
 
-  const bounds = rowBounds(rows, rowHeight, headerHeight);
   const totalHeight = bounds[bounds.length - 1]?.bottom ?? 0;
 
-  const lastIndex = rows.length - 1;
-  const firstVisibleIndex = bounds.findIndex((bound) => bound.bottom > scrollTop);
-  const firstVisible = firstVisibleIndex === -1 ? lastIndex : firstVisibleIndex;
-
-  const viewportBottom = scrollTop + viewportHeight;
-  let lastVisible = firstVisible;
-  for (let index = firstVisible; index <= lastIndex; index += 1) {
-    lastVisible = index;
-    if ((bounds[index]?.bottom ?? totalHeight) >= viewportBottom) break;
+  const lastIndex = bounds.length - 1;
+  let low = 0;
+  let high = bounds.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((bounds[middle]?.bottom ?? totalHeight) <= scrollTop) low = middle + 1;
+    else high = middle;
   }
+  const firstVisible = Math.min(low, lastIndex);
+  const viewportBottom = scrollTop + viewportHeight;
+  low = firstVisible;
+  high = lastIndex;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((bounds[middle]?.bottom ?? totalHeight) < viewportBottom) low = middle + 1;
+    else high = middle;
+  }
+  const lastVisible = low;
 
   const first = Math.max(0, firstVisible - overscan);
   const last = Math.min(lastIndex, lastVisible + overscan);

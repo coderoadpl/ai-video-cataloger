@@ -3527,6 +3527,38 @@ describe('SqliteGlobalCatalogStore listPeopleForFile', () => {
     });
     expect(empty).toEqual({ ok: true, value: [] });
   });
+
+  it('invalidates stateRevision and cached counts after dispose/reopen and rolled-back withBatch', async () => {
+    const home = await tempHome();
+    const store = createStore({ homeDirectory: home });
+    await store.upsertFolder(folder);
+    await store.upsertFile(file);
+
+    const beforeCounts = await store.counts();
+    const beforeRev = store.stateRevision();
+    expect(beforeCounts.ok && beforeCounts.value.files).toBe(1);
+    expect(beforeRev).not.toBeNull();
+
+    const rolledBack = await store.withBatch(async () => {
+      await store.upsertFile({ ...file, fingerprint: 'fp-rollback', fileName: 'rollback.mp4' });
+      const midCounts = await store.counts();
+      expect(midCounts.ok && midCounts.value.files).toBe(2);
+      throw new Error('force rollback');
+    });
+    expect(rolledBack.ok).toBe(false);
+
+    const afterRollbackRev = store.stateRevision();
+    const afterRollbackCounts = await store.counts();
+    expect(afterRollbackRev).not.toBe(beforeRev);
+    expect(afterRollbackCounts.ok && afterRollbackCounts.value.files).toBe(1);
+
+    expect((await store.dispose()).ok).toBe(true);
+    const afterReopenCounts = await store.counts();
+    const afterReopenRev = store.stateRevision();
+    expect(afterReopenCounts.ok && afterReopenCounts.value.files).toBe(1);
+    expect(afterReopenRev).not.toBeNull();
+    expect(afterReopenRev).not.toBe(afterRollbackRev);
+  });
 });
 
 const lockPath = (home: string): string => path.join(home, '.ai-video-cataloger', 'catalog.lock');

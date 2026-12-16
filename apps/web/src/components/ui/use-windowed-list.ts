@@ -23,40 +23,44 @@ const prefixOffsets = (rowHeights: readonly number[]): number[] => {
   return offsets;
 };
 
-export const windowedRange = ({
-  rowHeights,
-  viewportHeight,
-  scrollTop,
-  overscan,
-}: WindowedRangeInput): WindowedRange => {
-  const count = rowHeights.length;
+const rangeFromOffsets = (
+  offsets: readonly number[],
+  viewportHeight: number,
+  scrollTop: number,
+  overscan: number,
+): WindowedRange => {
+  const count = offsets.length - 1;
   const safeOverscan = Math.max(0, Math.floor(overscan));
-  const offsets = prefixOffsets(rowHeights);
   const totalHeight = offsets[count] ?? 0;
   const safeViewportHeight = Math.max(0, viewportHeight);
   const maxScrollTop = Math.max(0, totalHeight - safeViewportHeight);
   const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
   const viewportBottom = clampedScrollTop + safeViewportHeight;
 
-  let firstVisible = count;
-  for (let index = 0; index < count; index += 1) {
-    if ((offsets[index + 1] ?? 0) > clampedScrollTop) {
-      firstVisible = index;
-      break;
-    }
+  let low = 0;
+  let high = count;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((offsets[middle + 1] ?? 0) <= clampedScrollTop) low = middle + 1;
+    else high = middle;
   }
-  let lastVisible = 0;
-  for (let index = count - 1; index >= 0; index -= 1) {
-    if ((offsets[index] ?? 0) < viewportBottom) {
-      lastVisible = index + 1;
-      break;
-    }
+  const firstVisible = low;
+  low = 0;
+  high = count;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((offsets[middle] ?? 0) < viewportBottom) low = middle + 1;
+    else high = middle;
   }
+  const lastVisible = low;
 
   const start = Math.max(0, Math.min(firstVisible - safeOverscan, count));
   const end = Math.min(count, Math.max(lastVisible + safeOverscan, start));
   return { start, end, offsetTop: offsets[start] ?? 0, totalHeight };
 };
+
+export const windowedRange = ({ rowHeights, viewportHeight, scrollTop, overscan }: WindowedRangeInput): WindowedRange =>
+  rangeFromOffsets(prefixOffsets(rowHeights), viewportHeight, scrollTop, overscan);
 
 export const useWindowedList = (rowHeights: readonly number[], overscan = 6) => {
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -82,9 +86,10 @@ export const useWindowedList = (rowHeights: readonly number[], overscan = 6) => 
     setViewportHeight(event.currentTarget.clientHeight);
   }, []);
 
+  const offsets = useMemo(() => prefixOffsets(rowHeights), [rowHeights]);
   const range = useMemo(
-    () => windowedRange({ rowHeights, viewportHeight, scrollTop, overscan }),
-    [rowHeights, overscan, scrollTop, viewportHeight],
+    () => rangeFromOffsets(offsets, viewportHeight, scrollTop, overscan),
+    [offsets, overscan, scrollTop, viewportHeight],
   );
   return { range, onScroll, containerRef };
 };

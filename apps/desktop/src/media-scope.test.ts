@@ -70,6 +70,47 @@ describe('resolveScopedImage', () => {
     expect(await resolveScopedImage(linkPath, root)).toBeNull();
   });
 
+  it('rechecks requested symlinks and child grants even when the canonical root is warm', async () => {
+    const root = await tempRoot();
+    const outside = await tempRoot();
+    const insideImage = path.join(root, 'allowed', 'image.jpg');
+    const outsideImage = path.join(outside, 'image.jpg');
+    const linkPath = path.join(root, 'linked.jpg');
+    await mkdir(path.dirname(insideImage));
+    await writeFile(insideImage, 'image');
+    await writeFile(outsideImage, 'outside');
+    await symlink(insideImage, linkPath);
+    expect(await resolveScopedImage(linkPath, root)).toBe(await realpath(insideImage));
+    await rm(linkPath);
+    await symlink(outsideImage, linkPath);
+    expect(await resolveScopedImage(linkPath, root)).toBeNull();
+    const roots = [{ path: root, allowedChildren: new Set(['allowed']) }];
+    expect(await resolveScopedImage(insideImage, null, undefined, roots)).toBe(await realpath(insideImage));
+    roots[0]?.allowedChildren.clear();
+    expect(await resolveScopedImage(insideImage, null, undefined, roots)).toBeNull();
+  });
+
+  it('revokes the previous target and admits the new target immediately when a symlinked root is retargeted', async () => {
+    const holder = await tempRoot();
+    const targetA = await tempRoot();
+    const targetB = await tempRoot();
+    const imageA = path.join(targetA, 'a.jpg');
+    const imageB = path.join(targetB, 'b.jpg');
+    const symlinkedRoot = path.join(holder, 'active-root');
+    await writeFile(imageA, 'image-a', 'utf8');
+    await writeFile(imageB, 'image-b', 'utf8');
+    await symlink(targetA, symlinkedRoot);
+
+    expect(await resolveScopedImage(imageA, symlinkedRoot)).toBe(await realpath(imageA));
+    expect(await resolveScopedImage(imageB, symlinkedRoot)).toBeNull();
+
+    await rm(symlinkedRoot);
+    await symlink(targetB, symlinkedRoot);
+
+    expect(await resolveScopedImage(imageA, symlinkedRoot)).toBeNull();
+    expect(await resolveScopedImage(imageB, symlinkedRoot)).toBe(await realpath(imageB));
+  });
+
   it('allows images inside an extra faces scope', async () => {
     const root = await tempRoot();
     const facesRoot = await tempRoot();

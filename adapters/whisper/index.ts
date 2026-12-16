@@ -322,6 +322,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
   private readonly onProgress: ((progress: WhisperDownloadProgress) => void) | undefined;
   private readonly urlForModel: (model: WhisperModelName) => string;
   private readonly warn: (message: string) => void;
+  private readonly artifactShaCache = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; dev: number; sha256: string }>();
 
   constructor(options: WhisperModelDownloaderOptions = {}) {
     this.homeDirectory = options.homeDirectory ?? homedir();
@@ -433,7 +434,26 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
           remedy: 'Run: ai-video-cataloger models faces install --force',
         });
       }
-      const actualSha256 = createHash('sha256').update(await readFile(artifactPath)).digest('hex');
+      const cached = this.artifactShaCache.get(artifactPath);
+      const cacheHit = cached !== undefined
+        && cached.size === stats.size
+        && cached.mtimeMs === stats.mtimeMs
+        && cached.ctimeMs === stats.ctimeMs
+        && cached.ino === stats.ino
+        && cached.dev === stats.dev;
+      const actualSha256 = cacheHit
+        ? cached.sha256
+        : createHash('sha256').update(await readFile(artifactPath)).digest('hex');
+      if (!cacheHit) {
+        this.artifactShaCache.set(artifactPath, {
+          size: stats.size,
+          mtimeMs: stats.mtimeMs,
+          ctimeMs: stats.ctimeMs,
+          ino: stats.ino,
+          dev: stats.dev,
+          sha256: actualSha256,
+        });
+      }
       if (actualSha256 !== artifact.sha256) {
         return ok({
           downloaded: true,
@@ -479,6 +499,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
       const written = await this.streamVerifiedArtifactTempFile(artifact, response, tempPath, options.onProgress);
       if (!written.ok) return written;
       await rm(artifactPath, { force: true });
+      this.artifactShaCache.delete(artifactPath);
       await rename(tempPath, artifactPath);
       return ok({ artifactId: artifact.id, path: artifactPath, downloaded: true, skipped: false, sizeBytes: written.value.sizeBytes });
     } catch (cause) {

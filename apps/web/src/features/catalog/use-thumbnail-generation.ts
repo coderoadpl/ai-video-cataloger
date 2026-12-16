@@ -17,14 +17,17 @@ const parentFolder = (path: string): string => {
   return separator <= 0 ? path : path.slice(0, separator);
 };
 
-const withThumbnail = (
+const THUMBNAIL_CONCURRENCY = 4;
+const THUMBNAIL_BATCH_SIZE = 16;
+
+const withThumbnails = (
   videos: readonly CatalogVideo[],
-  videoPath: string,
-  thumbnailPath: string,
-): CatalogVideo[] =>
-  videos.map((entry) => entry.path === videoPath
-    ? { ...entry, artifacts: { ...entry.artifacts, thumbnailPath, thumbnailMtime: Date.now() } }
-    : entry);
+  thumbnails: ReadonlyMap<string, string>,
+): CatalogVideo[] => videos.map((entry) => {
+  const thumbnailPath = thumbnails.get(entry.path);
+  return thumbnailPath === undefined ? entry
+    : { ...entry, artifacts: { ...entry.artifacts, thumbnailPath, thumbnailMtime: Date.now() } };
+});
 
 // A read-only folder keeps its thumbnails in the home mirror, which the first analysis of the
 // session creates: an attempt made before that has nowhere to write, so a completed analysis earns
@@ -50,10 +53,14 @@ export const useThumbnailGeneration = (
   const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(EMPTY_SET);
   const attemptedRef = useRef<Map<string, string>>(new Map());
   const runIdRef = useRef(0);
+  const scopeRef = useRef(0);
+  const drainRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
+    scopeRef.current += 1;
     attemptedRef.current = new Map();
     setFailedPaths(EMPTY_SET);
+    return () => { scopeRef.current += 1; };
   }, [folder]);
 
   useEffect(() => {
@@ -71,41 +78,57 @@ export const useThumbnailGeneration = (
     let cancelled = false;
     setIsGenerating(true);
 
-    void (async () => {
+    const scope = scopeRef.current;
+    drainRef.current = drainRef.current.then(async () => {
       const failures: string[] = [];
       const recoveries: string[] = [];
-      await Promise.all(missing.map(async (video, index) => {
-        if (cancelled || runId !== runIdRef.current) return;
-        attemptedRef.current.set(video.path, attemptPhase(video));
-        try {
-          const result = await runThumbnail({
-            videoPath: video.path,
-            force: false,
-            priority: priority === 'viewport-first' && index < FOREGROUND_THUMBNAIL_COUNT
-              ? 'foreground'
-              : 'background',
-          });
-          if (result.generated || result.skipped) {
-            recoveries.push(video.path);
-            for (const cached of [true, false]) {
-              const queryKey = actions.scan({ folder, cached }).queryKey;
-              queryClient.setQueryData<ScanOutput>(queryKey, (current) => current === undefined
-                ? undefined
-                : { ...current, videos: withThumbnail(current.videos, video.path, result.thumbnailPath) });
-            }
-            // Sub-folder rows are served by the tree-folder query for their own folder, never by the
-            // scan of the opened root this hook is given, so patching only the latter leaves them grey.
-            const treeKey = actions.catalogTreeFolder({ folder: parentFolder(video.path) }).queryKey;
-            queryClient.setQueryData<TreeFolderOutput>(treeKey, (current) => current === undefined
-              ? undefined
-              : { videos: withThumbnail(current.videos, video.path, result.thumbnailPath) });
-          } else failures.push(video.path);
-        } catch {
-          failures.push(video.path);
+      const completed = new Map<string, string>();
+      let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      const flush = (): void => {
+        if (flushTimer !== null) clearTimeout(flushTimer);
+        flushTimer = null;
+        if (completed.size === 0) return;
+        const thumbnails = new Map(completed);
+        completed.clear();
+        for (const cached of [true, false]) {
+          queryClient.setQueryData<ScanOutput>(actions.scan({ folder, cached }).queryKey, (current) => current === undefined
+            ? undefined : { ...current, videos: withThumbnails(current.videos, thumbnails) });
         }
-      }));
-      if (cancelled || runId !== runIdRef.current) return;
-      if (failures.length > 0 || recoveries.length > 0) {
+        const folders = new Set([...thumbnails.keys()].map(parentFolder));
+        for (const treeFolder of folders) {
+          queryClient.setQueryData<TreeFolderOutput>(actions.catalogTreeFolder({ folder: treeFolder }).queryKey,
+            (current) => current === undefined ? undefined : { videos: withThumbnails(current.videos, thumbnails) });
+        }
+      };
+      let cursor = 0;
+      const worker = async (): Promise<void> => {
+        while (!cancelled && runId === runIdRef.current) {
+          const index = cursor;
+          cursor += 1;
+          const video = missing[index];
+          if (video === undefined) return;
+          if (attemptedRef.current.get(video.path) === attemptPhase(video)) continue;
+          attemptedRef.current.set(video.path, attemptPhase(video));
+          try {
+            const result = await runThumbnail({
+              videoPath: video.path,
+              force: false,
+              priority: priority === 'viewport-first' && index < FOREGROUND_THUMBNAIL_COUNT ? 'foreground' : 'background',
+            });
+            if (result.generated || result.skipped) {
+              recoveries.push(video.path);
+              completed.set(video.path, result.thumbnailPath);
+              if (completed.size >= THUMBNAIL_BATCH_SIZE) flush();
+              else flushTimer ??= setTimeout(flush, 50);
+            } else failures.push(video.path);
+          } catch {
+            failures.push(video.path);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: THUMBNAIL_CONCURRENCY }, worker));
+      flush();
+      if (scope === scopeRef.current && (failures.length > 0 || recoveries.length > 0)) {
         setFailedPaths((current) => {
           const next = new Set(current);
           for (const path of recoveries) next.delete(path);
@@ -113,8 +136,8 @@ export const useThumbnailGeneration = (
           return next;
         });
       }
-      setIsGenerating(false);
-    })();
+      if (!cancelled && runId === runIdRef.current) setIsGenerating(false);
+    }).catch(() => undefined);
 
     return () => {
       cancelled = true;

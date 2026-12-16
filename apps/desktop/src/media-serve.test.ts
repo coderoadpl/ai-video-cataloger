@@ -60,6 +60,29 @@ describe('parseRange', () => {
 });
 
 describe('serveFile', () => {
+  it.each(['jpg', 'jpeg', 'png', 'webp'])('serves small %s images with private caching and intact range support', async (extension) => {
+    const filePath = await tempFile(`thumb.${extension}`, Buffer.from('abcdefghij'));
+    const full = await serveFile(filePath, null);
+    expect(full.headers.get('Cache-Control')).toBe('private, max-age=300');
+    expect(full.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(full.headers.get('Content-Length')).toBe('10');
+    expect(await full.text()).toBe('abcdefghij');
+    const partial = await serveFile(filePath, 'bytes=2-5');
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get('Content-Range')).toBe('bytes 2-5/10');
+    expect(await partial.text()).toBe('cdef');
+    const head = await serveFile(filePath, null, 'HEAD');
+    expect(head.body).toBeNull();
+    expect(head.headers.get('Cache-Control')).toBe('private, max-age=300');
+  });
+
+  it('streams images above the small-image limit without truncation', async () => {
+    const bytes = Buffer.alloc(512 * 1024 + 1, 42);
+    const filePath = await tempFile('large.png', bytes);
+    const response = await serveFile(filePath, null);
+    expect(Buffer.from(await response.arrayBuffer()).equals(bytes)).toBe(true);
+  });
+
   it('serves the full body with 200 and Accept-Ranges when no range is requested', async () => {
     const filePath = await tempFile('clip.mp4', Buffer.from('abcdefghij'));
 

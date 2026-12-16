@@ -9,28 +9,46 @@ export interface CatalogVideoRegistry {
 }
 
 export const useCatalogVideoRegistry = (): CatalogVideoRegistry => {
-  const [videosByKey, setVideosByKey] = useState<ReadonlyMap<string, CatalogVideo>>(() => new Map());
+  const [registry, setRegistry] = useState(() => ({
+    videosByKey: new Map<string, CatalogVideo>(),
+    keysByHash: new Map<string, ReadonlySet<string>>(),
+  }));
+  const videosByKey = registry.videosByKey;
   const register = useCallback((videos: readonly CatalogVideo[]) => {
     if (videos.length === 0) return;
-    setVideosByKey((current) => {
-      let next: Map<string, CatalogVideo> | null = null;
-      for (const video of videos) {
-        const key = keyOf(video);
-        if (current.get(key) === video) continue;
-        next ??= new Map(current);
-        next.set(key, video);
-      }
-      if (next === null) return current;
+    setRegistry((current) => {
+      if (videos.every((video) => current.videosByKey.get(keyOf(video)) === video)) return current;
+      const next = new Map(current.videosByKey);
+      const keysByHash = new Map(current.keysByHash);
+      const changedHashes = new Map<string, Set<string>>();
+      const keysFor = (hash: string): Set<string> => {
+        const changed = changedHashes.get(hash);
+        if (changed !== undefined) return changed;
+        const keys = new Set(keysByHash.get(hash));
+        changedHashes.set(hash, keys);
+        keysByHash.set(hash, keys);
+        return keys;
+      };
       const freshKeys = new Set(videos.map(keyOf));
       for (const video of videos) {
-        if (video.contentHash === null) continue;
-        for (const [existingKey, existingVideo] of next) {
-          if (existingKey === keyOf(video)) continue;
-          if (freshKeys.has(existingKey)) continue;
-          if (existingVideo.contentHash === video.contentHash) next.delete(existingKey);
+        const key = keyOf(video);
+        const previousHash = next.get(key)?.contentHash;
+        if (previousHash != null && previousHash !== video.contentHash) keysFor(previousHash).delete(key);
+        next.set(key, video);
+        if (video.contentHash !== null) keysFor(video.contentHash).add(key);
+      }
+      for (const hash of new Set(videos.flatMap((video) => video.contentHash === null ? [] : [video.contentHash]))) {
+        const keys = keysFor(hash);
+        for (const key of keys) {
+          if (freshKeys.has(key)) continue;
+          next.delete(key);
+          keys.delete(key);
         }
       }
-      return next;
+      for (const [hash, keys] of changedHashes) {
+        if (keys.size === 0) keysByHash.delete(hash);
+      }
+      return { videosByKey: next, keysByHash };
     });
   }, []);
   const lookup = useCallback((key: string) => videosByKey.get(key) ?? null, [videosByKey]);

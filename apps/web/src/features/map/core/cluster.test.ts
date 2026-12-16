@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildSpatialIndex, visibleClusters, type LocatedItem } from './cluster.js';
+import { buildSpatialIndex, visibleClusters, type LocatedItem, type SpatialIndex } from './cluster.js';
 import { fitViewport, project, unitBounds, zoomViewport } from './projection.js';
 
 const baseViewport = { width: 800, height: 600, scale: 512, centerX: 0.5, centerY: 0.5 };
@@ -8,7 +8,39 @@ const baseViewport = { width: 800, height: 600, scale: 512, centerX: 0.5, center
 const clusterItems = (items: readonly LocatedItem[], viewport: typeof baseViewport) =>
   visibleClusters(buildSpatialIndex(items), viewport);
 
+const sortedSpatialIndex = (points: { item: LocatedItem; x: number; y: number }[], depth = 0): SpatialIndex => {
+  if (points.length === 0) return null;
+  const axis = depth % 2 === 0 ? 'x' : 'y';
+  points.sort((left, right) => left[axis] - right[axis]);
+  const middle = Math.floor(points.length / 2);
+  const point = points[middle];
+  if (point === undefined) return null;
+  const left = sortedSpatialIndex(points.slice(0, middle), depth + 1);
+  const right = sortedSpatialIndex(points.slice(middle + 1), depth + 1);
+  return {
+    point, left, right,
+    minX: Math.min(point.x, left?.minX ?? point.x, right?.minX ?? point.x),
+    maxX: Math.max(point.x, left?.maxX ?? point.x, right?.maxX ?? point.x),
+    minY: Math.min(point.y, left?.minY ?? point.y, right?.minY ?? point.y),
+    maxY: Math.max(point.y, left?.maxY ?? point.y, right?.maxY ?? point.y),
+  };
+};
+
 describe('visibleClusters', () => {
+  it('preserves stable-sort traversal, item order and centroids including tied axes', () => {
+    const items = Array.from({ length: 1_003 }, (_, index) => ({
+      id: `item-${index}`, lon: ((index * 47) % 17) * 10 - 80, lat: ((index * 31) % 13) * 10 - 60,
+    }));
+    const legacy = sortedSpatialIndex(items.map((item) => ({ item, ...project(item) })));
+    const index = buildSpatialIndex(items);
+    for (const scale of [128, 512, 2048]) {
+      for (const centerX of [0.2, 0.5, 0.8]) {
+        const viewport = { ...baseViewport, scale, centerX };
+        expect(visibleClusters(index, viewport)).toEqual(visibleClusters(legacy, viewport));
+      }
+    }
+  });
+
   it('merges two nearby points into one cluster at their centroid', () => {
     const items: LocatedItem[] = [
       { id: 'a', lon: 0, lat: 0 },

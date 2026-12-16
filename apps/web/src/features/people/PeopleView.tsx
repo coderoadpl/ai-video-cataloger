@@ -66,6 +66,7 @@ import {
 } from './core/index.js';
 import { PairReview } from './PairReview.js';
 import { PeopleHeaderActions } from './PeopleHeaderActions.js';
+import { PeopleGrid } from './PeopleGrid.js';
 import { type FacePerson, type FacesReclusterReport, usePeople } from './use-people.js';
 import { usePeoplePairs } from './use-people-pairs.js';
 
@@ -169,6 +170,24 @@ export const PeopleView = ({
     setFoldedOpen(false);
     writeStorageItem('local', PEOPLE_MIN_OBSERVATIONS_KEY, String(next));
   };
+
+  const selectedIds: ReadonlySet<string> = useMemo(() => new Set(people.selectedPersonIds), [people.selectedPersonIds]);
+  const renamePerson = useCallback((person: FacePerson) => {
+    setRename({ person, value: personLabel(dictionary, person) });
+  }, [dictionary]);
+  const openPersonCollection = useCallback((person: FacePerson) => {
+    onOpenInCollection(person.personId, personLabel(dictionary, person), media);
+  }, [dictionary, media, onOpenInCollection]);
+  const previewPerson = useCallback((person: FacePerson) => {
+    setOpenPerson({ personId: person.personId, label: personLabel(dictionary, person) });
+  }, [dictionary]);
+  const hidePersonFiles = useCallback((person: FacePerson) => {
+    setLibraryAction({ kind: 'hide', personId: person.personId, name: personLabel(dictionary, person), skipSharedWithOtherPeople: false });
+  }, [dictionary]);
+  const trashPersonFiles = useCallback((person: FacePerson) => {
+    setTrashChecked(false);
+    setLibraryAction({ kind: 'trash', personId: person.personId, name: personLabel(dictionary, person), skipSharedWithOtherPeople: true });
+  }, [dictionary]);
 
   const peopleById = useMemo(
     () => new Map(people.people.map((person) => [person.personId, person])),
@@ -490,15 +509,8 @@ export const PeopleView = ({
             groupTestId="people-media-filter"
             optionTestIdPrefix="people-media"
           />
-          <Box
-            sx={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
-              gap: 1.5,
-            }}
-            data-testid="people-grid"
-          >
-            {gridPeople.map((person) => {
+          <PeopleGrid>
+            {[...gridPeople.map((person) => {
               const name = personLabel(dictionary, person);
               return (
                 <PersonCard
@@ -507,41 +519,28 @@ export const PeopleView = ({
                   name={name}
                   media={media}
                   fallbackGlyph={person.displayName === null ? String(person.fallbackIndex + 1) : name.charAt(0)}
-                  selected={people.selectedPersonIds.includes(person.personId)}
+                  selected={selectedIds.has(person.personId)}
                   disabled={people.isBusy}
                   mutationsDisabled={mutationsBlocked}
                   lockReason={lockReason}
-                  onToggle={() => people.toggleSelected(person.personId)}
-                  onRename={() => setRename({ person, value: name })}
-                  onForget={() => setForgetTarget(person)}
-                  onOpenInCollection={() => onOpenInCollection(person.personId, name, media)}
-                  onPreviewFiles={() => setOpenPerson({ personId: person.personId, label: name })}
-                  onHidePersonFiles={() => setLibraryAction({
-                    kind: 'hide',
-                    personId: person.personId,
-                    name,
-                    skipSharedWithOtherPeople: false,
-                  })}
-                  onTrashPersonFiles={() => {
-                    setTrashChecked(false);
-                    setLibraryAction({
-                      kind: 'trash',
-                      personId: person.personId,
-                      name,
-                      skipSharedWithOtherPeople: true,
-                    });
-                  }}
+                  onToggle={people.toggleSelected}
+                  onRename={renamePerson}
+                  onForget={setForgetTarget}
+                  onOpenInCollection={openPersonCollection}
+                  onPreviewFiles={previewPerson}
+                  onHidePersonFiles={hidePersonFiles}
+                  onTrashPersonFiles={trashPersonFiles}
                 />
               );
-            })}
-            {foldedOpen || foldedPeople.length === 0 ? null : (
+            }), foldedOpen || foldedPeople.length === 0 ? null : (
               <OtherPeopleTile
+                key="other-people"
                 peopleCount={foldedPeople.length}
                 observationCount={foldedObservationCount}
                 onClick={() => setFoldedOpen(true)}
               />
-            )}
-          </Box>
+            )]}
+          </PeopleGrid>
           {mediumEmpty ? (
             <EmptyState
               testId="people-media-empty"
@@ -942,13 +941,13 @@ interface PersonCardProps {
   disabled: boolean;
   mutationsDisabled: boolean;
   lockReason: string | undefined;
-  onToggle: () => void;
-  onRename: () => void;
-  onForget: () => void;
-  onOpenInCollection: () => void;
-  onPreviewFiles: () => void;
-  onHidePersonFiles: () => void;
-  onTrashPersonFiles: () => void;
+  onToggle: (personId: string) => void;
+  onRename: (person: FacePerson) => void;
+  onForget: (person: FacePerson) => void;
+  onOpenInCollection: (person: FacePerson) => void;
+  onPreviewFiles: (person: FacePerson) => void;
+  onHidePersonFiles: (person: FacePerson) => void;
+  onTrashPersonFiles: (person: FacePerson) => void;
 }
 
 const PersonCardView = ({
@@ -997,7 +996,7 @@ const PersonCardView = ({
       <ButtonBase
         data-testid="people-card-media"
         aria-label={dictionary.people.previewFiles}
-        onClick={onPreviewFiles}
+        onClick={() => onPreviewFiles(person)}
         sx={{ width: '100%', height: '100%', display: 'block' }}
       >
         {cropUrl === null ? (
@@ -1020,7 +1019,7 @@ const PersonCardView = ({
       <Checkbox
         checked={selected}
         disabled={disabled}
-        onChange={onToggle}
+        onChange={() => onToggle(person.personId)}
         slotProps={{ input: { 'aria-label': dictionary.people.selectPerson(name) } }}
         sx={{
           position: 'absolute',
@@ -1046,7 +1045,7 @@ const PersonCardView = ({
       </IconButton>
       <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
         <MenuItem
-          onClick={() => { setMenuAnchor(null); onRename(); }}
+          onClick={() => { setMenuAnchor(null); onRename(person); }}
           disabled={disabled || mutationsDisabled}
           title={lockReason}
           data-testid="people-rename"
@@ -1054,7 +1053,7 @@ const PersonCardView = ({
           {dictionary.people.rename}
         </MenuItem>
         <MenuItem
-          onClick={() => { setMenuAnchor(null); onForget(); }}
+          onClick={() => { setMenuAnchor(null); onForget(person); }}
           disabled={disabled || mutationsDisabled}
           title={lockReason}
           data-testid="people-forget"
@@ -1063,13 +1062,13 @@ const PersonCardView = ({
           {dictionary.people.delete}
         </MenuItem>
         <MenuItem
-          onClick={() => { setMenuAnchor(null); onOpenInCollection(); }}
+          onClick={() => { setMenuAnchor(null); onOpenInCollection(person); }}
           data-testid="people-search-library"
         >
           {dictionary.people.searchInLibrary}
         </MenuItem>
         <MenuItem
-          onClick={() => { setMenuAnchor(null); onHidePersonFiles(); }}
+          onClick={() => { setMenuAnchor(null); onHidePersonFiles(person); }}
           disabled={disabled || mutationsDisabled}
           title={lockReason}
           data-testid="people-hide-files"
@@ -1077,7 +1076,7 @@ const PersonCardView = ({
           {dictionary.people.hidePersonFiles}
         </MenuItem>
         <MenuItem
-          onClick={() => { setMenuAnchor(null); onTrashPersonFiles(); }}
+          onClick={() => { setMenuAnchor(null); onTrashPersonFiles(person); }}
           disabled={disabled || mutationsDisabled}
           title={lockReason}
           data-testid="people-trash-files"
@@ -1102,7 +1101,7 @@ const PersonCardView = ({
         font: 'inherit',
         textAlign: 'left',
       }}
-      onClick={onOpenInCollection}
+      onClick={() => onOpenInCollection(person)}
       data-testid="people-card-body"
     >
       <Typography variant="subtitle2" noWrap title={name}>{name}</Typography>
