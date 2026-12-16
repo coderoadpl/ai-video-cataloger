@@ -14,11 +14,16 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+## [0.6.46] - 2026-12-16
+
 ### Changed
 
-- Media protocol scope checks now pre-filter catalog roots lexically and reuse resolved file sizes, avoiding repeated network `realpath`/`stat` walks across unrelated catalog folders while keeping live symlink containment checks.
-- Library collection, search, facets and map location endpoints share a mount-aware, parent-directory-batched folder and thumbnail probe cache that invalidates on writes and watcher events, cutting redundant SMB/network metadata round-trips.
-- Added automated NAS-scale latency and filesystem syscall budget tests covering 500 network folders, 1,000+ media roots and optional 90k-media scale runs (`pnpm run bench:nas`).
+- Media protocol scope checks now pre-filter catalog roots lexically and reuse resolved file sizes, avoiding repeated network `realpath`/`stat` walks across unrelated catalog folders while keeping live symlink containment checks
+  ([`c5b3b04`](https://github.com/coderoadpl/ai-video-cataloger/commit/c5b3b041f7267b360d27fd8bee5267e52eae4ff2)).
+- Library collection, search, facets and map location endpoints share a mount-aware, parent-directory-batched folder and thumbnail probe cache that invalidates on writes and watcher events, cutting redundant SMB/network metadata round-trips
+  ([`c5b3b04`](https://github.com/coderoadpl/ai-video-cataloger/commit/c5b3b041f7267b360d27fd8bee5267e52eae4ff2)).
+- Added automated NAS-scale latency and filesystem syscall budget tests covering 500 network folders, 1,000+ media roots and optional 90k-media scale runs (`pnpm run bench:nas`)
+  ([`c5b3b04`](https://github.com/coderoadpl/ai-video-cataloger/commit/c5b3b041f7267b360d27fd8bee5267e52eae4ff2)).
 
 ## [0.6.45] - 2026-12-16
 
