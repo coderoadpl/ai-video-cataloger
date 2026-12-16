@@ -984,6 +984,8 @@ export interface Dictionary {
     subtitle: string;
     countHeader: (shown: number, total: number) => string;
     searchPlaceholder: string;
+    broadSearch: string;
+    broadSearchTooltip: string;
     recentSearches: string;
     topTags: string;
     removeRecentSearch: (label: string) => string;
@@ -2188,6 +2190,8 @@ export const en: Dictionary = {
       ? `${total} ${total === 1 ? 'file' : 'files'}`
       : `${shown} of ${total} ${total === 1 ? 'file' : 'files'}`,
     searchPlaceholder: 'Search the library…',
+    broadSearch: 'Broad search',
+    broadSearchTooltip: 'Also matches prefixes of longer words — e.g. "car" also matches "caravan" and "carpet".',
     recentSearches: 'Recent searches',
     topTags: 'Top tags',
     removeRecentSearch: (label: string) => `Remove ${label}`,
@@ -3410,6 +3414,8 @@ export const pl: Dictionary = {
       ? `${total} ${plPlural(total, 'plik', 'pliki', 'plików')}`
       : `${shown} z ${total} ${plPlural(total, 'pliku', 'plików', 'plików')}`,
     searchPlaceholder: 'Szukaj w bibliotece…',
+    broadSearch: 'Szukaj szeroko',
+    broadSearchTooltip: 'Dopasowuje także początki dłuższych słów — np. „koń” znajdzie „konie” i „konny”, ale też „konferencja”.',
     recentSearches: 'Ostatnie wyszukiwania',
     topTags: 'Najczęstsze tagi',
     removeRecentSearch: (label: string) => `Usuń ${label}`,

@@ -908,6 +908,7 @@ export const photosSearchResultSchema = z.object({
 
 export const photosSearchInputSchema = z.object({
   query: z.string().min(1),
+  broad: queryBoolean,
   hidden: hiddenScopeSchema.default('exclude'),
   limit: queryInteger(50, 1, 200),
   offset: queryInteger(0, 0, 100_000),
@@ -1955,6 +1956,7 @@ export const SEARCH_SORTS = ['relevance', 'captured_desc', 'captured_asc', 'name
 
 export const searchInputSchema = z.object({
   query: z.string().min(1).optional(),
+  broad: queryBoolean,
   tags: csvList.default([]),
   people: csvList.default([]),
   place: z.string().min(1).optional(),
@@ -2063,6 +2065,7 @@ export const collectionItemSchema = z.discriminatedUnion('media', [
 
 export const collectionInputSchema = z.object({
   query: z.string().min(1).optional(),
+  broad: queryBoolean,
   tags: csvList.default([]),
   people: csvList.default([]),
   place: z.string().min(1).optional(),

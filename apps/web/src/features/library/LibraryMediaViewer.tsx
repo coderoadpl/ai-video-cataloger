@@ -52,7 +52,7 @@ export const LibraryMediaViewer = ({
           {dictionary.library.openInAnalysis}
         </Button>
       )}
-      stage={item.media === 'video' ? <LibraryVideoStage item={item} /> : <LibraryPhotoStage item={item} />}
+      stage={item.media === 'video' ? <LibraryVideoStage item={item} /> : <LibraryPhotoStage key={item.fingerprint} item={item} />}
       side={(
         <Box
           data-testid="library-media-viewer-details"

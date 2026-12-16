@@ -607,7 +607,10 @@ export class SqlitePhotosStore implements PhotosStore {
             p.place_name, p.place_region, p.place_country, p.place_country_code, p.place_distance_m, p.place_dataset
           FROM photos p
           JOIN photo_folders f ON f.folder_id = p.folder_id
-          WHERE p.hidden_at IS NULL AND p.gps_lat IS NOT NULL AND p.gps_lon IS NOT NULL
+          WHERE p.hidden_at IS NULL
+            AND p.gps_lat IS NOT NULL
+            AND p.gps_lon IS NOT NULL
+            AND NOT (ABS(p.gps_lat) < 0.000001 AND ABS(p.gps_lon) < 0.000001)
           ORDER BY p.fingerprint`,
       );
       const values = result[0]?.values ?? [];

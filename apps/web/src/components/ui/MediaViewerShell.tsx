@@ -84,7 +84,7 @@ export const MediaViewerShell = ({
                 aria-label={previousLabel}
                 onClick={onPrevious}
                 data-testid={previousTestId}
-                sx={{ position: 'absolute', left: 8 }}
+                sx={{ position: 'absolute', left: 8, zIndex: 1 }}
               >
                 <ArrowBackIcon />
               </IconButton>
@@ -95,7 +95,7 @@ export const MediaViewerShell = ({
                 aria-label={nextLabel}
                 onClick={onNext}
                 data-testid={nextTestId}
-                sx={{ position: 'absolute', right: 8 }}
+                sx={{ position: 'absolute', right: 8, zIndex: 1 }}
               >
                 <SkipNextIcon />
               </IconButton>

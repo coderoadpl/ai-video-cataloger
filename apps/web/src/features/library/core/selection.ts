@@ -21,6 +21,7 @@ export type LibrarySelectionAction =
 export interface SelectionFilterProjection {
   filters: LibraryFilterState;
   query: string;
+  broad?: boolean | undefined;
   media: LibraryMedia;
   hideUnavailable: boolean;
   hidden: 'exclude' | 'only' | 'include';
@@ -104,6 +105,7 @@ export const selectionScopeOf = (
     kind: 'filter',
     filter: {
       ...(projection.query.trim().length > 0 ? { query: projection.query.trim() } : {}),
+      broad: projection.broad === true,
       tags: projection.filters.tags,
       people: projection.filters.personIds,
       ...(projection.filters.place === null ? {} : { place: projection.filters.place }),
@@ -130,6 +132,7 @@ export const selectionResetKey = (input: SelectionFilterProjection & { sort: Lib
   JSON.stringify({
     filters: input.filters,
     query: input.query,
+    broad: input.broad === true,
     media: input.media,
     hideUnavailable: input.hideUnavailable,
     hidden: input.hidden,

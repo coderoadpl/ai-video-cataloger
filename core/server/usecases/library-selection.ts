@@ -132,6 +132,7 @@ const resolveFilter = async (
   do {
     const page = await libraryCollection(deps, {
       query: scope.filter.query ?? null,
+      broad: scope.filter.broad,
       filters: {
         tags: scope.filter.tags,
         people: scope.filter.people,

@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { photoViewerSourceCandidates } from './photo-source.js';
 
 describe('photoViewerSourceCandidates', () => {
-  it('offers the original then the proxy for a renderable extension', () => {
+  it('prefers the local SSD proxy over the original for a renderable extension', () => {
     expect(photoViewerSourceCandidates({ ext: 'jpg', currentPath: '/a.jpg', missingAt: null }, '/proxy/a.jpg')).toEqual([
-      '/a.jpg',
       '/proxy/a.jpg',
+      '/a.jpg',
     ]);
   });
 

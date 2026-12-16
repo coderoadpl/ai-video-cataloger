@@ -14,10 +14,11 @@ import type {
   PhotosStore,
 } from '../ports.js';
 import { photoArtifactsRoot, photoGridThumbPath, photoProxyPath, photoThumbPath } from './photo-artifacts.js';
-import { discoverArtifactRoot, type ArtifactRoot } from './artifact-root.js';
+import { discoverArtifactRoot, folderArtifactRoot, type ArtifactRoot } from './artifact-root.js';
 import { batchFoldersOnline, type DirectoryListingIndex, type FolderProbeCache } from './folder-probe-cache.js';
 import { buildSearchMatch, resolveExistingVideoThumbnails, resolveOfflineReason, sanitizeSearchQuery, type SearchDeps } from './search.js';
-import type { OfflineReason } from './shared.js';
+import { artifactPaths, type OfflineReason } from './shared.js';
+import { GRID_THUMBNAIL_GENERATION_VERSION } from './thumbnail.js';
 
 export interface CollectionDeps {
   globalCatalog: GlobalCatalogStore;
@@ -43,6 +44,7 @@ export type CollectionMedia = 'all' | 'video' | 'photo';
 
 export interface CollectionInput {
   query: string | null;
+  broad?: boolean | undefined;
   filters: CollectionFiltersInput;
   sort: CatalogSearchSort | undefined;
   media: CollectionMedia;
@@ -226,13 +228,13 @@ export const libraryCollection = async (
     const videoExpansions = await deps.globalCatalog.expandTagTerms([...sanitized.value.rankingTerms, ...input.filters.tags]);
     if (!videoExpansions.ok) return videoExpansions;
     const videoEquivalents = new Map(videoExpansions.value.map((entry) => [entry.term, entry.equivalents]));
-    videoMatch = buildSearchMatch(sanitized.value.parts, videoEquivalents);
+    videoMatch = buildSearchMatch(sanitized.value.parts, videoEquivalents, { broad: input.broad });
     videoRankingTerms = sanitized.value.rankingTerms;
     if (photosMatchFilters) {
       const photoExpansions = await deps.photos.expandPhotoTagTerms([...sanitized.value.rankingTerms, ...input.filters.tags]);
       if (!photoExpansions.ok) return photoExpansions;
       const photoEquivalents = new Map(photoExpansions.value.map((entry) => [entry.term, entry.equivalents]));
-      photoMatch = buildSearchMatch(sanitized.value.parts, photoEquivalents);
+      photoMatch = buildSearchMatch(sanitized.value.parts, photoEquivalents, { broad: input.broad });
       photoRankingTerms = sanitized.value.rankingTerms;
     }
   }
@@ -501,17 +503,18 @@ const mergePage = async (
 
   const folderCache: VideoFolderCache = new Map();
   const uniqueFolders = new Map<string, CatalogSearchRow['folder']>();
-  const foldersNeedingFileList = new Set<string>();
+  const videoRowsByFolder = new Map<string, CatalogSearchRow[]>();
   for (const entry of selected) {
     if (entry.kind === 'video') {
       if (!uniqueFolders.has(entry.row.folder.folderId)) {
         uniqueFolders.set(entry.row.folder.folderId, entry.row.folder);
       }
-      if (entry.row.finalName !== null && entry.row.finalName !== entry.row.fileName) {
-        foldersNeedingFileList.add(entry.row.folder.folderId);
-      }
+      const list = videoRowsByFolder.get(entry.row.folder.folderId);
+      if (list === undefined) videoRowsByFolder.set(entry.row.folder.folderId, [entry.row]);
+      else list.push(entry.row);
     }
   }
+  const confirmedGridByFingerprint = new Map<string, string>();
   if (uniqueFolders.size > 0) {
     const onlineMap = await batchFoldersOnline(
       deps.fs,
@@ -519,14 +522,48 @@ const mergePage = async (
       deps.folderProbeCache,
     );
     if (!onlineMap.ok) return onlineMap;
-    const folderStates = await Promise.all([...uniqueFolders.values()].map((folder) =>
-      videoFolderStateFrom(
-        deps,
-        folderCache,
-        folder,
-        onlineMap.value.get(folder.currentPath) ?? false,
-        foldersNeedingFileList.has(folder.folderId),
-      )));
+
+    if (deps.folderProbeCache !== undefined) {
+      const candidateGridPaths: string[] = [];
+      const rowCandidates: { row: CatalogSearchRow; origGrid: string }[] = [];
+      for (const entry of selected) {
+        if (entry.kind !== 'video') continue;
+        if (onlineMap.value.get(entry.row.folder.currentPath) !== true) continue;
+        if (entry.row.finalName !== null && entry.row.finalName !== entry.row.fileName) continue;
+        const root = folderArtifactRoot(deps.fs, entry.row.folder.currentPath);
+        const origGrid = artifactPaths(deps.fs, root, deps.fs.join(entry.row.folder.currentPath, entry.row.fileName), null).gridThumbnailPath;
+        candidateGridPaths.push(origGrid);
+        rowCandidates.push({ row: entry.row, origGrid });
+      }
+      if (candidateGridPaths.length > 0) {
+        const staleGrid = await deps.globalCatalog.listGridThumbnailCandidates(candidateGridPaths, GRID_THUMBNAIL_GENERATION_VERSION);
+        if (staleGrid.ok) {
+          const staleSet = new Set(staleGrid.value);
+          for (const candidate of rowCandidates) {
+            if (!staleSet.has(candidate.origGrid)) {
+              confirmedGridByFingerprint.set(candidate.row.fingerprint, candidate.origGrid);
+            }
+          }
+        }
+      }
+    }
+
+    const folderStates = await Promise.all([...uniqueFolders.values()].map((folder) => {
+      const rows = videoRowsByFolder.get(folder.folderId) ?? [];
+      const allConfirmed = rows.length > 0 && rows.every((row) => confirmedGridByFingerprint.has(row.fingerprint));
+      const online = onlineMap.value.get(folder.currentPath) ?? false;
+      if (online && allConfirmed) {
+        folderCache.set(folder.folderId, {
+          online: true,
+          offlineReason: null,
+          artifactRoot: undefined,
+          thumbsListing: null,
+          folderListing: null,
+        });
+        return Promise.resolve(ok(folderCache.get(folder.folderId)));
+      }
+      return videoFolderStateFrom(deps, folderCache, folder, online, rows);
+    }));
     for (const folderState of folderStates) {
       if (!folderState.ok) return folderState;
     }
@@ -535,7 +572,7 @@ const mergePage = async (
   const artifactsRoot = photoArtifactsRoot(deps.fs, deps.photos);
   const hydrated = await Promise.all(selected.map((entry) =>
     entry.kind === 'video'
-      ? videoItemFrom(deps, folderCache, entry.row)
+      ? videoItemFrom(deps, folderCache, entry.row, confirmedGridByFingerprint.get(entry.row.fingerprint) ?? null)
       : photoItemFrom(deps, entry.row, artifactsRoot)));
   const items: CollectionItem[] = [];
   for (const item of hydrated) {
@@ -563,12 +600,30 @@ interface VideoFolderState {
 
 type VideoFolderCache = Map<string, VideoFolderState>;
 
+const thumbsListingHasRenamedCandidate = (
+  fs: FileSystemPort,
+  artifactRoot: ArtifactRoot,
+  thumbsListing: DirectoryListingIndex,
+  rows: readonly CatalogSearchRow[],
+): boolean => {
+  for (const row of rows) {
+    if (row.finalName === null || row.finalName === row.fileName) continue;
+    const renamedPath = fs.join(row.folder.currentPath, row.finalName);
+    const { thumbnailPath, gridThumbnailPath } = artifactPaths(fs, artifactRoot, renamedPath, null);
+    for (const candidatePath of [thumbnailPath, gridThumbnailPath]) {
+      const name = fs.basename(candidatePath);
+      if (thumbsListing.exact.has(name) || thumbsListing.lower.has(name.toLowerCase())) return true;
+    }
+  }
+  return false;
+};
+
 const videoFolderStateFrom = async (
   deps: CollectionDeps,
   cache: VideoFolderCache,
   folder: CatalogSearchRow['folder'],
   knownOnline?: boolean,
-  needsFolderListing = false,
+  folderRows: readonly CatalogSearchRow[] = [],
 ): Promise<Result<VideoFolderState, AppError>> => {
   const cached = cache.get(folder.folderId);
   if (cached !== undefined) return ok(cached);
@@ -592,12 +647,14 @@ const videoFolderStateFrom = async (
   let folderListing: DirectoryListingIndex | null = null;
   if (online && artifactRootResult.value !== undefined && deps.folderProbeCache !== undefined) {
     const thumbsDir = deps.fs.join(artifactRootResult.value.catalogDirectory, 'thumbnails');
-    const [thumbsResult, folderResult] = await Promise.all([
-      deps.folderProbeCache.listDirectoryIndex(deps.fs, thumbsDir),
-      needsFolderListing ? deps.folderProbeCache.listDirectoryIndex(deps.fs, folder.currentPath) : Promise.resolve(null),
-    ]);
-    if (thumbsResult.ok) thumbsListing = thumbsResult.value;
-    if (folderResult !== null && folderResult.ok) folderListing = folderResult.value;
+    const thumbsResult = await deps.folderProbeCache.listDirectoryIndex(deps.fs, thumbsDir);
+    if (thumbsResult.ok) {
+      thumbsListing = thumbsResult.value;
+      if (thumbsListingHasRenamedCandidate(deps.fs, artifactRootResult.value, thumbsListing, folderRows)) {
+        const folderResult = await deps.folderProbeCache.listDirectoryIndex(deps.fs, folder.currentPath);
+        if (folderResult.ok) folderListing = folderResult.value;
+      }
+    }
   }
 
   const state: VideoFolderState = {
@@ -615,19 +672,22 @@ const videoItemFrom = async (
   deps: CollectionDeps,
   cache: VideoFolderCache,
   row: CatalogSearchRow,
+  confirmedGridThumbnailPath: string | null = null,
 ): Promise<Result<CollectionVideoItem, AppError>> => {
   const searchDeps = searchDepsFrom(deps);
   const folderState = await videoFolderStateFrom(deps, cache, row.folder);
   if (!folderState.ok) return folderState;
   const { online, offlineReason, artifactRoot, thumbsListing, folderListing } = folderState.value;
-  const thumbnails = online && artifactRoot !== undefined
-    ? await resolveExistingVideoThumbnails(searchDeps, row, online, {
-      artifactRoot,
-      thumbsListing,
-      folderListing,
-      folderProbeCache: deps.folderProbeCache,
-    })
-    : ok({ thumbnailPath: null, gridThumbnailPath: null });
+  const thumbnails = confirmedGridThumbnailPath !== null && online
+    ? ok({ thumbnailPath: null, gridThumbnailPath: confirmedGridThumbnailPath })
+    : online && artifactRoot !== undefined
+      ? await resolveExistingVideoThumbnails(searchDeps, row, online, {
+        artifactRoot,
+        thumbsListing,
+        folderListing,
+        folderProbeCache: deps.folderProbeCache,
+      })
+      : ok({ thumbnailPath: null, gridThumbnailPath: null });
   if (!thumbnails.ok) return thumbnails;
   return ok({
     media: 'video',

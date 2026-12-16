@@ -801,6 +801,18 @@ export const runPhotoGridThumbsPass = async (
     );
   if (!stale.ok) return stale;
   const stalePaths = new Set(stale.value);
+  const thumbsDir = deps.fs.join(artifactsRoot, 'thumbs');
+  let existingThumbFiles: ReadonlySet<string> | null = null;
+  if (!input.force && stalePaths.size < fingerprints.length) {
+    const listedThumbs = await deps.fs.listDirectory(thumbsDir);
+    if (listedThumbs.ok) {
+      const files = new Set<string>();
+      for (const entry of listedThumbs.value) {
+        if (entry.kind === 'file') files.add(entry.name);
+      }
+      existingThumbFiles = files;
+    }
+  }
   await report(progress, 'photo-grid-thumbs-scanning', { candidates: fingerprints.length });
 
   let generated = 0;
@@ -813,6 +825,10 @@ export const runPhotoGridThumbsPass = async (
     const proxyPath = photoProxyPath(deps.fs, artifactsRoot, fingerprint);
     const gridThumbnailPath = photoGridThumbPath(deps.fs, artifactsRoot, fingerprint);
     if (!stalePaths.has(gridThumbnailPath)) {
+      if (existingThumbFiles !== null && existingThumbFiles.has(`${fingerprint}.grid.jpg`)) {
+        skipped += 1;
+        continue;
+      }
       const cached = await deps.fs.isFile(gridThumbnailPath);
       if (!cached.ok) return cached;
       if (cached.value) { skipped += 1; continue; }
@@ -1084,7 +1100,7 @@ export interface PhotosSearchOutput {
 
 export const photosSearch = async (
   deps: PhotosDeps,
-  input: { query: string; hidden?: 'exclude' | 'only' | 'include' | undefined; limit: number; offset: number },
+  input: { query: string; broad?: boolean | undefined; hidden?: 'exclude' | 'only' | 'include' | undefined; limit: number; offset: number },
 ): Promise<Result<PhotosSearchOutput, AppError>> => {
   const sanitized = sanitizeSearchQuery(input.query);
   if (!sanitized.ok) return sanitized;
@@ -1092,7 +1108,7 @@ export const photosSearch = async (
   if (!expansions.ok) return expansions;
   const equivalents = new Map(expansions.value.map((entry) => [entry.term, entry.equivalents]));
   const rows = await deps.photos.searchPhotos({
-    match: buildSearchMatch(sanitized.value.parts, equivalents),
+    match: buildSearchMatch(sanitized.value.parts, equivalents, { broad: input.broad }),
     rankingTerms: sanitized.value.rankingTerms,
     hidden: input.hidden ?? 'exclude',
     limit: input.limit,

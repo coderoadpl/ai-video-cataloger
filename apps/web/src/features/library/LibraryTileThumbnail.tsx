@@ -6,7 +6,7 @@ import { useDictionary } from '../../i18n/use-dictionary.js';
 
 type ThumbnailPhase = 'loading' | 'ready' | 'failed';
 
-export const LibraryTileThumbnail = ({ src }: { src: string }) => {
+export const LibraryTileThumbnail = ({ src, onError }: { src: string; onError?: (() => void) | undefined }) => {
   const dictionary = useDictionary();
   const [progress, setProgress] = useState<{ src: string; phase: ThumbnailPhase }>({ src, phase: 'loading' });
   const phase: ThumbnailPhase = progress.src === src ? progress.phase : 'loading';
@@ -39,7 +39,10 @@ export const LibraryTileThumbnail = ({ src }: { src: string }) => {
         alt=""
         src={src}
         onLoad={() => setProgress({ src, phase: 'ready' })}
-        onError={() => setProgress({ src, phase: 'failed' })}
+        onError={() => {
+          setProgress({ src, phase: 'failed' });
+          onError?.();
+        }}
         sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }}
       />
       {phase === 'loading' ? (

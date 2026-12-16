@@ -55,6 +55,7 @@ export const useLibrary = (input: {
   media: LibraryMedia;
   hideUnavailable: boolean;
   hidden: 'exclude' | 'only' | 'include';
+  broadSearch?: boolean | undefined;
 }): LibraryState => {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -69,6 +70,7 @@ export const useLibrary = (input: {
   const effectiveSort: LibrarySort = input.sort === 'relevance' && debouncedQuery.length === 0 ? 'captured_desc' : input.sort;
   const collectionInput = {
     ...(debouncedQuery.length > 0 ? { query: debouncedQuery } : {}),
+    ...(input.broadSearch === true ? { broad: true } : {}),
     tags: searchParams.tags,
     people: searchParams.people,
     ...(searchParams.place === null ? {} : { place: searchParams.place }),

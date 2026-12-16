@@ -72,6 +72,7 @@ interface LibraryGridProps {
   hiddenView?: boolean | undefined;
   onHideItem?: ((item: LibraryItem) => void) | undefined;
   onRestoreItem?: ((item: LibraryItem) => void) | undefined;
+  onThumbnailError?: ((item: LibraryItem) => void) | undefined;
   selectable?: boolean;
 }
 
@@ -87,6 +88,7 @@ const LibraryGridView = ({
   hiddenView = false,
   onHideItem,
   onRestoreItem,
+  onThumbnailError,
   selectable = true,
 }: LibraryGridProps) => {
   const dictionary = useDictionary();
@@ -274,6 +276,7 @@ const LibraryGridView = ({
                   selected={selectedFingerprints.has(item.fingerprint)}
                   active={item.fingerprint === activeFingerprint}
                   selectable={selectable}
+                  onThumbnailError={onThumbnailError}
                 />
               ))}
             </Box>
@@ -302,6 +305,7 @@ interface LibraryTileProps {
   selected: boolean;
   active: boolean;
   selectable: boolean;
+  onThumbnailError?: ((item: LibraryItem) => void) | undefined;
 }
 
 const LibraryTileView = ({
@@ -313,6 +317,7 @@ const LibraryTileView = ({
   selected,
   active,
   selectable,
+  onThumbnailError,
 }: LibraryTileProps) => {
   const dictionary = useDictionary();
   const isVideo = item.media === 'video';
@@ -373,7 +378,10 @@ const LibraryTileView = ({
       }}
     >
       {imagePath !== null ? (
-        <LibraryTileThumbnail src={mediaUrl(imagePath, item.fingerprint)} />
+        <LibraryTileThumbnail
+          src={mediaUrl(imagePath, item.fingerprint)}
+          onError={onThumbnailError === undefined ? undefined : () => onThumbnailError(item)}
+        />
       ) : (
         <PlaceholderTile
           testId="library-tile-placeholder"

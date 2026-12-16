@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, Autocomplete, Box, Button, CircularProgress, IconButton, InputAdornment, LinearProgress, Snackbar, TextField, Typography } from '@mui/material';
+import { Alert, Autocomplete, Box, Button, Checkbox, CircularProgress, FormControlLabel, IconButton, InputAdornment, LinearProgress, Snackbar, TextField, Tooltip, Typography } from '@mui/material';
 import { ApiError, isTerminalJobStatus, invalidateLibraryVisibilityConsumers } from '@core/client/index.js';
 import { libraryTrashSummaryOfDetails } from '@core/contract/index.js';
 import { z } from 'zod';
@@ -15,7 +15,7 @@ import { EmptyState } from '../../components/ui/EmptyState.js';
 import { NoticePanel } from '../../components/ui/NoticePanel.js';
 import { PageHeader } from '../../components/ui/PageHeader.js';
 import { useMountGuard } from '../../components/ui/use-mount-guard.js';
-import { CancelIcon, SearchIcon } from '../../components/ui/icons.js';
+import { CancelIcon, InfoIcon, SearchIcon } from '../../components/ui/icons.js';
 import { TrashConfirmationDialog, type TrashConfirmationRoot } from '../../components/ui/dialogs/TrashConfirmationDialog.js';
 import { FilterBar, type LibraryGroupBy } from './FilterBar.js';
 import { LibraryMediaViewer } from './LibraryMediaViewer.js';
@@ -27,6 +27,7 @@ import {
   ownerPhotoRootFor,
   type LibraryItem,
   type LibraryMedia,
+  type LibraryPhotoItem,
   type LibraryVideoItem,
 } from './core/index.js';
 
@@ -62,7 +63,8 @@ import { useThumbnailsBackfillTrigger } from './use-thumbnails-backfill.js';
 export type LibrarySeed =
   | { kind: 'tag'; tag: string }
   | { kind: 'person'; personId: string; label: string; media: LibraryMedia }
-  | { kind: 'media'; media: LibraryMedia };
+  | { kind: 'media'; media: LibraryMedia }
+  | { kind: 'photo'; fingerprint: string };
 
 interface LibraryViewProps {
   active: boolean;
@@ -146,10 +148,13 @@ export const LibraryView = ({
   const [media, setMediaState] = useState<LibraryMedia>(() => readMedia());
   const [hideUnavailable, setHideUnavailableState] = useState(() => readHideUnavailable());
   const [hiddenActive, setHiddenActive] = useState(false);
+  const [broadSearch, setBroadSearch] = useState(false);
   const [sort, setSort] = useState<LibrarySort>('captured_desc');
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchDismissed, setSearchDismissed] = useState(false);
   const [viewerFingerprint, setViewerFingerprint] = useState<string | null>(null);
+  const [pendingPhotoSeed, setPendingPhotoSeed] = useState<string | null>(null);
+  const [recoveryFolders, setRecoveryFolders] = useState<string[]>([]);
   const [selection, dispatchSelection] = useReducer(librarySelectionReducer, undefined, emptyLibrarySelection);
   const guard = useMountGuard();
   const [trashScope, setTrashScope] = useState<LibrarySelectionScope | null>(null);
@@ -186,6 +191,12 @@ export const LibraryView = ({
       setHideUnavailable(false);
     } else if (seed.kind === 'tag') {
       dispatch({ type: 'addTag', tag: seed.tag });
+    } else if (seed.kind === 'photo') {
+      setMedia('photo');
+      setHiddenActive(false);
+      setHideUnavailable(false);
+      setViewerFingerprint(null);
+      setPendingPhotoSeed(seed.fingerprint);
     } else {
       setMedia(seed.media);
     }
@@ -193,7 +204,7 @@ export const LibraryView = ({
   }, [seed, onSeedConsumed, setMedia, setHideUnavailable]);
 
   const hidden: 'only' | 'exclude' = hiddenActive ? 'only' : 'exclude';
-  const library = useLibrary({ active, filters, sort, media, hideUnavailable, hidden });
+  const library = useLibrary({ active, filters, sort, media, hideUnavailable, hidden, broadSearch });
   const facetsState = useLibraryFacets({ active });
   const facetPeopleById = useMemo(
     () => new Map(facetsState.facets.people.map((person) => [person.personId, person])),
@@ -216,13 +227,19 @@ export const LibraryView = ({
   }), [dictionary, facetPeopleById]);
   const photoRoots = usePhotoRoots({ active });
   const backfillFolders = useMemo(
-    () => [...new Set(
-      library.items
-        .filter((item): item is LibraryVideoItem => item.media === 'video' && item.folder.online)
+    () => [...new Set([
+      ...library.items
+        .filter((item): item is LibraryVideoItem => item.media === 'video' && item.folder.online && item.gridThumbnailPath === null)
         .map((item) => item.folder.currentPath),
-    )],
-    [library.items],
+      ...recoveryFolders,
+    ])],
+    [library.items, recoveryFolders],
   );
+  const handleThumbnailError = useCallback((item: LibraryItem) => {
+    if (item.media !== 'video' || !item.folder.online) return;
+    const folderPath = item.folder.currentPath;
+    setRecoveryFolders((current) => (current.includes(folderPath) ? current : [...current, folderPath]));
+  }, []);
   useThumbnailsBackfillTrigger({ active, folders: backfillFolders });
   usePhotoThumbnailsBackfillTrigger({ active, hasRoots: photoRoots.length > 0 });
   const searchOptions = useMemo<SearchOption[]>(() => [
@@ -260,9 +277,40 @@ export const LibraryView = ({
     () => sections.flatMap((section) => section.items.map((item) => item.fingerprint)),
     [sections],
   );
-  const viewerItem = viewerFingerprint === null
+  const activeViewerFingerprint = viewerFingerprint ?? pendingPhotoSeed;
+  const viewerItemInGrid = activeViewerFingerprint === null
     ? null
-    : library.items.find((item) => item.fingerprint === viewerFingerprint) ?? null;
+    : library.items.find((item) => item.fingerprint === activeViewerFingerprint) ?? null;
+  const seededPhotoDetail = useQuery({
+    ...actions.photosDetail({ fingerprint: pendingPhotoSeed ?? 'ph_0000000000000000' }),
+    enabled: active && pendingPhotoSeed !== null && viewerItemInGrid === null,
+  });
+  useEffect(() => {
+    if (pendingPhotoSeed === null || !seededPhotoDetail.isError) return;
+    setPendingPhotoSeed(null);
+    setMutationError(messageOf(seededPhotoDetail.error));
+  }, [pendingPhotoSeed, seededPhotoDetail.isError, seededPhotoDetail.error]);
+  const seededPhotoItem: LibraryPhotoItem | null = useMemo(() => {
+    const detail = seededPhotoDetail.data;
+    if (pendingPhotoSeed === null || viewerItemInGrid !== null || detail === undefined) return null;
+    return {
+      media: 'photo',
+      fingerprint: detail.photo.fingerprint,
+      fileName: detail.photo.fileName,
+      currentPath: detail.photo.currentPath,
+      ext: detail.photo.ext,
+      capturedAt: detail.photo.capturedAt,
+      description: detail.analysis?.description ?? null,
+      snippet: detail.analysis?.description ?? '',
+      tags: detail.analysis?.tags ?? [],
+      variantCount: detail.analysis === null ? 0 : 1,
+      missingAt: detail.photo.missingAt,
+      thumbPath: detail.thumbPath,
+      gridThumbPath: detail.gridThumbPath,
+      proxyPath: detail.proxyPath,
+    };
+  }, [seededPhotoDetail.data, pendingPhotoSeed, viewerItemInGrid]);
+  const viewerItem = viewerItemInGrid ?? seededPhotoItem;
   const selectionTotal = selectedFingerprintCount(selection, library.total);
   const selectedFingerprintLookup = useMemo(() => {
     if (selection.mode === 'all-in-filter') {
@@ -274,10 +322,11 @@ export const LibraryView = ({
   const scopeInput = useMemo(() => ({
     filters,
     query: library.debouncedQuery,
+    broad: broadSearch,
     media,
     hideUnavailable,
     hidden,
-  }), [filters, library.debouncedQuery, media, hideUnavailable, hidden]);
+  }), [filters, library.debouncedQuery, broadSearch, media, hideUnavailable, hidden]);
   const currentScope = useMemo(() => selectionScopeOf(selection, scopeInput), [selection, scopeInput]);
   const trashPreview = useQuery({
     ...actions.librarySelectionPreview({ scope: trashScope ?? { kind: 'fingerprints', fingerprints: ['preview-placeholder'] } }),
@@ -400,7 +449,10 @@ export const LibraryView = ({
     onOpenPhotoInAnalysis(root, item.fingerprint);
   }, [onOpenResult, onOpenPhotoInAnalysis, photoRoots]);
 
-  const openViewer = useCallback((item: LibraryItem): void => setViewerFingerprint(item.fingerprint), []);
+  const openViewer = useCallback((item: LibraryItem): void => {
+    setPendingPhotoSeed(null);
+    setViewerFingerprint(item.fingerprint);
+  }, []);
   const selectTile = useCallback((item: LibraryItem, modifiers: LibrarySelectionModifiers): void => {
     if (modifiers.shiftKey) {
       dispatchSelection({ type: 'extendTo', fingerprint: item.fingerprint, order: viewerOrder });
@@ -516,6 +568,7 @@ export const LibraryView = ({
           hiddenView={hiddenActive}
           onHideItem={hideItem}
           onRestoreItem={restoreItem}
+          onThumbnailError={handleThumbnailError}
         />
         {library.hasMore ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 1.5 }}>
@@ -541,89 +594,116 @@ export const LibraryView = ({
         title={dictionary.library.title}
         subtitle={library.isLoading ? dictionary.library.subtitle : dictionary.library.countHeader(library.items.length, library.total)}
       >
-        <Autocomplete
-          freeSolo
-          clearOnBlur={false}
-          value={null}
-          inputValue={library.query}
-          open={searchDropdownOpen}
-          options={searchOptions}
-          groupBy={(option) => option.kind === 'recent' ? dictionary.library.recentSearches : dictionary.library.topTags}
-          getOptionLabel={(option) => typeof option === 'string' ? option : option.label}
-          onClose={() => setSearchDismissed(true)}
-          onInputChange={(_, value, reason) => {
-            if (reason !== 'input' && reason !== 'clear') return;
-            library.setQuery(value);
-            setSearchDismissed(false);
-          }}
-          onChange={(_, value) => {
-            if (value === null) return;
-            const label = typeof value === 'string' ? value : value.label;
-            library.setQuery(label);
-            suggestions.recordSearch(label);
-          }}
-          onFocus={() => {
-            setSearchFocused(true);
-            setSearchDismissed(false);
-            suggestions.onSearchFocus();
-          }}
-          onBlur={() => setSearchFocused(false)}
-          renderOption={(props, option) => {
-            const { key, ...optionProps } = props;
-            return (
-              <Box key={key} component="li" {...optionProps}>
-                <Box component="span" sx={{ flex: 1, minWidth: 0 }}>
-                  {option.label}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
+          <Autocomplete
+            freeSolo
+            clearOnBlur={false}
+            value={null}
+            inputValue={library.query}
+            open={searchDropdownOpen}
+            options={searchOptions}
+            groupBy={(option) => option.kind === 'recent' ? dictionary.library.recentSearches : dictionary.library.topTags}
+            getOptionLabel={(option) => typeof option === 'string' ? option : option.label}
+            onClose={() => setSearchDismissed(true)}
+            onInputChange={(_, value, reason) => {
+              if (reason !== 'input' && reason !== 'clear') return;
+              library.setQuery(value);
+              setSearchDismissed(false);
+            }}
+            onChange={(_, value) => {
+              if (value === null) return;
+              const label = typeof value === 'string' ? value : value.label;
+              library.setQuery(label);
+              suggestions.recordSearch(label);
+            }}
+            onFocus={() => {
+              setSearchFocused(true);
+              setSearchDismissed(false);
+              suggestions.onSearchFocus();
+            }}
+            onBlur={() => setSearchFocused(false)}
+            renderOption={(props, option) => {
+              const { key, ...optionProps } = props;
+              return (
+                <Box key={key} component="li" {...optionProps}>
+                  <Box component="span" sx={{ flex: 1, minWidth: 0 }}>
+                    {option.label}
+                  </Box>
+                  {option.kind === 'tag' ? (
+                    <Typography variant="caption">{option.count}</Typography>
+                  ) : (
+                    <IconButton
+                      aria-label={dictionary.library.removeRecentSearch(option.label)}
+                      size="small"
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      }}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        suggestions.removeRecentSearch(option.label);
+                      }}
+                    >
+                      <CancelIcon fontSize="small" />
+                    </IconButton>
+                  )}
                 </Box>
-                {option.kind === 'tag' ? (
-                  <Typography variant="caption">{option.count}</Typography>
-                ) : (
-                  <IconButton
-                    aria-label={dictionary.library.removeRecentSearch(option.label)}
-                    size="small"
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                    }}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      suggestions.removeRecentSearch(option.label);
-                    }}
-                  >
-                    <CancelIcon fontSize="small" />
-                  </IconButton>
-                )}
-              </Box>
-            );
-          }}
-          renderInput={(params) => (
-            <TextField
-              {...params}
-              size="small"
-              fullWidth
-              placeholder={dictionary.library.searchPlaceholder}
-              data-testid="library-search-input"
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') suggestions.recordSearch(library.query);
-              }}
-              slotProps={{
-                ...params.slotProps,
-                input: {
-                  ...params.slotProps.input,
-                  startAdornment: (
-                    <>
-                      <InputAdornment position="start">
-                        <SearchIcon fontSize="small" />
-                      </InputAdornment>
-                      {params.slotProps.input.startAdornment}
-                    </>
-                  ),
-                },
-              }}
+              );
+            }}
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                size="small"
+                fullWidth
+                placeholder={dictionary.library.searchPlaceholder}
+                data-testid="library-search-input"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') suggestions.recordSearch(library.query);
+                }}
+                slotProps={{
+                  ...params.slotProps,
+                  input: {
+                    ...params.slotProps.input,
+                    startAdornment: (
+                      <>
+                        <InputAdornment position="start">
+                          <SearchIcon fontSize="small" />
+                        </InputAdornment>
+                        {params.slotProps.input.startAdornment}
+                      </>
+                    ),
+                  },
+                }}
+              />
+            )}
+            sx={{ flex: 1, minWidth: 220 }}
+          />
+          <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+            <FormControlLabel
+              sx={{ mr: 0.25 }}
+              control={(
+                <Checkbox
+                  size="small"
+                  checked={broadSearch}
+                  onChange={(_, checked) => setBroadSearch(checked)}
+                  data-testid="library-broad-search"
+                />
+              )}
+              label={<Typography variant="body2">{dictionary.library.broadSearch}</Typography>}
             />
-          )}
-          sx={{ mb: 2 }}
-        />
+            <Tooltip title={dictionary.library.broadSearchTooltip} arrow>
+              <Box
+                component="span"
+                role="img"
+                aria-label={dictionary.library.broadSearchTooltip}
+                data-testid="library-broad-search-info"
+                sx={{ display: 'inline-flex', alignItems: 'center', color: 'text.secondary', cursor: 'help' }}
+              >
+                <InfoIcon sx={{ fontSize: 16 }} />
+              </Box>
+            </Tooltip>
+          </Box>
+        </Box>
         <FilterBar
           state={filters}
           dispatch={dispatch}
@@ -706,17 +786,26 @@ export const LibraryView = ({
       {viewerItem === null ? null : (
         <LibraryMediaViewer
           item={viewerItem}
-          onClose={() => setViewerFingerprint(null)}
+          onClose={() => {
+            setViewerFingerprint(null);
+            setPendingPhotoSeed(null);
+          }}
           onOpenInAnalysis={() => openInAnalysis(viewerItem)}
           onPrevious={
             adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1) === null
               ? null
-              : () => setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1))
+              : () => {
+                setPendingPhotoSeed(null);
+                setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1));
+              }
           }
           onNext={
             adjacentFingerprint(viewerOrder, viewerItem.fingerprint, 1) === null
               ? null
-              : () => setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, 1))
+              : () => {
+                setPendingPhotoSeed(null);
+                setViewerFingerprint(adjacentFingerprint(viewerOrder, viewerItem.fingerprint, 1));
+              }
           }
         />
       )}

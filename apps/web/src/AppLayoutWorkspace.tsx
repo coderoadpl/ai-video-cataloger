@@ -242,8 +242,8 @@ export const AppLayoutWorkspace = () => {
         <MapView
           active={mode === 'library' && librarySurface === 'map'}
           focusFingerprint={mapFocus}
-          onOpenPhoto={() => {
-            setLibrarySeed({ kind: 'media', media: 'photo' });
+          onOpenPhoto={(fingerprint) => {
+            setLibrarySeed({ kind: 'photo', fingerprint });
             setLibrarySurface('collection');
           }}
           onFocusConsumed={() => setMapFocus(null)}

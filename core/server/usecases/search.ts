@@ -30,6 +30,7 @@ export type ThumbnailsMode = 'ensure' | 'existing';
 
 export interface SearchInput {
   query: string | null;
+  broad?: boolean | undefined;
   filters: SearchFiltersInput;
   sort: CatalogSearchSort | undefined;
   thumbnails: ThumbnailsMode;
@@ -73,7 +74,7 @@ export interface SearchOutput {
 
 export type SearchMatchPart =
   | { kind: 'phrase'; tokens: string[] }
-  | { kind: 'term'; token: string };
+  | { kind: 'term'; token: string; prefix?: boolean | undefined };
 
 export interface SanitizedSearchQuery {
   parts: SearchMatchPart[];
@@ -122,7 +123,7 @@ export const search = async (
   if (!expansions.ok) return expansions;
   const equivalents = new Map(expansions.value.map((entry) => [entry.term, entry.equivalents]));
 
-  const match = input.query === null ? null : buildSearchMatch(parts, equivalents);
+  const match = input.query === null ? null : buildSearchMatch(parts, equivalents, { broad: input.broad });
   const tagTermSets = input.filters.tags.map((tag) => [tag, ...(equivalents.get(tag) ?? [])]);
 
   const searched: CatalogSearchInput = {
@@ -261,6 +262,13 @@ const resolveOnDiskVideoPathWithListing = async (
 ): Promise<Result<string | null, AppError>> => {
   const recorded = fs.join(row.folder.currentPath, row.fileName);
   if (row.finalName === null || row.finalName === row.fileName) return ok(recorded);
+  const renamed = fs.join(row.folder.currentPath, row.finalName);
+  if (context.thumbsListing !== null && context.thumbsListing !== undefined) {
+    const finalPaths = artifactPaths(fs, context.artifactRoot, renamed, null);
+    if (!listingHasAnyCandidate(fs, context.thumbsListing, [finalPaths.thumbnailPath, finalPaths.gridThumbnailPath])) {
+      return ok(recorded);
+    }
+  }
   const folderListing = context.folderListing;
   if (folderListing === null || folderListing === undefined) {
     return onDiskVideoPath(fs, row.folder.currentPath, row.fileName, row.finalName, row.fingerprint);
@@ -272,7 +280,6 @@ const resolveOnDiskVideoPathWithListing = async (
   const hasFinalCase = finalEntry !== undefined || folderListing.lower.has(row.finalName.toLowerCase());
   if (!hasOrigCase && !hasFinalCase) return ok(recorded);
   if (!hasOrigCase && finalEntry !== undefined && finalEntry.kind === 'file') {
-    const renamed = fs.join(row.folder.currentPath, row.finalName);
     if (context.thumbsListing !== null && context.thumbsListing !== undefined) {
       const origPaths = artifactPaths(fs, context.artifactRoot, recorded, null);
       const finalPaths = artifactPaths(fs, context.artifactRoot, renamed, null);
@@ -541,14 +548,19 @@ export const sanitizeSearchQuery = (query: string): Result<SanitizedSearchQuery,
   const parts: SearchMatchPart[] = [];
   const rankingTerms: string[] = [];
   for (const segment of parseQuerySegments(query)) {
-    const tokens = tokenize(segment.value);
-    if (tokens.length === 0) continue;
-    rankingTerms.push(...tokens);
     if (segment.quoted) {
+      const tokens = tokenize(segment.value);
+      if (tokens.length === 0) continue;
+      rankingTerms.push(...tokens);
       parts.push({ kind: 'phrase', tokens });
       continue;
     }
-    for (const token of tokens) parts.push({ kind: 'term', token });
+    const terms = tokenizeWithWildcard(segment.value);
+    if (terms.length === 0) continue;
+    for (const term of terms) {
+      rankingTerms.push(term.token);
+      parts.push(term.prefix ? { kind: 'term', token: term.token, prefix: true } : { kind: 'term', token: term.token });
+    }
   }
   const uniqueRankingTerms = [...new Set(rankingTerms)];
   if (parts.length === 0) {
@@ -560,14 +572,18 @@ export const sanitizeSearchQuery = (query: string): Result<SanitizedSearchQuery,
 export const buildSearchMatch = (
   parts: readonly SearchMatchPart[],
   equivalents: ReadonlyMap<string, readonly string[]>,
-): string =>
-  parts
+  options: { broad?: boolean | undefined } = {},
+): string => {
+  const broad = options.broad === true;
+  return parts
     .map((part) => {
       if (part.kind === 'phrase') return `"${part.tokens.join(' ')}"`;
+      const term = broad || part.prefix === true ? `${part.token}*` : part.token;
       const alternatives = (equivalents.get(part.token) ?? []).map(renderEquivalent).filter((value) => value !== null);
-      return alternatives.length === 0 ? `${part.token}*` : `(${part.token}* OR ${alternatives.join(' OR ')})`;
+      return alternatives.length === 0 ? term : `(${term} OR ${alternatives.join(' OR ')})`;
     })
     .join(' AND ');
+};
 
 const renderEquivalent = (equivalent: string): string | null => {
   const tokens = tokenize(equivalent);
@@ -599,3 +615,9 @@ const parseQuerySegments = (query: string): QuerySegment[] => {
 
 const tokenize = (value: string): string[] =>
   Array.from(value.toLocaleLowerCase().matchAll(/[\p{L}\p{N}]+/gu), (match) => match[0]);
+
+const tokenizeWithWildcard = (value: string): { token: string; prefix: boolean }[] =>
+  Array.from(value.toLocaleLowerCase().matchAll(/([\p{L}\p{N}]+)(\*)?/gu), (match) => ({
+    token: match[1] ?? match[0],
+    prefix: match[2] === '*',
+  }));

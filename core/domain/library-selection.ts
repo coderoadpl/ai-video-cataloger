@@ -6,6 +6,7 @@ export const hiddenScopeSchema = z.enum(['exclude', 'only', 'include']);
 
 export const librarySelectionFilterSchema = z.object({
   query: z.string().min(1).optional(),
+  broad: z.boolean().default(false),
   tags: z.array(z.string()).default([]),
   people: z.array(z.string()).default([]),
   place: z.string().min(1).optional(),

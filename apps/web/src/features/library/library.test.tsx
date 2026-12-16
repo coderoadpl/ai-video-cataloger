@@ -2278,6 +2278,7 @@ describe('LibraryView', () => {
         scope: {
           kind: 'filter',
           filter: {
+            broad: false,
             tags: [],
             people: [],
             hasGps: null,
@@ -2417,6 +2418,42 @@ describe('LibraryView', () => {
       await waitFor(() => expect(libraryTrashRequests).toHaveLength(1));
       expect((await screen.findByTestId('library-trash-read-only')).textContent).toContain('Locked root');
       expect(screen.getByTestId('library-trash-dialog')).toBeDefined();
+    });
+
+    it('sends broad=true only when the broad search checkbox is enabled', async () => {
+      stubCollection([photoItem({ fingerprint: 'ph_0000000000000001' })]);
+      renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+      await screen.findByTestId('library-tile');
+
+      const input = screen.getByTestId('library-search-input').querySelector('input');
+      if (input === null) throw new Error('missing search input');
+      fireEvent.change(input, { target: { value: 'koń' } });
+      await waitFor(() => expect(collectionRequests.at(-1)?.get('query')).toBe('koń'));
+      expect(collectionRequests.at(-1)?.get('broad')).toBeNull();
+
+      const broadCheckbox = screen.getByTestId('library-broad-search').querySelector('input');
+      if (broadCheckbox === null) throw new Error('missing broad checkbox');
+      fireEvent.click(broadCheckbox);
+      await waitFor(() => expect(collectionRequests.at(-1)?.get('broad')).toBe('true'));
+    });
+
+    it('opens the shared viewer directly for a seeded photo fingerprint even when it is not in the first page of tiles', async () => {
+      const seededFingerprint = 'ph_0000000000002020';
+      stubCollection([photoItem({ fingerprint: 'ph_0000000000002026' })]);
+      stubPhotoDetail(seededFingerprint);
+
+      renderThemed(
+        <LibraryView
+          active
+          onOpenResult={vi.fn()}
+          onGoToVideos={vi.fn()}
+          seed={{ kind: 'photo', fingerprint: seededFingerprint }}
+        />,
+      );
+
+      const viewer = await screen.findByTestId('library-media-viewer');
+      expect(viewer.getAttribute('data-fingerprint')).toBe(seededFingerprint);
+      expect(viewer.getAttribute('data-media')).toBe('photo');
     });
   });
 });

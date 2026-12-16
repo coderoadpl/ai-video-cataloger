@@ -820,6 +820,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.searchQuery.method,
       queryPath(API_ROUTES.searchQuery.path, [
         ['query', parsed.value.query ?? null],
+        ['broad', parsed.value.broad ? 'true' : null],
         ['tags', parsed.value.tags.length > 0 ? parsed.value.tags.join(',') : null],
         ['people', parsed.value.people.length > 0 ? parsed.value.people.join(',') : null],
         ['place', parsed.value.place ?? null],
@@ -846,6 +847,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.libraryCollection.method,
       queryPath(API_ROUTES.libraryCollection.path, [
         ['query', parsed.value.query ?? null],
+        ['broad', parsed.value.broad ? 'true' : null],
         ['tags', parsed.value.tags.length > 0 ? parsed.value.tags.join(',') : null],
         ['people', parsed.value.people.length > 0 ? parsed.value.people.join(',') : null],
         ['place', parsed.value.place ?? null],

@@ -431,6 +431,7 @@ describe('library trash', () => {
         kind: 'filter',
         filter: {
           query: 'clip',
+          broad: false,
           tags: [],
           people: [],
           hasGps: null,

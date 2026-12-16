@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, CircularProgress, Typography } from '@mui/material';
 
@@ -58,22 +58,74 @@ export const LibraryPhotoStage = ({ item }: { item: LibraryPhotoItem }) => {
   const dictionary = useDictionary();
   const detail = useQuery(actions.photosDetail({ fingerprint: item.fingerprint }));
   const candidates = photoViewerSourceCandidates(item, detail.data?.proxyPath ?? item.proxyPath);
-  const [attempt, setAttempt] = useState(0);
+  const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
+  const [loadedSource, setLoadedSource] = useState<string | null>(null);
 
-  useEffect(() => setAttempt(0), [item.fingerprint]);
-
-  const source = candidates[attempt] ?? null;
+  const source = candidates.find((candidate) => !failedSources.has(candidate)) ?? null;
   if (source === null) return <Typography>{dictionary.photos.noProxyYet}</Typography>;
+
+  const placeholderPath = item.gridThumbPath ?? item.thumbPath;
+  const fullLoaded = loadedSource === source;
 
   return (
     <Box
-      component="img"
-      alt={item.fileName}
-      src={mediaUrl(source, item.fingerprint)}
-      onError={() => setAttempt((current) => current + 1)}
-      data-testid="library-media-viewer-image"
-      sx={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-    />
+      sx={{
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+      }}
+    >
+      {!fullLoaded && placeholderPath !== null ? (
+        <Box
+          component="img"
+          alt=""
+          aria-hidden="true"
+          src={mediaUrl(placeholderPath, item.fingerprint)}
+          data-testid="library-media-viewer-placeholder"
+          sx={{
+            position: 'absolute',
+            maxWidth: '100%',
+            maxHeight: '100%',
+            objectFit: 'contain',
+            filter: 'blur(4px)',
+          }}
+        />
+      ) : null}
+      <Box
+        key={source}
+        component="img"
+        alt={item.fileName}
+        src={mediaUrl(source, item.fingerprint)}
+        onLoad={() => setLoadedSource(source)}
+        onError={() => {
+          setLoadedSource(null);
+          setFailedSources((current) => {
+            const next = new Set(current);
+            next.add(source);
+            return next;
+          });
+        }}
+        data-testid="library-media-viewer-image"
+        sx={{
+          position: 'relative',
+          maxWidth: '100%',
+          maxHeight: '100%',
+          objectFit: 'contain',
+          opacity: fullLoaded || placeholderPath === null ? 1 : 0,
+        }}
+      />
+      {!fullLoaded ? (
+        <CircularProgress
+          size={24}
+          data-testid="library-media-viewer-loading"
+          sx={{ position: 'absolute', bottom: 16, right: 16, pointerEvents: 'none' }}
+        />
+      ) : null}
+    </Box>
   );
 };
 

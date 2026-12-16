@@ -69,13 +69,16 @@ const analysis = (
 });
 
 describe('sanitizeSearchQuery', () => {
-  it('ANDs terms, prefix-matches plain terms, and preserves sanitized phrases', () => {
+  it('ANDs exact terms by default, uses prefix matching when broad is enabled, and preserves sanitized phrases', () => {
     const sanitized = sanitizeSearchQuery(' drone (bay*) -test "golden gate" Łódź ');
 
     expect(sanitized.ok).toBe(true);
     if (!sanitized.ok) return;
     expect(sanitized.value.rankingTerms).toEqual(['drone', 'bay', 'test', 'golden', 'gate', 'łódź']);
     expect(buildSearchMatch(sanitized.value.parts, new Map())).toBe(
+      'drone AND bay* AND test AND "golden gate" AND łódź',
+    );
+    expect(buildSearchMatch(sanitized.value.parts, new Map(), { broad: true })).toBe(
       'drone* AND bay* AND test* AND "golden gate" AND łódź*',
     );
   });
@@ -89,18 +92,33 @@ describe('sanitizeSearchQuery', () => {
 });
 
 describe('buildSearchMatch', () => {
+  it('matches short words like "koń" exactly by default and expands to prefix only with broad search or an explicit trailing *', () => {
+    const exact = sanitizeSearchQuery('koń');
+    expect(exact.ok).toBe(true);
+    if (!exact.ok) return;
+    expect(buildSearchMatch(exact.value.parts, new Map())).toBe('koń');
+    expect(buildSearchMatch(exact.value.parts, new Map(), { broad: true })).toBe('koń*');
+
+    const explicitPrefix = sanitizeSearchQuery('koń*');
+    expect(explicitPrefix.ok).toBe(true);
+    if (!explicitPrefix.ok) return;
+    expect(buildSearchMatch(explicitPrefix.value.parts, new Map())).toBe('koń*');
+  });
+
   it('expands a term into an alternation when it has an alias equivalent (alias -> canonical)', () => {
     const sanitized = sanitizeSearchQuery('dogs');
     expect(sanitized.ok).toBe(true);
     if (!sanitized.ok) return;
-    expect(buildSearchMatch(sanitized.value.parts, new Map([['dogs', ['psy']]]))).toBe('(dogs* OR psy)');
+    expect(buildSearchMatch(sanitized.value.parts, new Map([['dogs', ['psy']]]))).toBe('(dogs OR psy)');
+    expect(buildSearchMatch(sanitized.value.parts, new Map([['dogs', ['psy']]]), { broad: true })).toBe('(dogs* OR psy)');
   });
 
   it('expands the canonical term back to its aliases (canonical -> alias)', () => {
     const sanitized = sanitizeSearchQuery('psy');
     expect(sanitized.ok).toBe(true);
     if (!sanitized.ok) return;
-    expect(buildSearchMatch(sanitized.value.parts, new Map([['psy', ['dogs']]]))).toBe('(psy* OR dogs)');
+    expect(buildSearchMatch(sanitized.value.parts, new Map([['psy', ['dogs']]]))).toBe('(psy OR dogs)');
+    expect(buildSearchMatch(sanitized.value.parts, new Map([['psy', ['dogs']]]), { broad: true })).toBe('(psy* OR dogs)');
   });
 
   it('renders a multi-word equivalent as a phrase', () => {
@@ -108,7 +126,7 @@ describe('buildSearchMatch', () => {
     expect(sanitized.ok).toBe(true);
     if (!sanitized.ok) return;
     expect(buildSearchMatch(sanitized.value.parts, new Map([['campervan', ['camper van']]]))).toBe(
-      '(campervan* OR "camper van")',
+      '(campervan OR "camper van")',
     );
   });
 
@@ -385,10 +403,13 @@ describe('search', () => {
     await store.aliasTag({ from: 'dogs', to: 'psy' });
 
     await search({ globalCatalog: store, fs, media: new InMemoryMedia() }, { query: 'dogs', filters: EMPTY_FILTERS, sort: undefined, thumbnails: 'ensure' as const, limit: 10, offset: 0 });
-    expect(store.lastSearchInput?.match).toBe('(dogs* OR psy)');
+    expect(store.lastSearchInput?.match).toBe('(dogs OR psy)');
 
     await search({ globalCatalog: store, fs, media: new InMemoryMedia() }, { query: 'psy', filters: EMPTY_FILTERS, sort: undefined, thumbnails: 'ensure' as const, limit: 10, offset: 0 });
-    expect(store.lastSearchInput?.match).toBe('(psy* OR dogs)');
+    expect(store.lastSearchInput?.match).toBe('(psy OR dogs)');
+
+    await search({ globalCatalog: store, fs, media: new InMemoryMedia() }, { query: 'dogs', broad: true, filters: EMPTY_FILTERS, sort: undefined, thumbnails: 'ensure' as const, limit: 10, offset: 0 });
+    expect(store.lastSearchInput?.match).toBe('(dogs* OR psy)');
   });
 
   it('propagates an expandTagTerms failure as a failed Result', async () => {
