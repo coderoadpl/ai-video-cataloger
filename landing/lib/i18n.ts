@@ -15,8 +15,13 @@ export function getDict(locale: Locale) {
         "Szukaj filmów i zdjęć RAW po scenach, słowach, osobach i miejscach. Nadawaj filmom nazwy na podstawie treści. Katalog zostaje na Macu.",
       ),
     },
-    tour: t("Walkthrough", "Jak to działa"),
-    privacy: t("Privacy", "Prywatność"),
+    nav: {
+      label: t("Main", "Główna nawigacja"),
+      useCases: t("Use cases", "Zastosowania"),
+      compare: t("Compare", "Porównania"),
+      faq: "FAQ",
+      blog: "Blog",
+    },
     language: t("Language", "Język"),
     theme: t("Switch light or dark mode", "Przełącz jasny lub ciemny motyw"),
     menu: "Menu",
@@ -44,74 +49,90 @@ export function getDict(locale: Locale) {
         t("Starry night", "Gwiaździsta noc"),
       ],
     },
-    inside: t("Inside the catalog", "Zajrzyj do katalogu"),
-    demo: t("Interactive example", "Interaktywny przykład"),
+    illustrative: t("Illustrative example · sample catalog", "Symulacja na przykładowych plikach"),
+    inside: t("See what your catalog could look like.", "Zobacz, jak może wyglądać twój katalog."),
+    offline: {
+      title: t("Your Mac can do it all offline.", "Do analizy wystarczy twój Mac."),
+      body: t(
+        "Download the models once. Then even without a connection, Ollama can describe your photos and videos and Whisper can transcribe the audio. No frames or recordings go to a cloud service. There’s no API bill.",
+        "Pobierz modele raz, a potem możesz pracować nawet bez internetu. Ollama opisze zdjęcia i filmy, a Whisper spisze rozmowy. Nie wysyłasz kadrów ani dźwięku do chmury i nie płacisz za analizę przez API.",
+      ),
+      cloud: t(
+        "Prefer a cloud model? Connect your own API key. Your provider’s rates apply.",
+        "Wolisz model w chmurze? Podłącz własny klucz API. Wtedy za usługę rozliczasz się z dostawcą.",
+      ),
+      action: t("Compare AI options", "Porównaj sposoby analizy"),
+    },
     chapters: {
-      photos: {
-        label: t("Photos + RAW", "Zdjęcia + RAW"),
-        title: t("Find the lake. Keep the RAW.", "Znajdź jezioro. Zachowaj RAW."),
+      rename: {
+        label: t("Rename", "Nazwy"),
+        title: t("Camera names in, readable names out.", "Co kryje się pod nazwą VID_4820.mp4?"),
         body: t(
-          "Pick a frame to see its tags. Descriptions and previews live in the catalog. Analysis never writes to the original photo.",
-          "Wybierz zdjęcie, żeby zobaczyć jego tagi. Opisy i podglądy trafiają do katalogu. Analiza nie zmienia oryginału.",
+          "Analyze All describes and tags each clip, then renames it with a date and a few words about the scene. To keep the original names, turn on Skip Auto-Rename in Settings first.",
+          "Kliknij „Analizuj wszystko”. Każdy film dostanie opis, tagi i nazwę z datą i krótkim opisem sceny. Wolisz zachować nazwy z aparatu? Najpierw włącz w Ustawieniach „Pomiń automatyczną zmianę nazw”.",
         ),
       },
-      people: {
-        label: t("People", "Osoby"),
-        title: t("Same person?", "Ta sama osoba?"),
+      search: {
+        label: t("Search", "Szukaj"),
+        title: t("Find the ferry, even when it’s off camera.", "Znajdź prom, nawet gdy nie ma go w kadrze."),
         body: t(
-          "Your Mac groups faces across video and photos using ONNX Runtime and Core ML. Review a match with 1, 2 or 3. Backspace undoes your choice.",
-          "Mac grupuje twarze z filmów i zdjęć dzięki ONNX Runtime i Core ML. Oceń parę klawiszem 1, 2 lub 3. Backspace cofa decyzję.",
+          "Type “ferry” to find a photo, a clip of the boat and a recording where someone mentions it. Try “last ferry” to find just the conversation.",
+          "Wpisz „prom”. Znajdziesz zdjęcie i film z promem, ale też nagranie, na którym ktoś o nim mówi. Wpisz „ostatni prom”, żeby znaleźć tę rozmowę.",
+        ),
+      },
+      photos: {
+        label: t("Photos + RAW", "Zdjęcia + RAW"),
+        title: t("RAW photos next to the footage.", "Zdjęcia RAW obok nagrań."),
+        body: t(
+          "ARW, DNG and HEIC share one Collection with your clips. For RAW files the catalog reads the embedded preview; the original file is never modified.",
+          "ARW, DNG i HEIC trafiają do tej samej Kolekcji co filmy. Z plików RAW katalog czyta wbudowany podgląd, a oryginał zostaje nietknięty.",
         ),
       },
       map: {
         label: t("Offline map", "Mapa offline"),
-        title: t("Follow the coastline.", "Wzdłuż wybrzeża."),
+        title: t("Where did we take that photo?", "Gdzie zrobiliśmy to zdjęcie?"),
         body: t(
-          "Pick a pin. Camera GPS places each shot on the map. Fill gaps from a Google Timeline export. The map ships with the app and makes zero network requests.",
-          "Wybierz pinezkę. Mapa korzysta z GPS aparatu, a luki uzupełnisz eksportem z Osi czasu Google. Jest częścią aplikacji i nie łączy się z siecią.",
+          "Camera GPS puts each file on a coarse offline map built into the app. Missing coordinates can be backfilled from a Google Timeline export via the CLI (gps backfill or photos gps backfill); those points appear on the map as approximate and never overwrite camera GPS.",
+          "Mapa działa bez internetu. Brakujące współrzędne możesz uzupełnić w CLI z eksportu Osi czasu Google (gps backfill lub photos gps backfill) — w aplikacji pojawiają się na mapie jako przybliżone i nie nadpisują GPS z aparatu.",
         ),
       },
-      video: {
-        label: t("Video", "Filmy"),
-        title: t("A name for every scene.", "Nazwa, która opisuje scenę."),
+      people: {
+        label: t("People", "Osoby"),
+        title: t("From the deck to the harbour.", "Rano na pokładzie, wieczorem w porcie."),
         body: t(
-          "Sample a fixed number of frames or scale with duration. Rate mode defaults to one frame per 30 seconds, with 3 to 24 frames per clip. Add local Whisper transcripts and optionally rename the file.",
-          "Wybierz stałą liczbę klatek lub dostosuj ją do długości filmu. W trybie fps aplikacja domyślnie pobiera jedną klatkę co 30 sekund, od 3 do 24 na film. Lokalny Whisper spisze dialogi. Zmiana nazwy jest opcjonalna.",
-        ),
-      },
-      cli: {
-        label: "Agent CLI",
-        title: t("Put a script on the night shift.", "Zostaw skrypt na noc."),
-        body: t(
-          "Install the CLI from the app menu. Add --json for an NDJSON event stream and use stable exit codes in scripts and agents. Replay a sample run here.",
-          "Zainstaluj CLI z menu aplikacji. Flaga --json włącza strumień zdarzeń NDJSON. Skrypty i agenci mogą polegać na stałych kodach wyjścia. Tu odtworzysz przykładowy przebieg.",
+          "Your Mac groups faces across videos and photos with ONNX Runtime and Core ML. Answer look-alike pairs with 1, 2 or 3. Backspace undoes a No or a Skip; a merge is final.",
+          "Mac grupuje podobne twarze na zdjęciach i filmach. Ty decydujesz, czy połączyć dwie osoby w jedną. Możesz cofnąć „Nie” i „Pomiń”, ale połączenie jest trwałe.",
         ),
       },
       ai: {
         label: t("AI setup", "Wybór AI"),
         title: t("Bring your own AI.", "Ty wybierasz model."),
         body: t(
-          "Try different setups on one clip. Each configuration keeps its own analysis, so you can compare results without overwriting a take.",
-          "Wypróbuj kilka konfiguracji na tym samym filmie. Każda zapisuje osobny wariant analizy. Porównasz je bez nadpisywania wyników.",
+          "Try different setups on one clip. Each configuration keeps its own analysis variant, so a new model never overwrites the last result.",
+          "Wypróbuj kilka konfiguracji na tym samym filmie. Każda zapisuje osobny wariant analizy, więc nowy model nie nadpisze poprzedniego wyniku.",
+        ),
+      },
+      cli: {
+        label: "Agent CLI",
+        title: t("Put a script on the night shift.", "Zostaw skrypt na noc."),
+        body: t(
+          "Install the CLI from the app menu. With --json, each event is a single line of NDJSON. Here you can step through the formatted events and check the exit code.",
+          "Zainstaluj CLI z menu aplikacji. Z opcją --json każde zdarzenie zajmuje jeden wiersz. Tutaj dla czytelności pokazujemy je z wcięciami. Na końcu skrypt sprawdza kod wyjścia.",
         ),
       },
     },
-    tags: [
-      t("lake · mountains · cabin", "jezioro · góry · chata"),
-      t("village · cliffs · sea", "miasteczko · klify · morze"),
-      t("river · forest · clouds", "rzeka · las · chmury"),
-    ],
+    seeExample: t("Open the full example", "Przejdź do pełnego przykładu"),
     decisions: [t("Yes", "Tak"), t("No", "Nie"), t("Skip", "Pomiń")],
     outcomes: [
-      t("Match confirmed", "Ta sama osoba"),
-      t("Kept separate", "Dwie różne osoby"),
-      t("Pair skipped", "Pominięto parę"),
+      t("Merged into one person. A merge cannot be undone.", "Scalono w jedną osobę. Scalenia nie da się cofnąć."),
+      t("We will remember these are different people.", "Zapamiętamy, że to różne osoby."),
+      t("We will ask again in 30 days.", "Zapytamy ponownie za 30 dni."),
     ],
     undo: t("Undo", "Cofnij"),
     replay: t("Replay events", "Odtwórz zdarzenia"),
     options: [
       {
-        name: t("On this Mac", "Na tym Macu"),
+        name: t("Local model", "Lokalny model"),
         title: "Ollama + Whisper",
         body: t(
           "For offline work, start with gemma3:4b on 8 GB or gemma3:12b on 16 GB. Download the models first.",
@@ -139,7 +160,7 @@ export function getDict(locale: Locale) {
       title: t("How it compares", "Na tle innych"),
       lead: t(
         "AI Video Cataloger puts videos and RAW photos in one catalog, with face grouping on your Mac, content-based video renaming and an offline map. Analysis runs on AI you already use: a local model, your own API key or a signed-in agent CLI.",
-        "AI Video Cataloger zbiera filmy i zdjęcia RAW w jednym katalogu. Twarze grupuje na Twoim Macu, filmom nadaje nazwy z ich treści, a miejsca pokazuje na mapie offline. Analizę wykona model, z którego już korzystasz: lokalny, przez Twój klucz API albo w zalogowanym CLI agenta.",
+        "Szukasz konkretnej sceny w długim filmie, łączysz biblioteki zdjęć czy porządkujesz dyski przed montażem? Zobacz, która aplikacja najlepiej pasuje do Twojej pracy.",
       ),
       caption: t(
         "AI Video Cataloger compared with Peakto, Invenio and Jumper",
@@ -412,7 +433,22 @@ export function getDict(locale: Locale) {
         },
       ],
     },
-    questions: t("Before you download", "Zanim pobierzesz"),
+    uses: {
+      title: t("How can AI Video Cataloger help?", "W czym pomoże ci AI Video Cataloger?"),
+      lead: t(
+        "Each page shows what you bring, what you get back and the steps in between, with a working example.",
+        "Wybierz przykład i przejdź przez niego krok po kroku.",
+      ),
+    },
+    teaser: {
+      title: t("Compare us with other apps.", "Porównaj nas z innymi."),
+      body: t(
+        "We’re not afraid of a little competition. See where each app works best.",
+        "Nie boimy się konkurencji. Zobacz, w czym sprawdzi się każda z aplikacji.",
+      ),
+      all: t("All comparisons", "Wszystkie porównania"),
+    },
+    questions: "FAQ",
     facts: [
       {
         id: "privacy",
