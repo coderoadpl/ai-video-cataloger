@@ -117,8 +117,10 @@ export interface Dictionary {
   details: {
     welcomeTitle: string;
     welcomeBody: string;
+    photosWelcomeBody: string;
     gettingStarted: string;
     gettingStartedSteps: readonly string[];
+    photosGettingStartedSteps: readonly string[];
     videoTags: string;
     videoInformation: string;
     photoInformation: string;
@@ -403,7 +405,7 @@ export interface Dictionary {
     missingCount: (count: number) => string;
     selectedFolderConfiguration: string;
     selectedFolderReady: string;
-    mustBeConfigured: (pieces: string) => string;
+    mustBeConfigured: (pieces: string, count?: number) => string;
     systemDependencies: string;
     warningsTitle: string;
     close: string;
@@ -415,7 +417,7 @@ export interface Dictionary {
   };
   readinessNotice: {
     title: string;
-    missing: (pieces: string) => string;
+    missing: (pieces: string, count?: number) => string;
     openSettings: string;
     openSetupWizard: string;
   };
@@ -489,6 +491,7 @@ export interface Dictionary {
     localFaceGroupingOffBody: string;
     modelsMissingTitle: string;
     modelsMissingBody: string;
+    modelsMissingBanner: string;
     installModels: string;
     noFaceGroupingsTitle: string;
     noFolderBody: string;
@@ -946,6 +949,7 @@ export interface Dictionary {
     provenanceProviderLocal: string;
     provenanceProviderApi: string;
     provenanceProviderHarness: string;
+    provenanceImported: string;
     provenanceLanguageAuto: string;
     provenanceLanguageEnglish: string;
     provenanceLanguagePolish: string;
@@ -1208,6 +1212,7 @@ export const en: Dictionary = {
   details: {
     welcomeTitle: 'Welcome to AI Video Cataloger',
     welcomeBody: 'Select a folder containing videos to get started. The app analyzes your videos locally to generate summaries, transcriptions, and smart file names.',
+    photosWelcomeBody: 'Select a folder containing photos to get started. The app scans your photos locally, builds fast previews, and generates descriptions and tags.',
     gettingStarted: 'Getting Started',
     gettingStartedSteps: [
       'Click "Open Folder" to select a folder with video files',
@@ -1215,6 +1220,12 @@ export const en: Dictionary = {
       'Select a video to view details and analysis results',
       'Click "Analyze" to process individual videos',
       'Terminal output shows real-time progress',
+    ],
+    photosGettingStartedSteps: [
+      'Click "Open Folder" to select a folder with photos',
+      'The sidebar will scan and list all detected photos',
+      'Select a photo to inspect its preview, EXIF data, and analysis',
+      'Click "Analyze" to generate descriptions and tags',
     ],
     videoTags: 'Video tags',
     videoInformation: 'Video Information',
@@ -1640,6 +1651,7 @@ export const en: Dictionary = {
     localFaceGroupingOffBody: 'Turn on local face grouping in Settings to group faces on this Mac.',
     modelsMissingTitle: 'Face grouping models are not installed',
     modelsMissingBody: 'Install the local model files before indexing face groupings.',
+    modelsMissingBanner: 'Face detection models are not installed. You can browse, rename, merge, and review existing people; install models only to index new photos or videos.',
     installModels: 'Install models',
     noFaceGroupingsTitle: 'No face groupings yet',
     noFolderBody: 'Select a folder, then run ai-video-cataloger faces index <folder>.',
@@ -2150,6 +2162,7 @@ export const en: Dictionary = {
     provenanceProviderLocal: 'Local',
     provenanceProviderApi: 'API',
     provenanceProviderHarness: 'Agent harness',
+    provenanceImported: 'Imported',
     provenanceLanguageAuto: 'app language (auto)',
     provenanceLanguageEnglish: 'English',
     provenanceLanguagePolish: 'Polish',
@@ -2424,6 +2437,7 @@ export const pl: Dictionary = {
   details: {
     welcomeTitle: 'Witaj w AI Video Cataloger',
     welcomeBody: 'Wybierz folder z filmami, aby rozpocząć. Aplikacja analizuje filmy lokalnie i generuje streszczenia, transkrypcje oraz inteligentne nazwy plików.',
+    photosWelcomeBody: 'Wybierz folder ze zdjęciami, aby rozpocząć. Aplikacja skanuje zdjęcia lokalnie, generuje szybkie podglądy oraz opisy i tagi.',
     gettingStarted: 'Pierwsze kroki',
     gettingStartedSteps: [
       'Kliknij „Otwórz folder”, aby wybrać folder z plikami wideo',
@@ -2431,6 +2445,12 @@ export const pl: Dictionary = {
       'Wybierz film, aby zobaczyć szczegóły i wyniki analizy',
       'Kliknij „Analizuj”, aby przeanalizować pojedyncze filmy',
       'Terminal pokazuje postęp w czasie rzeczywistym',
+    ],
+    photosGettingStartedSteps: [
+      'Kliknij „Otwórz folder”, aby wybrać folder ze zdjęciami',
+      'Pasek boczny zeskanuje i pokaże wykryte zdjęcia',
+      'Wybierz zdjęcie, aby zobaczyć podgląd, metadane EXIF i wyniki analizy',
+      'Kliknij „Analizuj”, aby wygenerować opisy i tagi',
     ],
     videoTags: 'Tagi filmu',
     videoInformation: 'Informacje o filmie',
@@ -2738,7 +2758,8 @@ export const pl: Dictionary = {
     missingCount: (count) => `Brakujące wymagania: ${count}`,
     selectedFolderConfiguration: 'Konfiguracja wybranego folderu',
     selectedFolderReady: 'Wybrany folder jest gotowy do analizy.',
-    mustBeConfigured: (pieces) => `${pieces} wymaga konfiguracji.`,
+    mustBeConfigured: (pieces, count) =>
+      `${pieces} ${(count !== undefined ? count >= 2 : pieces.includes(', ')) ? 'wymagają' : 'wymaga'} konfiguracji.`,
     systemDependencies: 'Zależności systemowe',
     warningsTitle: 'Ostrzeżenia',
     close: 'Zamknij',
@@ -2755,7 +2776,8 @@ export const pl: Dictionary = {
   },
   readinessNotice: {
     title: 'Konfiguracja analizy jest niepełna',
-    missing: (pieces) => `${pieces} musi być skonfigurowane przed uruchomieniem analizy.`,
+    missing: (pieces, count) =>
+      `${pieces} ${(count !== undefined ? count >= 2 : pieces.includes(', ')) ? 'muszą' : 'musi'} być skonfigurowane przed uruchomieniem analizy.`,
     openSettings: 'Otwórz ustawienia',
     openSetupWizard: 'Otwórz kreator konfiguracji',
   },
@@ -2862,6 +2884,7 @@ export const pl: Dictionary = {
     localFaceGroupingOffBody: 'Włącz lokalne grupowanie twarzy w Ustawieniach, aby grupować twarze na tym Macu.',
     modelsMissingTitle: 'Modele grupowania twarzy nie są zainstalowane',
     modelsMissingBody: 'Zainstaluj lokalne pliki modeli przed indeksowaniem grup twarzy.',
+    modelsMissingBanner: 'Modele detekcji twarzy nie są zainstalowane. Możesz przeglądać, nazywać, łączyć i weryfikować istniejące osoby; modele są potrzebne tylko do indeksowania nowych zdjęć lub filmów.',
     installModels: 'Zainstaluj modele',
     noFaceGroupingsTitle: 'Brak grup twarzy',
     noFolderBody: 'Wybierz folder, a potem uruchom ai-video-cataloger faces index <folder>.',
@@ -3373,6 +3396,7 @@ export const pl: Dictionary = {
     provenanceProviderLocal: 'Lokalny',
     provenanceProviderApi: 'API',
     provenanceProviderHarness: 'Agent harness',
+    provenanceImported: 'Zaimportowano',
     provenanceLanguageAuto: 'język aplikacji (auto)',
     provenanceLanguageEnglish: 'angielski',
     provenanceLanguagePolish: 'polski',

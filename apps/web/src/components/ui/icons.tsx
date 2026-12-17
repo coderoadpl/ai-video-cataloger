@@ -121,6 +121,12 @@ export const ArrowBackIcon = (props: SvgIconProps) => (
   </SvgIcon>
 );
 
+export const ArrowForwardIcon = (props: SvgIconProps) => (
+  <SvgIcon {...props}>
+    <path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z" />
+  </SvgIcon>
+);
+
 export const SearchIcon = (props: SvgIconProps) => (
   <SvgIcon {...props}>
     <path d="M9.5 3a6.5 6.5 0 0 1 5.16 10.45l4.44 4.45-1.2 1.2-4.45-4.44A6.5 6.5 0 1 1 9.5 3zm0 1.7a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6z" />

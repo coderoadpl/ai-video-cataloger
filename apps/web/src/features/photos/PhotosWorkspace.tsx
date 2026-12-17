@@ -41,7 +41,7 @@ export const PhotosWorkspace = ({ active, state, onSearchTag }: PhotosWorkspaceP
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       {state.folder === null ? (
-        <AnalysisWelcome />
+        <AnalysisWelcome media="photo" />
       ) : selectedItem === null ? (
         <Box
           data-testid="photos-workspace-empty"

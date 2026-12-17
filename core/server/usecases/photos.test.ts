@@ -703,6 +703,20 @@ describe('runPhotoGridThumbsPass', () => {
     expect(forced.ok && forced.value.generated).toBe(1);
   });
 
+  it('skips existing .grid.jpg files on disk when force is false even without a matching grid_thumbnail_state path', async () => {
+    const { deps, fs, media } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+    const fingerprint = fingerprintOf('a');
+    fs.addFile(`/home/.ai-video-cataloger/photo-artifacts/thumbs/${fingerprint}.grid.jpg`, { content: 'existing-grid' });
+    const generate = vi.spyOn(media, 'thumbnailFromFrame');
+
+    const pass = await runPhotoGridThumbsPass(deps, { force: false });
+
+    expect(pass).toMatchObject({ ok: true, value: { candidates: 1, generated: 0, skipped: 1, failed: 0 } });
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it('reports zero candidates when no proxies exist yet, instead of an error', async () => {
     const { deps } = buildDeps();
 

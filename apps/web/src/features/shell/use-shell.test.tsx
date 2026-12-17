@@ -143,6 +143,50 @@ describe('useShell', () => {
     await waitFor(() => expect(screen.getByText('Clear failed')).toBeDefined());
     clearRecent.mockRestore();
   });
+
+  it('ignores a stale slower check response when a newer folder selection succeeds first', async () => {
+    const slowResolvers: (() => void)[] = [];
+    const checkCalls: string[] = [];
+    const setCurrent = vi.spyOn(bridge.folder, 'setCurrent');
+    server.use(
+      http.get('/api/check', async ({ request }) => {
+        const folder = new URL(request.url).searchParams.get('folder') ?? '';
+        checkCalls.push(folder);
+        if (folder === '/slow-root') {
+          await new Promise<void>((resolve) => {
+            slowResolvers.push(resolve);
+          });
+        }
+        return HttpResponse.json({
+          ok: true,
+          data: { hasNestedDatabases: false, nestedPaths: [], ownNestedPaths: [], basePath: folder, scannedDirectories: 1 },
+        });
+      }),
+    );
+
+    const RaceProbe = () => {
+      const shell = useShell();
+      return (
+        <>
+          <button type="button" onClick={() => shell.selectRecentFolder('/slow-root')}>Open slow</button>
+          <button type="button" onClick={() => shell.selectRecentFolder('/fast-root', { skipNestedCheck: true })}>Open fast</button>
+        </>
+      );
+    };
+
+    renderWithProviders(<RaceProbe />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open slow' }));
+    await waitFor(() => expect(checkCalls).toEqual(['/slow-root']));
+    fireEvent.click(screen.getByRole('button', { name: 'Open fast' }));
+    await waitFor(() => expect(setCurrent).toHaveBeenCalledWith('/fast-root'));
+    expect(checkCalls).toEqual(['/slow-root']);
+
+    for (const resolve of slowResolvers) resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(setCurrent).toHaveBeenCalledTimes(1);
+    expect(setCurrent).toHaveBeenCalledWith('/fast-root');
+    setCurrent.mockRestore();
+  });
 });
 
 const NestedProbe = ({ folder }: { folder: string }) => {

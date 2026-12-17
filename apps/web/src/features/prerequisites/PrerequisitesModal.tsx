@@ -68,7 +68,7 @@ export const PrerequisitesModal = ({ open, folder, onClose }: PrerequisitesModal
                 {readiness.ready
                   ? dictionary.prerequisites.selectedFolderReady
                   : readiness.suggestedAction
-                    ?? dictionary.prerequisites.mustBeConfigured(readiness.missingPieces.map((piece) => piece.name).join(', '))}
+                    ?? dictionary.prerequisites.mustBeConfigured(readiness.missingPieces.map((piece) => piece.name).join(', '), readiness.missingPieces.length)}
               </Alert>
             </Box>
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>

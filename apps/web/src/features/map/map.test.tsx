@@ -470,3 +470,27 @@ it('keeps the non-modal popover anchored across zoom and closes on close button 
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(screen.queryByTestId('map-pin-popover')).toBeNull();
 });
+
+it('clamps MapPinPopover within the canvas bounds when a tall card opens near the upper half', () => {
+  const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 320 });
+  onTestFinished(() => {
+    if (originalOffsetHeight !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight');
+  });
+  renderThemed(
+    <popoverModule.MapPinPopover
+      anchor={{ x: 400, y: 240 }}
+      canvasSize={{ width: 800, height: 600 }}
+      location={location({ media: 'photo', thumbPath: '/var/tmp/thumbs/p1.jpg' })}
+      onClose={vi.fn()}
+      onOpenPreview={vi.fn()}
+      onOpenPhoto={vi.fn()}
+    />,
+  );
+  const popover = screen.getByTestId('map-pin-popover');
+  const topPx = Number.parseFloat(popover.style.top);
+  expect(topPx).toBeGreaterThanOrEqual(12);
+  expect(topPx + 320).toBeLessThanOrEqual(600 - 12);
+  expect(popover.style.transform).toBe('translateX(-50%)');
+});

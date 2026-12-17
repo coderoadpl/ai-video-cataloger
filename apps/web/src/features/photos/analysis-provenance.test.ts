@@ -47,4 +47,9 @@ describe('analysisProvenanceText', () => {
   it('leaves a label that is not provider/model/language shaped untouched', () => {
     expect(analysisProvenanceText({ label: 'legacy', createdAt }, en)).toMatch(/^legacy · /);
   });
+
+  it('omits epoch-zero timestamps and translates Imported labels in Polish', () => {
+    expect(analysisProvenanceText({ label: 'Imported (Example)', createdAt: '1970-01-01T00:00:00.000Z' }, pl)).toBe('Zaimportowano (Example)');
+    expect(analysisProvenanceText({ label: 'Imported (Example)', createdAt: '1970-01-01T00:00:00.000Z' }, en)).toBe('Imported (Example)');
+  });
 });

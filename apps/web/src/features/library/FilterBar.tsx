@@ -121,7 +121,20 @@ const FilterBarView = ({
   );
   const placeOptions = useMemo(() => facets.places.map((place) => place.name), [facets.places]);
   const placeCounts = useMemo(() => new Map(facets.places.map((place) => [place.name, place.count])), [facets.places]);
-  const folderOptions = useMemo(() => facets.folders.map((folder) => folder.folderId), [facets.folders]);
+  const folderOptions = useMemo(() => {
+    const options = facets.folders
+      .filter((folder) => {
+        if (media === 'all') return true;
+        const folderMedia = folder.media ?? 'video';
+        if (folderMedia === 'both') return true;
+        return folderMedia === media;
+      })
+      .map((folder) => folder.folderId);
+    if (state.folderId !== null && !options.includes(state.folderId)) {
+      options.push(state.folderId);
+    }
+    return options;
+  }, [facets.folders, media, state.folderId]);
   const foldersById = useMemo(
     () => new Map(facets.folders.map((folder) => [folder.folderId, folder])),
     [facets.folders],

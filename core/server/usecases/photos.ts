@@ -794,16 +794,9 @@ export const runPhotoGridThumbsPass = async (
     }
     fingerprints.sort();
   }
-  const stale = deps.globalCatalog === undefined || input.force
-    ? ok(fingerprints.map((fingerprint) => photoGridThumbPath(deps.fs, artifactsRoot, fingerprint)))
-    : await deps.globalCatalog.listGridThumbnailCandidates(
-      fingerprints.map((fingerprint) => photoGridThumbPath(deps.fs, artifactsRoot, fingerprint)), GRID_THUMBNAIL_GENERATION_VERSION,
-    );
-  if (!stale.ok) return stale;
-  const stalePaths = new Set(stale.value);
   const thumbsDir = deps.fs.join(artifactsRoot, 'thumbs');
   let existingThumbFiles: ReadonlySet<string> | null = null;
-  if (!input.force && stalePaths.size < fingerprints.length) {
+  if (!input.force && fingerprints.length > 0) {
     const listedThumbs = await deps.fs.listDirectory(thumbsDir);
     if (listedThumbs.ok) {
       const files = new Set<string>();
@@ -813,6 +806,13 @@ export const runPhotoGridThumbsPass = async (
       existingThumbFiles = files;
     }
   }
+  const stale = deps.globalCatalog === undefined || input.force || existingThumbFiles !== null
+    ? ok(fingerprints.map((fingerprint) => photoGridThumbPath(deps.fs, artifactsRoot, fingerprint)))
+    : await deps.globalCatalog.listGridThumbnailCandidates(
+      fingerprints.map((fingerprint) => photoGridThumbPath(deps.fs, artifactsRoot, fingerprint)), GRID_THUMBNAIL_GENERATION_VERSION,
+    );
+  if (!stale.ok) return stale;
+  const stalePaths = new Set(stale.value);
   await report(progress, 'photo-grid-thumbs-scanning', { candidates: fingerprints.length });
 
   let generated = 0;
@@ -824,11 +824,11 @@ export const runPhotoGridThumbsPass = async (
     }
     const proxyPath = photoProxyPath(deps.fs, artifactsRoot, fingerprint);
     const gridThumbnailPath = photoGridThumbPath(deps.fs, artifactsRoot, fingerprint);
+    if (!input.force && existingThumbFiles !== null && existingThumbFiles.has(`${fingerprint}.grid.jpg`)) {
+      skipped += 1;
+      continue;
+    }
     if (!stalePaths.has(gridThumbnailPath)) {
-      if (existingThumbFiles !== null && existingThumbFiles.has(`${fingerprint}.grid.jpg`)) {
-        skipped += 1;
-        continue;
-      }
       const cached = await deps.fs.isFile(gridThumbnailPath);
       if (!cached.ok) return cached;
       if (cached.value) { skipped += 1; continue; }

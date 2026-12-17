@@ -27,7 +27,7 @@ const affectedKeys = {
   video: [...catalog, ...browse, family(actions.variants({ fingerprint: ' ' }))],
   drive: [...catalog, ...browse, family(actions.variants({ fingerprint: ' ' })), family(actions.facesPeople)],
   photos: [family(actions.photosStatus()), ...browse, actions.indexStatus.queryKey],
-  faces: [family(actions.facesPeople), ...browse],
+  faces: [family(actions.facesPeople), actions.faceArtifacts.queryKey, ...browse],
   config,
   credentials: [actions.providers.queryKey, ...readiness],
   localAi,

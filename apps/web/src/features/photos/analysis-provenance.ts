@@ -22,6 +22,7 @@ export const analysisProvenanceText = (provenance: AnalysisProvenance, dictionar
         en: humanizedVariantLanguage('en', dictionary),
         pl: humanizedVariantLanguage('pl', dictionary),
       },
+      imported: dictionary.photos.provenanceImported,
     },
     (iso) => formatCapturedAt(iso, dictionary.locale),
   );

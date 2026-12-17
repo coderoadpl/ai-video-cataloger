@@ -90,7 +90,7 @@ export const usePeople = ({
   });
   const people = useQuery({
     ...actions.facesPeople,
-    enabled: active && facesEnabled === true && artifactsReady === true,
+    enabled: active && facesEnabled === true,
     refetchInterval: facesJobRunning ? intervalMs : false,
   });
 
@@ -325,7 +325,7 @@ export const usePeople = ({
     artifactsReady,
     isLoading: active && (
       facesIndex.isLoading
-      || (facesEnabled === true && artifactsReady === true && (status.isLoading || people.isLoading))
+      || (facesEnabled === true && (status.isLoading || people.isLoading))
     ),
     isBusy,
     error,

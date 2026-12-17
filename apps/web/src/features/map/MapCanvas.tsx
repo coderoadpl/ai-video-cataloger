@@ -135,6 +135,12 @@ export const MapCanvas = ({
     const node = containerRef.current;
     if (node === null) return undefined;
     const handleWheel = (event: WheelEvent) => {
+      const popover = event.target instanceof Element
+        ? event.target.closest('[data-testid="map-pin-popover"]')
+        : null;
+      if (popover instanceof HTMLElement && popover.scrollHeight > popover.clientHeight) {
+        return;
+      }
       event.preventDefault();
       zoomAtCenter(event.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR);
     };

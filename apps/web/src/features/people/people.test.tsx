@@ -402,6 +402,30 @@ describe('PeopleView', () => {
     expect(alert.textContent).toContain('Model download failed');
   });
 
+  it('shows existing catalogued people and a non-blocking banner even when face detection models are not installed', async () => {
+    stubPeople({
+      facesEnabled: true,
+      artifactsReady: false,
+      observations: 4,
+      people: [
+        person({
+          personId: 'p1',
+          displayName: 'Alex',
+          observationCount: 4,
+          fileCounts: { video: 1, photo: 1 },
+        }),
+      ],
+    });
+
+    renderThemed(
+      <PeopleView active folder={FOLDER} addLine={vi.fn()} onOpenSettings={vi.fn()} onOpenInCollection={vi.fn()} intervalMs={0} />,
+    );
+
+    expect(await screen.findByText('Alex')).toBeDefined();
+    expect(screen.getByTestId('people-models-banner')).toBeDefined();
+    expect(screen.queryByTestId('people-no-models-state')).toBeNull();
+  });
+
   it('shows the empty state pointing at Analysis, with no index button in the browse view', async () => {
     stubPeople({ facesEnabled: true, artifactsReady: true, observations: 0, people: [] });
 

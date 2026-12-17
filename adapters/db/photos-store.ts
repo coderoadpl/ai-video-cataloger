@@ -33,6 +33,7 @@ import type {
   PhotoAnalysisCandidate,
   PhotoAnalysisCandidates,
   PhotoAnalysisError,
+  PhotoCollectionFolderFacet,
   PhotoDetail,
   PhotoFaceIndexCandidate,
   PhotoFolderRecord,
@@ -121,6 +122,7 @@ export class SqlitePhotosStore implements PhotosStore {
   private writeEpoch = 0;
   private readonly countCache = new Map<string, number>();
   private countCacheRevision = '';
+  private collectionFolderFacetsCache: { revision: string; entries: PhotoCollectionFolderFacet[] } | null = null;
   private durabilityErrorCode: AppError['code'] | null = null;
   private lastPersistedAtMs: number;
   private batchDepth = 0;
@@ -749,6 +751,43 @@ export class SqlitePhotosStore implements PhotosStore {
         photoCount: numberValue(row[2]),
         analysedCount: numberValue(row[3]),
       }));
+    });
+  }
+
+  async listCollectionFolderFacets(): Promise<Result<PhotoCollectionFolderFacet[], AppError>> {
+    return this.read((_db, client) => {
+      const revision = this.stateRevisionOf(client);
+      if (this.collectionFolderFacetsCache?.revision === revision) {
+        return this.collectionFolderFacetsCache.entries.map((entry) => ({ ...entry }));
+      }
+      const result = client.exec(
+        `WITH visible_photos AS (
+           SELECT p.fingerprint, p.folder_id
+           FROM photos p
+           WHERE p.hidden_at IS NULL
+             AND EXISTS (SELECT 1 FROM photo_analyses pa WHERE pa.fingerprint = p.fingerprint)
+         ),
+         folder_photos AS (
+           SELECT folder_id, fingerprint FROM visible_photos
+           UNION
+           SELECT pp.folder_id, pp.fingerprint
+           FROM photo_paths pp
+           JOIN visible_photos vp ON vp.fingerprint = pp.fingerprint
+         )
+         SELECT pf.folder_id AS folder_id, pf.current_path AS current_path,
+                COUNT(DISTINCT fp.fingerprint) AS photo_count
+         FROM photo_folders pf
+         JOIN folder_photos fp ON fp.folder_id = pf.folder_id
+         GROUP BY pf.folder_id
+         ORDER BY pf.current_path ASC`,
+      );
+      const entries = (result[0]?.values ?? []).map((row): PhotoCollectionFolderFacet => ({
+        folderId: stringValue(row[0]),
+        currentPath: canonicalPath(stringValue(row[1])),
+        count: numberValue(row[2]),
+      }));
+      this.collectionFolderFacetsCache = { revision, entries };
+      return entries.map((entry) => ({ ...entry }));
     });
   }
 
@@ -1481,6 +1520,7 @@ export class SqlitePhotosStore implements PhotosStore {
     this.connectionEpoch += 1;
     this.countCache.clear();
     this.countCacheRevision = '';
+    this.collectionFolderFacetsCache = null;
     try {
       closeHomeDatabase(state);
     } finally {

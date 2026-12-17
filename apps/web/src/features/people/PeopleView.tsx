@@ -443,7 +443,7 @@ export const PeopleView = ({
           action={<Button variant="contained" onClick={onOpenSettings}>{dictionary.common.openSettings}</Button>}
           testId="people-disabled-state"
         />
-      ) : people.artifactsReady === false ? (
+      ) : people.artifactsReady === false && people.observations === 0 && people.people.length === 0 ? (
         <EmptyState
           title={dictionary.people.modelsMissingTitle}
           body={dictionary.people.modelsMissingBody}
@@ -468,6 +468,25 @@ export const PeopleView = ({
         />
       ) : reviewOpen ? (
         <>
+          {people.artifactsReady === false ? (
+            <Alert
+              severity="info"
+              data-testid="people-models-banner"
+              action={(
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={people.installArtifacts}
+                  disabled={people.isBusy}
+                  data-testid="people-install-models"
+                >
+                  {dictionary.people.installModels}
+                </Button>
+              )}
+            >
+              {dictionary.people.modelsMissingBanner}
+            </Alert>
+          ) : null}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <Button
               variant="outlined"
@@ -487,6 +506,25 @@ export const PeopleView = ({
         </>
       ) : (
         <>
+          {people.artifactsReady === false ? (
+            <Alert
+              severity="info"
+              data-testid="people-models-banner"
+              action={(
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={people.installArtifacts}
+                  disabled={people.isBusy}
+                  data-testid="people-install-models"
+                >
+                  {dictionary.people.installModels}
+                </Button>
+              )}
+            >
+              {dictionary.people.modelsMissingBanner}
+            </Alert>
+          ) : null}
           {foldedOpen ? (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <Button

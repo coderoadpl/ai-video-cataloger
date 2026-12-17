@@ -38,7 +38,10 @@ const provenanceText = (
   dictionary: Dictionary,
   provenance: { label: string; createdAt: string },
 ): string => {
-  const segments = provenance.label.split(' · ');
+  const rawLabel = provenance.label.startsWith('Imported (')
+    ? `${dictionary.photos.provenanceImported}${provenance.label.slice('Imported'.length)}`
+    : provenance.label;
+  const segments = rawLabel.split(' · ');
   const provider = segments[0];
   const model = segments[1];
   const language = segments[2];
@@ -49,7 +52,9 @@ const provenanceText = (
   };
   const label = segments.length === 3 && provider !== undefined && model !== undefined && language !== undefined
     ? [providerLabels[provider] ?? provider, model, language === 'auto' ? dictionary.photos.provenanceLanguageAuto : language].join(' · ')
-    : provenance.label;
+    : rawLabel;
+  const parsedTimestamp = Date.parse(provenance.createdAt);
+  if (!Number.isFinite(parsedTimestamp) || parsedTimestamp <= 0) return label;
   const timestamp = formatCapturedAt(provenance.createdAt, dictionary.locale);
   return timestamp === null ? label : `${label} · ${timestamp}`;
 };
