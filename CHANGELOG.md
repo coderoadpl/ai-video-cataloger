@@ -14,13 +14,20 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+## [0.6.48] - 2026-12-17
+
 ### Fixed
 
-- Map pin detail popovers now measure their rendered height and hard-clamp inside the map canvas bounds so the title and close button are never clipped when a pin sits in the upper half of the map.
-- Opening a photo or video in Analysis from Collection or People now skips recursive nested-database scans for registered catalog folders, ignores stale superseded folder checks, and expands the photo's exact subfolder in the Photos tree instead of landing on an empty root folder.
-- Collection `Folder` facets now include photo folders from `photos.db` (filtered by the active media chip and inheriting online state from their photo root without probing every subfolder).
-- People (`Osoby`) now renders existing catalogued people and pair review normally when local face-detection model files are absent, showing a non-blocking banner instead of hiding the library behind a missing-models empty state.
-- Photo provenance omits epoch-zero (`1970-01-01`) timestamps and translates `Imported` in Polish, the shared media viewer uses symmetric previous/next arrows, `runPhotoGridThumbsPass` (`force: false`) skips existing `.grid.jpg` files even when the catalog home path changed, and Polish Analysis welcome/readiness copy matches photos and plural prerequisites.
+- Map pin detail popovers now measure their rendered height and hard-clamp inside the map canvas bounds so the title and close button are never clipped when a pin sits in the upper half of the map
+  ([`b6f90b0`](https://github.com/coderoadpl/ai-video-cataloger/commit/b6f90b0f4df5ebdf7d42b7c561586f679168261f)).
+- Opening a photo or video in Analysis from Collection or People now skips recursive nested-database scans for registered catalog folders, ignores stale superseded folder checks, and expands the photo's exact subfolder in the Photos tree instead of landing on an empty root folder
+  ([`b6f90b0`](https://github.com/coderoadpl/ai-video-cataloger/commit/b6f90b0f4df5ebdf7d42b7c561586f679168261f)).
+- Collection `Folder` facets now include photo folders from `photos.db` (filtered by the active media chip and inheriting online state from their photo root without probing every subfolder)
+  ([`b6f90b0`](https://github.com/coderoadpl/ai-video-cataloger/commit/b6f90b0f4df5ebdf7d42b7c561586f679168261f)).
+- People (`Osoby`) now renders existing catalogued people and pair review normally when local face-detection model files are absent, showing a non-blocking banner instead of hiding the library behind a missing-models empty state
+  ([`b6f90b0`](https://github.com/coderoadpl/ai-video-cataloger/commit/b6f90b0f4df5ebdf7d42b7c561586f679168261f)).
+- Photo provenance omits epoch-zero (`1970-01-01`) timestamps and translates `Imported` in Polish, the shared media viewer uses symmetric previous/next arrows, `runPhotoGridThumbsPass` (`force: false`) skips existing `.grid.jpg` files even when the catalog home path changed, and Polish Analysis welcome/readiness copy matches photos and plural prerequisites
+  ([`b6f90b0`](https://github.com/coderoadpl/ai-video-cataloger/commit/b6f90b0f4df5ebdf7d42b7c561586f679168261f)).
 
 ## [0.6.47] - 2026-12-17
 
