@@ -78,8 +78,13 @@ export const useShell = (): ShellState => {
         }
         await bridge.folder.setCurrent(folderPath);
         if (isStale()) return;
-        await refreshFolders();
+        const [current, recent] = await Promise.all([
+          bridge.folder.getCurrent(),
+          bridge.folder.getRecent(),
+        ]);
         if (isStale()) return;
+        setCurrentFolder(current);
+        setRecentFolders(recent);
         setFolderAcceptedToken((token) => token + 1);
       } catch (error) {
         if (!isStale()) {
@@ -91,7 +96,7 @@ export const useShell = (): ShellState => {
         }
       }
     },
-    [refreshFolders, queryClient],
+    [queryClient],
   );
 
   const closeNestedDb = useCallback(() => {

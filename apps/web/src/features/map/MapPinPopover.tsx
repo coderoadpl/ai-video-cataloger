@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { Box, Button, Chip, IconButton, Paper, Typography } from '@mui/material';
 
 import { CloseIcon } from '../../components/ui/icons.js';
@@ -24,22 +24,21 @@ const ESTIMATED_CARD_HEIGHT = 360;
 
 export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPreview, onOpenPhoto }: MapPinPopoverProps) => {
   const dictionary = useDictionary();
-  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [cardElement, setCardElement] = useState<HTMLDivElement | null>(null);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
 
   useLayoutEffect(() => {
-    const element = cardRef.current;
-    if (element === null) return undefined;
+    if (cardElement === null) return undefined;
     const measure = () => {
-      const next = element.offsetHeight;
+      const next = cardElement.offsetHeight;
       if (next > 0) setMeasuredHeight(next);
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
+    observer.observe(cardElement);
     return () => observer.disconnect();
-  }, [location?.fingerprint]);
+  }, [cardElement]);
 
   if (anchor === null || location === null) return null;
   if (anchor.x < 0 || anchor.x > canvasSize.width || anchor.y < 0 || anchor.y > canvasSize.height) return null;
@@ -66,16 +65,11 @@ export const MapPinPopover = ({ anchor, canvasSize, location, onClose, onOpenPre
 
   return (
     <Paper
-      ref={cardRef}
+      ref={setCardElement}
       elevation={6}
       role="dialog"
       aria-label={location.finalName ?? location.fileName}
       data-testid="map-pin-popover"
-      onWheel={(event) => {
-        if (event.currentTarget.scrollHeight > event.currentTarget.clientHeight) {
-          event.stopPropagation();
-        }
-      }}
       style={{
         left: clampedX,
         top,

@@ -626,6 +626,12 @@ export interface PhotoMediaPort {
   }): Promise<Result<PhotoProxyOutcome, AppError>>;
 }
 
+export interface PhotoCollectionFolderFacet {
+  folderId: string;
+  currentPath: string;
+  count: number;
+}
+
 export interface PhotosStore {
   databasePath(): string;
   stateRevision?(): string | null;
@@ -659,6 +665,7 @@ export interface PhotosStore {
   }): Promise<Result<void, AppError>>;
   listRoots(): Promise<Result<PhotoRootSummary[], AppError>>;
   listFolderTree(): Promise<Result<PhotoFolderTreeEntry[], AppError>>;
+  listCollectionFolderFacets(): Promise<Result<PhotoCollectionFolderFacet[], AppError>>;
   listPhotosInFolder(folderId: string): Promise<Result<PhotoListItem[], AppError>>;
   listPhotosPage(input: { root: string | null; offset: number; limit: number }):
     Promise<Result<{ total: number; items: PhotoListItem[] }, AppError>>;

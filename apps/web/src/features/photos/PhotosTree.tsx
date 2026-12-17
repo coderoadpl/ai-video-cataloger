@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Box, CircularProgress, List, ListItemButton, Tooltip, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 
@@ -220,6 +220,33 @@ export const PhotosTree = ({ root, selectedFingerprint, revealFolderPath = null,
   const rows = useMemo(() => buildPhotoTreeRows({ roots, isExpanded, loadedFolder }), [roots, isExpanded, loadedFolder]);
   const rowHeights = useMemo(() => rows.map(rowHeightOf), [rows]);
   const { range, onScroll, containerRef } = useWindowedList(rowHeights);
+  const scrollContainerRef = useRef<HTMLElement | null>(null);
+  const setListRef = useCallback((element: HTMLElement | null) => {
+    scrollContainerRef.current = element;
+    containerRef(element);
+  }, [containerRef]);
+  const scrolledFingerprintRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (selectedFingerprint === null) {
+      scrolledFingerprintRef.current = null;
+      return;
+    }
+    if (scrolledFingerprintRef.current === selectedFingerprint) return;
+    const targetIndex = rows.findIndex((row) => row.kind === 'photo' && row.item.fingerprint === selectedFingerprint);
+    if (targetIndex < 0) return;
+    scrolledFingerprintRef.current = selectedFingerprint;
+    const container = scrollContainerRef.current;
+    if (container === null) return;
+    let offset = 0;
+    for (let index = 0; index < targetIndex; index += 1) {
+      offset += rowHeights[index] ?? 0;
+    }
+    const rowHeight = rowHeights[targetIndex] ?? PHOTO_ITEM_ROW_HEIGHT;
+    if (offset < container.scrollTop || offset + rowHeight > container.scrollTop + container.clientHeight) {
+      container.scrollTop = Math.max(0, offset - Math.floor(container.clientHeight / 3));
+    }
+  }, [selectedFingerprint, rows, rowHeights]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -231,7 +258,7 @@ export const PhotosTree = ({ root, selectedFingerprint, revealFolderPath = null,
       <List
         dense
         disablePadding
-        ref={containerRef}
+        ref={setListRef}
         onScroll={onScroll}
         role="tree"
         aria-label={dictionary.batchToolbar.wholeTree}

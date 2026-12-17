@@ -60,6 +60,7 @@ export const AppLayoutWorkspace = () => {
     active: photosAnalysisActive,
     addLine: terminal.addLine,
     folder: shell.currentFolder,
+    isCheckingFolder: shell.isCheckingFolder,
   });
   const workspace = useCatalogWorkspace(shell.currentFolder);
   const { catalog, tree, videoRegistry, selected, selectKey, followRenamedSelection, setScope,

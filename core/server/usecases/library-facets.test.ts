@@ -290,6 +290,51 @@ describe('libraryFacets', () => {
       fileName: 'b.jpg',
       currentPath: `${folderOnline.currentPath}/b.jpg`,
     });
+    await photos.upsertFolder({
+      folderId: 'path-33333333',
+      currentPath: '/media/photos/unanalyzed-only',
+      displayName: 'unanalyzed-only',
+      firstSeenAt: '2026-01-01T00:00:00.000Z',
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+      defaultConfigId: null,
+    });
+    await photos.upsertPhoto({
+      ...basePhoto,
+      fingerprint: 'ph-3',
+      folderId: 'path-33333333',
+      fileName: 'c.jpg',
+      currentPath: '/media/photos/unanalyzed-only/c.jpg',
+    });
+    await photos.upsertPhoto({
+      ...basePhoto,
+      fingerprint: 'ph-4',
+      folderId: 'path-11111111',
+      fileName: 'd.jpg',
+      currentPath: '/media/photos/2025-04-07 Zażółć/d.jpg',
+      hiddenAt: 1760000000000,
+    });
+    await photos.upsertAnalysisConfig({
+      configId: 'cfg-1',
+      descriptorJson: '{}',
+      label: 'local · gemma3:4b · pl',
+      now: '2026-01-01T00:00:00.000Z',
+    });
+    for (const fingerprint of ['ph-1', 'ph-2', 'ph-4']) {
+      await photos.recordPhotoAnalysis({
+        fingerprint,
+        configId: 'cfg-1',
+        description: 'desc',
+        scene: 'other',
+        quality: 'good',
+        language: 'pl',
+        analyzer: 'local',
+        model: 'gemma3:4b',
+        batchSize: 1,
+        usageJson: null,
+        tags: ['tag'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+    }
 
     const existsSpy = vi.spyOn(fs, 'exists');
     const result = await libraryFacets({ globalCatalog, fs, photos });
@@ -297,8 +342,8 @@ describe('libraryFacets', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.folders).toEqual([
-      { folderId: folderOnline.folderId, displayName: 'online', currentPath: '/media/online', online: true, count: 2, media: 'both' },
       { folderId: 'path-11111111', displayName: '2025-04-07 Zażółć', currentPath: '/media/photos/2025-04-07 Zażółć', online: true, count: 1, media: 'photo' },
+      { folderId: folderOnline.folderId, displayName: 'online', currentPath: '/media/online', online: true, count: 2, media: 'both' },
     ]);
     expect(existsSpy.mock.calls.map(([p]) => p)).not.toContain('/media/photos/2025-04-07 Zażółć');
   });

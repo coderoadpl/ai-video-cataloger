@@ -49,7 +49,7 @@ describe('analysisProvenanceText', () => {
   });
 
   it('omits epoch-zero timestamps and translates Imported labels in Polish', () => {
-    expect(analysisProvenanceText({ label: 'Imported (PHOTO LIBRA)', createdAt: '1970-01-01T00:00:00.000Z' }, pl)).toBe('Zaimportowano (PHOTO LIBRA)');
-    expect(analysisProvenanceText({ label: 'Imported (PHOTO LIBRA)', createdAt: '1970-01-01T00:00:00.000Z' }, en)).toBe('Imported (PHOTO LIBRA)');
+    expect(analysisProvenanceText({ label: 'Imported (Example)', createdAt: '1970-01-01T00:00:00.000Z' }, pl)).toBe('Zaimportowano (Example)');
+    expect(analysisProvenanceText({ label: 'Imported (Example)', createdAt: '1970-01-01T00:00:00.000Z' }, en)).toBe('Imported (Example)');
   });
 });

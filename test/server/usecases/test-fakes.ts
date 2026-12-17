@@ -113,6 +113,7 @@ import type {
   PhotoAnalysisCandidate,
   PhotoAnalysisCandidates,
   PhotoAnalysisError,
+  PhotoCollectionFolderFacet,
   PhotoDetail,
   PhotoFaceIndexCandidate,
   PhotoFolderRecord,
@@ -2737,6 +2738,37 @@ export class InMemoryPhotosStore implements PhotosStore {
         const count = counts.get(folder.folderId) ?? { photoCount: 0, analysedCount: 0 };
         return { folderId: folder.folderId, currentPath: folder.currentPath, ...count };
       })
+      .sort((left, right) => left.currentPath.localeCompare(right.currentPath));
+    return Promise.resolve(ok(entries));
+  }
+
+  listCollectionFolderFacets(): Promise<Result<PhotoCollectionFolderFacet[], AppError>> {
+    const visible = new Set<string>();
+    for (const photo of this.photoRows.values()) {
+      if ((photo.hiddenAt ?? null) === null && this.analysesFor(photo.fingerprint).length > 0) {
+        visible.add(photo.fingerprint);
+      }
+    }
+    const fingerprintsByFolder = new Map<string, Set<string>>();
+    for (const photo of this.photoRows.values()) {
+      if (!visible.has(photo.fingerprint)) continue;
+      const fingerprints = fingerprintsByFolder.get(photo.folderId) ?? new Set<string>();
+      fingerprints.add(photo.fingerprint);
+      fingerprintsByFolder.set(photo.folderId, fingerprints);
+    }
+    for (const sighting of this.sightings.values()) {
+      if (!visible.has(sighting.fingerprint)) continue;
+      const fingerprints = fingerprintsByFolder.get(sighting.folderId) ?? new Set<string>();
+      fingerprints.add(sighting.fingerprint);
+      fingerprintsByFolder.set(sighting.folderId, fingerprints);
+    }
+    const entries = [...this.folders.values()]
+      .filter((folder) => (fingerprintsByFolder.get(folder.folderId)?.size ?? 0) > 0)
+      .map((folder): PhotoCollectionFolderFacet => ({
+        folderId: folder.folderId,
+        currentPath: folder.currentPath,
+        count: fingerprintsByFolder.get(folder.folderId)?.size ?? 0,
+      }))
       .sort((left, right) => left.currentPath.localeCompare(right.currentPath));
     return Promise.resolve(ok(entries));
   }

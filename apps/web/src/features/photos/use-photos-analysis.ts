@@ -124,7 +124,12 @@ export const usePhotosAnalysis = ({ active, addLine, folder, intervalMs = 1000 }
   const queryClient = useQueryClient();
   const dictionary = useDictionary();
   const [scopePreference, setScopePreference] = useState<PhotosAnalysisScope>(() => readScope());
-  const [selectedFingerprint, setSelectedFingerprint] = useState<string | null>(null);
+  const [selectedFingerprint, setSelectedFingerprintState] = useState<string | null>(null);
+  const [selectionToken, setSelectionToken] = useState(0);
+  const setSelectedFingerprint = useCallback((fingerprint: string | null) => {
+    setSelectedFingerprintState(fingerprint);
+    if (fingerprint !== null) setSelectionToken((token) => token + 1);
+  }, []);
   const [activeJobLabel, setActiveJobLabel] = useState<string | null>(null);
   const [activeAnalyzeJobId, setActiveAnalyzeJobId] = useState<string | null>(null);
   const [analyzeProgress, setAnalyzeProgress] = useState<{ current: number; total: number } | null>(null);
@@ -186,14 +191,14 @@ export const usePhotosAnalysis = ({ active, addLine, folder, intervalMs = 1000 }
     return parentFolder(detail.data.photo.currentPath);
   }, [detail.data, selectedFingerprint]);
 
-  const autoSwitchedFingerprintRef = useRef<string | null>(null);
+  const autoSwitchedTokenRef = useRef<number>(0);
   useEffect(() => {
     if (selectedFingerprint === null || selectedPhotoFolder === null || selectedRoot === null || !treeScopeAvailable) return;
     if (selectedPhotoFolder === selectedRoot) return;
-    if (autoSwitchedFingerprintRef.current === selectedFingerprint) return;
-    autoSwitchedFingerprintRef.current = selectedFingerprint;
+    if (autoSwitchedTokenRef.current === selectionToken) return;
+    autoSwitchedTokenRef.current = selectionToken;
     setScopePreference('tree');
-  }, [selectedFingerprint, selectedPhotoFolder, selectedRoot, treeScopeAvailable]);
+  }, [selectedFingerprint, selectedPhotoFolder, selectedRoot, treeScopeAvailable, selectionToken]);
 
   const variants = useQuery({
     ...actions.photosVariants({ fingerprint: selectedFingerprint ?? '' }),

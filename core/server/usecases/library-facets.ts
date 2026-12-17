@@ -58,8 +58,8 @@ export const libraryFacets = async (
   if (!hiddenPhotoFingerprints.ok) return hiddenPhotoFingerprints;
   const facets = await deps.globalCatalog.listLibraryFacets(hiddenPhotoFingerprints.value);
   if (!facets.ok) return facets;
-  const photoTree = await deps.photos.listFolderTree();
-  if (!photoTree.ok) return photoTree;
+  const photoFolders = await deps.photos.listCollectionFolderFacets();
+  if (!photoFolders.ok) return photoFolders;
   const photoRoots = await deps.photos.listRoots();
   if (!photoRoots.ok) return photoRoots;
 
@@ -70,7 +70,7 @@ export const libraryFacets = async (
   const probePaths: string[] = facets.value.folders.map((folder) => folder.currentPath);
   for (const root of sortedPhotoRootPaths) probePaths.push(root);
   const unrootedPhotoPaths: string[] = [];
-  for (const entry of photoTree.value) {
+  for (const entry of photoFolders.value) {
     if (owningPhotoRootFor(entry.currentPath, sortedPhotoRootPaths) === null) {
       unrootedPhotoPaths.push(entry.currentPath);
     }
@@ -94,10 +94,10 @@ export const libraryFacets = async (
     folders.map((folder) => [folder.currentPath, folder]),
   );
 
-  for (const photoFolder of photoTree.value) {
+  for (const photoFolder of photoFolders.value) {
     const existing = byPath.get(photoFolder.currentPath);
     if (existing !== undefined) {
-      existing.count += photoFolder.photoCount;
+      existing.count += photoFolder.count;
       existing.media = 'both';
       continue;
     }
@@ -110,15 +110,21 @@ export const libraryFacets = async (
       displayName: photoFolderDisplayName(deps.fs, photoFolder.currentPath, owningRoot),
       currentPath: photoFolder.currentPath,
       online,
-      count: photoFolder.photoCount,
+      count: photoFolder.count,
       media: 'photo',
     };
     folders.push(entry);
     byPath.set(photoFolder.currentPath, entry);
   }
+  folders.sort((left, right) => left.displayName.localeCompare(right.displayName) || left.currentPath.localeCompare(right.currentPath));
 
-  const offlineVideoFolders = folders.filter((folder) => folder.media !== 'photo' && !folder.online).length;
-  const offlinePhotoRoots = sortedPhotoRootPaths.filter((root) => onlineMap.value.get(root) === false).length;
+  const offlinePaths = new Set<string>();
+  for (const folder of folders) {
+    if (folder.media !== 'photo' && !folder.online) offlinePaths.add(folder.currentPath);
+  }
+  for (const root of sortedPhotoRootPaths) {
+    if (onlineMap.value.get(root) === false) offlinePaths.add(root);
+  }
 
   return ok({
     ...facets.value,
@@ -127,7 +133,7 @@ export const libraryFacets = async (
     counts: {
       ...facets.value.counts,
       hidden: facets.value.counts.hidden + hiddenPhotos.value,
-      offlineFolders: offlineVideoFolders + offlinePhotoRoots,
+      offlineFolders: offlinePaths.size,
     },
   });
 };

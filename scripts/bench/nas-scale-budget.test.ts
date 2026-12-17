@@ -353,7 +353,7 @@ const seedNasCatalog = async (home: string): Promise<SimulatedNasState> => {
 
   const photos = new SqlitePhotosStore({ homeDirectory: home });
   const photoFolder: PhotoFolderRecord = {
-    folderId: 'path-nas-0001',
+    folderId: 'path-00000001',
     currentPath: `${ONLINE_MOUNT}/group-00/photos-root`,
     displayName: 'photos-root',
     firstSeenAt: isoAt(0),

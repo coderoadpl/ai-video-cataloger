@@ -214,16 +214,22 @@ const updateMenu = async (deps: Pick<IpcDeps, 'refreshRecentFoldersMenu' | 'fold
   deps.refreshRecentFoldersMenu(await deps.folderStore.getRecent());
 };
 
+let setFolderCurrentSequence = 0;
+
 export const setFolderCurrent = async (
   deps: Pick<IpcDeps, 'folderStore' | 'folderWatch' | 'refreshRecentFoldersMenu'>,
   folderPathInput: unknown,
 ): Promise<FolderSetCurrentResult> => {
   const folderPath = stringSchema.safeParse(folderPathInput);
   if (!folderPath.success) return { ok: false, error: 'Folder path must be a string' };
+  const sequence = setFolderCurrentSequence + 1;
+  setFolderCurrentSequence = sequence;
   if (!(await isAbsoluteDirectory(folderPath.data))) {
     return { ok: false, error: `Not a valid folder: ${folderPath.data}` };
   }
+  if (setFolderCurrentSequence !== sequence) return { ok: true };
   await deps.folderStore.setCurrent(folderPath.data);
+  if (setFolderCurrentSequence !== sequence) return { ok: true };
   void deps.folderWatch.watch(folderPath.data).catch((error: unknown) => {
     console.error(`Auto-refresh watcher failed to start for ${folderPath.data}:`, error);
   });
