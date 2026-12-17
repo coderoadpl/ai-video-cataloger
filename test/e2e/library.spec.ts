@@ -350,7 +350,7 @@ test.describe('Library: same-session visibility, search, and subtitled preview',
       const folderInput = session.page.getByTestId('library-filter-folder').getByRole('combobox');
       await folderInput.click();
       await folderInput.pressSequentially(fixture.folderLabel);
-      await session.page.getByRole('option', { name: `${fixture.folderLabel} (1)` }).click();
+      await session.page.getByRole('option', { name: `${fixture.folderLabel} (2)` }).click();
       await expect(session.page.getByTestId(`library-chip-folder:${fixture.folderId}`)).toBeVisible();
 
       const photo = session.page.locator(
