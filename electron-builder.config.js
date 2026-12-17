@@ -74,6 +74,7 @@ const config = {
     entitlementsInherit: 'build/entitlements.mac.plist',
   },
   dmg: {
+    artifactName: 'AI-Video-Cataloger-${arch}.dmg',
     contents: [
       {
         x: 130,

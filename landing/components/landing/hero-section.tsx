@@ -10,20 +10,13 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import { useState } from "react";
+import { frame } from "@/lib/asset";
+import { finalName, videos } from "@/lib/content/catalog";
 import { DOWNLOAD_URL } from "@/lib/download";
 import type { Dictionary } from "@/lib/i18n";
 import { IS_NOTARIZED } from "./first-open";
 
-const clips = [
-  { frame: "jellyfish", source: "IMG_4021.mp4", name: "jellyfish-underwater-scene", duration: "00:18" },
-  { frame: "lake", source: "DSC_0139.mov", name: "alpine-lake-cabin", duration: "01:42" },
-  { frame: "canyon", source: "IMG_5620.mp4", name: "road-through-red-canyon", duration: "00:36" },
-  { frame: "city", source: "VID_0273.mov", name: "downtown-rush-hour", duration: "02:05" },
-  { frame: "forest", source: "DSC_9532.mp4", name: "river-in-pine-forest", duration: "00:54" },
-  { frame: "sunset", source: "IMG_3107.mov", name: "sunset-over-ridges", duration: "00:27" },
-  { frame: "coast", source: "VID_4820.mp4", name: "cliffside-village-by-sea", duration: "01:10" },
-  { frame: "stars", source: "DSC_0891.mov", name: "stars-above-mountains", duration: "00:49" },
-];
+const clips = videos;
 
 export function Download({ dict }: { dict: Dictionary }) {
   return (
@@ -41,14 +34,13 @@ export function Hero({ dict }: { dict: Dictionary }) {
   const step = (by: number) => select((old) => (old + by + clips.length) % clips.length);
   return (
     <section className="theater" id="hero">
-      <Image
-        key={current.frame}
-        src={`/frames/${current.frame}.webp`}
-        className="still"
-        fill
-        priority
-        alt={hero.clips[index]}
-      />
+      <picture key={current.id}>
+        <source
+          media="(min-width: 1500px), (min-width: 760px) and (min-resolution: 1.5dppx)"
+          srcSet={frame(current.frame === "coast" ? "riviera" : `${current.frame}--wide`)}
+        />
+        <Image src={frame(current.frame)} className="still" fill loading="eager" fetchPriority="high" alt={hero.clips[index]} />
+      </picture>
       <div className="wrap">
         <div className="pitch">
           <h1>
@@ -84,9 +76,7 @@ export function Hero({ dict }: { dict: Dictionary }) {
               <Film size={16} />
               <span>{current.source}</span>
               <ArrowRight size={17} />
-              <strong>
-                2026-07-18_{current.name}.{current.source.split(".").pop()}
-              </strong>
+              <strong>{finalName(current)}</strong>
             </div>
             <div className="scrub">
               <span>
@@ -101,16 +91,16 @@ export function Hero({ dict }: { dict: Dictionary }) {
             </div>
           </div>
           <div className="reel">
-            {clips.map(({ frame, duration }, i) => (
+            {clips.map((clip, i) => (
               <button
-                key={frame}
+                key={clip.id}
                 type="button"
                 aria-label={hero.clips[i]}
                 aria-pressed={i === index}
                 onClick={() => select(i)}
               >
-                <Image src={`/frames/${frame}.webp`} fill alt="" />
-                <span>{duration}</span>
+                <Image src={frame(clip.frame)} fill sizes="(max-width: 740px) 22vw, 140px" alt="" />
+                <span>{clip.duration}</span>
               </button>
             ))}
           </div>

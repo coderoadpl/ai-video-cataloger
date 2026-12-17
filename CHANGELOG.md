@@ -14,6 +14,19 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Added
+
+- The English and Polish websites compare AI Video Cataloger with Peakto, Invenio and Jumper in a dedicated comparison hub and one article per product, dated 15 December 2026 and linking each product's official sources, alongside four interactive use-case guides with inputs, outputs and steps.
+- `landing/scripts/verify-download.mjs` verifies that the public DMG download URL resolves during CI builds (`CI=true` or `VERIFY_DOWNLOAD=1`) before deploying the website.
+
+### Changed
+
+- The landing page now combines the interactive photo showcase with stabilized fixed-height examples (video renaming, speech search, Collection, offline maps with explicit CLI Google Timeline backfill wording, People review, AI setups, local analysis and formatted Agent CLI output), dismissible use-case panels, high-resolution covers, and a unified visual design across the blog and its articles, with optional `LANDING_BASE_PATH` preview builds.
+
+### Fixed
+
+- `electron-builder.config.js` pins `dmg.artifactName` to `AI-Video-Cataloger-${arch}.dmg` so release DMG uploads keep the stable download filename expected by the website and in-app update checker.
+
 ## [0.6.48] - 2026-12-17
 
 ### Fixed

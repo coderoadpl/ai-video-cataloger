@@ -1,0 +1,289 @@
+.reading-cover {
+  min-height: clamp(520px, 48vw, 720px);
+}
+.reading > .journal-cover + .beats,
+.reading > article > .journal-cover + .compare-body,
+.reading .reading-plate + .compare-body {
+  padding-top: clamp(64px, 6.5vw, 104px);
+}
+.reading-plate {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-content: end;
+  width: min(calc(100% - 48px), 1560px);
+  min-height: clamp(560px, 52vw, 800px);
+  margin-inline: auto;
+  border-radius: 24px;
+  overflow: hidden;
+  background: var(--night);
+  color: white;
+}
+.reading-plate-photo {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.reading-plate-photo img {
+  object-fit: cover;
+  object-position: 50% 40%;
+}
+.reading-plate-photo:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(0deg, var(--night) 0%, rgba(5, 13, 22, 0.86) 34%, rgba(5, 13, 22, 0.2) 68%, transparent 86%),
+    linear-gradient(90deg, rgba(2, 11, 21, 0.62), transparent 64%);
+}
+.reading-plate .reading-plate-text {
+  position: relative;
+  padding-block: clamp(52px, 5.5vw, 96px);
+}
+.reading-plate + .steps {
+  border-top: 0;
+}
+.reading-plate .io {
+  border-top: 0;
+  align-items: end;
+}
+.reading-plate .io > div {
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+}
+.reading-plate .io ul {
+  gap: 16px;
+  margin-top: 22px;
+}
+.reading-plate .io strong {
+  color: white;
+}
+.reading-plate .io li span {
+  color: #c9d3db;
+}
+.reading-plate .io-arrow {
+  align-self: center;
+  color: var(--amber);
+}
+.studio .reading-example h2 {
+  max-width: 24ch;
+  font-size: clamp(30px, 3vw, 46px);
+  text-wrap: balance;
+}
+.reading-example p {
+  max-width: 62ch;
+  margin-top: 14px;
+  font-size: clamp(17px, 1.3vw, 19px);
+  line-height: 1.65;
+  letter-spacing: -0.012em;
+  color: #dfe6ec;
+  text-wrap: pretty;
+}
+.reading-example h2 + p {
+  margin-top: 22px;
+}
+.reading .steps li > span {
+  width: auto;
+  height: auto;
+  place-items: start;
+  margin-bottom: 14px;
+  border-radius: 0;
+  box-shadow: none;
+  font: 300 clamp(38px, 3.4vw, 54px) / 1 var(--time);
+  letter-spacing: -0.06em;
+  color: var(--dim);
+}
+.reading .quick {
+  padding: 4px 0 4px clamp(20px, 2.4vw, 30px);
+  border-radius: 0;
+  background: none;
+  box-shadow: inset 3px 0 var(--amber);
+}
+.reading .quick p {
+  font-size: clamp(21px, 1.9vw, 27px);
+  font-weight: 470;
+  line-height: 1.42;
+  letter-spacing: -0.026em;
+}
+
+html.sheet-open {
+  overflow: hidden;
+  padding-inline-end: var(--sheet-scrollbar, 0px);
+}
+.sheet-layer {
+  --sheet-top: calc(env(safe-area-inset-top, 0px) + clamp(34px, 6.5vh, 68px));
+  --sheet-side: max(16px, calc((100vw - 1640px) / 2));
+  --sheet-radius: 30px;
+  --sheet-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(2, 8, 14, 0.5);
+  animation: sheet-fade 0.42s ease backwards;
+}
+.dark .sheet-scrim {
+  background: rgba(0, 0, 0, 0.62);
+}
+.sheet-panel {
+  position: absolute;
+  top: var(--sheet-top);
+  right: var(--sheet-side);
+  bottom: 0;
+  left: var(--sheet-side);
+  overflow: hidden;
+  border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+  background: var(--studio);
+  color: var(--ink);
+  box-shadow: 0 -18px 60px rgba(0, 0, 0, 0.3);
+  animation: sheet-rise 0.52s var(--sheet-ease) backwards;
+}
+.sheet-panel:focus {
+  outline: none;
+}
+.sheet-grabber {
+  position: absolute;
+  z-index: 2;
+  top: 9px;
+  left: 50%;
+  width: 40px;
+  height: 5px;
+  margin-left: -20px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+  pointer-events: none;
+}
+.sheet-close {
+  position: absolute;
+  z-index: 3;
+  top: 42px;
+  right: 42px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(8, 16, 24, 0.5);
+  color: white;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+  transition: background-color 0.15s;
+}
+.sheet-close:hover {
+  background: rgba(8, 16, 24, 0.74);
+}
+.sheet-close:focus-visible {
+  outline: 3px solid #3095ef;
+  outline-offset: 3px;
+}
+.sheet-scroll {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 24px 0 calc(24px + env(safe-area-inset-bottom, 0px));
+}
+.sheet-wait {
+  width: min(calc(100% - 48px), 1560px);
+  min-height: clamp(520px, 48vw, 720px);
+  margin-inline: auto;
+  border-radius: 24px;
+  background: #060d15;
+}
+.sheet-layer[data-closing="true"] {
+  pointer-events: none;
+}
+.sheet-layer[data-closing="true"] .sheet-scrim {
+  animation: sheet-fade-out 0.36s ease forwards;
+}
+.sheet-layer[data-closing="true"] .sheet-panel {
+  animation: sheet-fall 0.36s cubic-bezier(0.32, 0, 0.67, 0) forwards;
+}
+@keyframes sheet-rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-fall {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sheet-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-panel {
+    animation: sheet-fade 0.2s ease backwards;
+  }
+  .sheet-scrim {
+    animation: none;
+  }
+  .sheet-close {
+    transition: none;
+  }
+}
+@media (max-width: 940px) {
+  .reading-cover,
+  .sheet-wait {
+    min-height: clamp(480px, 118vw, 640px);
+  }
+  .reading-plate,
+  .sheet-wait {
+    width: calc(100% - 24px);
+    border-radius: 18px;
+  }
+}
+@media (max-width: 740px) {
+  .reading-plate {
+    min-height: 0;
+    align-content: start;
+  }
+  .reading-plate-photo {
+    position: relative;
+    inset: auto;
+    aspect-ratio: 4 / 3;
+    z-index: 0;
+  }
+  .reading-plate-photo:after {
+    background: linear-gradient(0deg, var(--night) 2%, transparent 46%);
+  }
+  .reading-plate .reading-plate-text {
+    width: auto;
+    margin: -56px 0 0;
+    padding: 0 22px 36px;
+  }
+  .reading .steps li > span {
+    margin-bottom: 8px;
+    font-size: 34px;
+  }
+  .reading .quick p {
+    font-size: 20px;
+  }
+  .sheet-layer {
+    --sheet-top: calc(env(safe-area-inset-top, 0px) + 28px);
+    --sheet-side: 0px;
+    --sheet-radius: 22px;
+  }
+  .sheet-scroll {
+    padding-top: 22px;
+  }
+  .sheet-close {
+    top: 34px;
+    right: 22px;
+    width: 44px;
+    height: 44px;
+  }
+}

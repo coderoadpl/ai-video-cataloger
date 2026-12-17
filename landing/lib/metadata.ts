@@ -1,3 +1,4 @@
+import { asset } from "@/lib/asset";
 import { getDict, type Locale } from "@/lib/i18n";
 import type { Metadata } from "next";
 
@@ -23,7 +24,7 @@ export function getRootMetadata(locale: Locale): Metadata {
       images: ["/hero-dark.png"],
     },
     icons: {
-      icon: "/logo.svg",
+      icon: asset("/logo.svg"),
     },
   };
 }

@@ -1,62 +1,18 @@
-"use client";
-
 import { ArrowUpRight } from "lucide-react";
-import { useState } from "react";
 import type { Dictionary } from "@/lib/i18n";
+import { type ProductId, product, products, type RivalId } from "@/lib/rivals";
 import { IS_NOTARIZED } from "./first-open";
 
-const products = [
-  {
-    id: "avc",
-    name: "AI Video Cataloger",
-    sources: [["github.com", "https://github.com/coderoadpl/ai-video-cataloger"]],
-  },
-  {
-    id: "peakto",
-    name: "Peakto",
-    sources: [
-      ["cyme.io/peakto", "https://cyme.io/peakto/"],
-      ["cyme.io/pricing", "https://cyme.io/en/pricing/"],
-    ],
-  },
-  {
-    id: "invenio",
-    name: "Invenio",
-    sources: [
-      ["getinvenio.com", "https://getinvenio.com/"],
-      ["App Store", "https://apps.apple.com/us/app/invenio-video-photo-search/id6757915546?mt=12"],
-    ],
-  },
-  {
-    id: "jumper",
-    name: "Jumper",
-    sources: [
-      ["getjumper.io", "https://getjumper.io/"],
-      ["getjumper.io/pricing", "https://getjumper.io/pricing"],
-    ],
-  },
-] as const;
+function note(dict: Dictionary, row: string, id: ProductId, text: string): string {
+  return row === "platform" && id === "avc" && !IS_NOTARIZED ? `${text} ${dict.compare.unsigned}` : text;
+}
 
-const rivals = products.slice(1);
-type Rival = (typeof rivals)[number]["id"];
-
-export function Comparison({ dict }: { dict: Dictionary }) {
-  const [focus, setFocus] = useState<Rival>("peakto");
+export function Matrix({ dict, title }: { dict: Dictionary; title: string }) {
   const { compare } = dict;
   return (
-    <section id="compare" className="wrap compare" aria-labelledby="compare-title">
-      <div className="intro">
-        <h2 id="compare-title">{compare.title}</h2>
-        <p>{compare.lead}</p>
-      </div>
-      <div className="switcher" role="group" aria-label={compare.pick}>
-        {rivals.map(({ id, name }) => (
-          <button type="button" key={id} aria-pressed={focus === id} onClick={() => setFocus(id)}>
-            {name}
-          </button>
-        ))}
-      </div>
-      <table data-focus={focus}>
+    <section className="compare matrix" aria-labelledby="matrix-title">
+      <h2 id="matrix-title">{title}</h2>
+      <table>
         <caption className="sr-only">{compare.caption}</caption>
         <thead>
           <tr>
@@ -74,37 +30,64 @@ export function Comparison({ dict }: { dict: Dictionary }) {
           {compare.rows.map(({ id, label, cells }) => (
             <tr key={id}>
               <th scope="row">{label}</th>
-              {products.map((product) => (
-                <td key={product.id} className={product.id}>
-                  <strong>{cells[product.id].head}</strong>
-                  <span>
-                    {cells[product.id].note}
-                    {id === "platform" && product.id === "avc" && !IS_NOTARIZED && ` ${compare.unsigned}`}
-                  </span>
+              {products.map((entry) => (
+                <td key={entry.id} className={entry.id}>
+                  <strong>{cells[entry.id].head}</strong>
+                  <span>{note(dict, id, entry.id, cells[entry.id].note)}</span>
                 </td>
               ))}
             </tr>
           ))}
         </tbody>
       </table>
-      <footer>
-        <p>
-          {compare.checked} <time dateTime="2026-12-15">{compare.date}</time>. {compare.caveat}
-        </p>
-        <ul aria-label={compare.sources}>
-          {products.map(({ id, name, sources }) => (
-            <li key={id}>
-              <strong>{name}</strong>
-              {sources.map(([label, href]) => (
-                <a key={href} href={href} target="_blank" rel="noopener noreferrer">
-                  {label}
-                  <ArrowUpRight size={13} />
-                </a>
-              ))}
-            </li>
-          ))}
-        </ul>
-      </footer>
     </section>
+  );
+}
+
+export function Differences({ dict, rival }: { dict: Dictionary; rival: RivalId }) {
+  const { name } = product(rival);
+  return (
+    <dl className="differences">
+      {dict.compare.rows.map(({ id, label, cells }) => (
+        <div key={id}>
+          <dt>{label}</dt>
+          <dd className="avc">
+            <small>AI Video Cataloger</small>
+            <strong>{cells.avc.head}</strong>
+            <span>{note(dict, id, "avc", cells.avc.note)}</span>
+          </dd>
+          <dd>
+            <small>{name}</small>
+            <strong>{cells[rival].head}</strong>
+            <span>{cells[rival].note}</span>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function Sources({ dict, only }: { dict: Dictionary; only?: RivalId }) {
+  const { compare } = dict;
+  const listed = products.filter(({ id }) => !only || id === "avc" || id === only);
+  return (
+    <footer className="sources">
+      <p>
+        {compare.checked} <time dateTime="2026-12-15">{compare.date}</time>. {compare.caveat}
+      </p>
+      <ul aria-label={compare.sources}>
+        {listed.map(({ id, name, sources }) => (
+          <li key={id}>
+            <strong>{name}</strong>
+            {sources.map(([label, url]) => (
+              <a key={url} href={url} target="_blank" rel="noopener noreferrer">
+                {label}
+                <ArrowUpRight size={13} />
+              </a>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </footer>
   );
 }

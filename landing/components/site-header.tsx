@@ -4,15 +4,21 @@ import type { Dictionary } from "@/lib/i18n";
 import { ArrowUpRight, Github, Menu, Moon, Sun, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
+import { asset } from "@/lib/asset";
+import { href, section, switchLocale } from "@/lib/routes";
 
 export function SiteHeader({ dict }: { dict: Dictionary }) {
   const { resolvedTheme, setTheme } = useTheme();
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
-  const home = dict.locale === "en" ? "/" : "/pl/";
+  const pathname = usePathname() ?? "/";
+  const current = section(pathname);
+  const home = href(dict.locale, "/");
+  const here = (name: string) => (current === name ? "page" : undefined);
   useEffect(() => {
     if (open) menuRef.current?.querySelector("a")?.focus();
   }, [open]);
@@ -30,23 +36,35 @@ export function SiteHeader({ dict }: { dict: Dictionary }) {
     >
       <div className="wrap">
         <Link href={home} className="identity" onClick={() => setOpen(false)}>
-          <Image src="/logo.svg" width={33} height={30} alt="" />
+          <Image src={asset("/logo.svg")} width={33} height={30} alt="" />
           AI Video Cataloger
         </Link>
-        <nav ref={menuRef} id="site-menu" className="links" data-open={open} onClick={closeMenu}>
-          <a href={`${home}#features`}>{dict.tour}</a>
-          <a href={`${home}#privacy`}>{dict.privacy}</a>
-          <a href={`${home}#faq`}>FAQ</a>
-          <Link href="/blog/">
-            Blog <ArrowUpRight size={14} />
+        <nav
+          ref={menuRef}
+          id="site-menu"
+          className="links"
+          aria-label={dict.nav.label}
+          data-open={open}
+          onClick={closeMenu}
+        >
+          <Link href={href(dict.locale, "/use-cases")} aria-current={here("use-cases")}>
+            {dict.nav.useCases}
+          </Link>
+          <Link href={href(dict.locale, "/compare")} aria-current={here("compare")}>
+            {dict.nav.compare}
+          </Link>
+          <Link href={`${home}#faq`}>{dict.nav.faq}</Link>
+          <Link href="/blog/" aria-current={here("blog")} hrefLang="en">
+            {dict.nav.blog}
+            {dict.locale === "pl" && <ArrowUpRight size={14} />}
           </Link>
         </nav>
         <div className="tools">
           <nav aria-label={dict.language}>
-            <Link href="/" lang="en" aria-current={dict.locale === "en" ? "page" : undefined}>
+            <Link href={switchLocale(pathname, "en")} lang="en" aria-current={dict.locale === "en" ? "page" : undefined}>
               EN
             </Link>
-            <Link href="/pl/" lang="pl" aria-current={dict.locale === "pl" ? "page" : undefined}>
+            <Link href={switchLocale(pathname, "pl")} lang="pl" aria-current={dict.locale === "pl" ? "page" : undefined}>
               PL
             </Link>
           </nav>
