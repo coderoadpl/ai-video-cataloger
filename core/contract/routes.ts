@@ -548,6 +548,7 @@ export const photoScanSummarySchema = z.object({
   exifFailed: z.number(),
   missingMarked: z.number(),
   folderReadErrors: z.number(),
+  reconcileSkipped: z.enum(['no_candidates', 'mass_disappearance']).nullable(),
   proxies: z.object({
     ran: z.boolean(),
     generated: z.number(),
@@ -1644,6 +1645,7 @@ export const jobProgressStepSchema = z.enum([
   'photo-file',
   'photo-file-skipped',
   'photo-folder-skipped',
+  'photo-reconcile-skipped',
   'photo-exif-failed',
   'photo-run-summary',
   'photo-proxies-scanning',

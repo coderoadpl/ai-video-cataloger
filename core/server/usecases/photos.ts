@@ -72,6 +72,9 @@ import { faceArtifactsInstalled, facesEnabled, runPhotoFacesIndexPass } from './
 export const PHOTO_SCAN_BATCH_SIZE = 500;
 export const PHOTO_PROXY_CONCURRENCY = 4;
 export const PHOTO_PROXY_CHECKPOINT_SIZE = 50;
+const MASS_DISAPPEARANCE_RATIO = 0.5;
+
+export type PhotoReconcileSkipReason = 'no_candidates' | 'mass_disappearance';
 
 export interface PhotosDeps {
   photos: PhotosStore;
@@ -110,6 +113,7 @@ export interface PhotoScanSummary {
   exifFailed: number;
   missingMarked: number;
   folderReadErrors: number;
+  reconcileSkipped: PhotoReconcileSkipReason | null;
   proxies: PhotoScanProxiesSummary;
 }
 
@@ -154,12 +158,8 @@ export const enqueuePhotoScan = async (
   input: { root: string },
 ): Promise<Result<{ jobId: string }, AppError>> => {
   const root = deps.fs.resolve(input.root);
-  const exists = await deps.fs.exists(root);
-  if (!exists.ok) return exists;
-  if (!exists.value) return { ok: false, error: appError('folder_not_found', `Root not found: ${root}`) };
-  const directory = await deps.fs.isDirectory(root);
-  if (!directory.ok) return directory;
-  if (!directory.value) return { ok: false, error: appError('not_a_directory', `Root is not a directory: ${root}`) };
+  const available = await verifyScanRoot(deps.fs, root);
+  if (!available.ok) return available;
 
   return deps.jobs.enqueue({
     kind: 'photo_scan',
@@ -175,6 +175,8 @@ export const runPhotoScan = async (
   progress?: JobExecutionContext,
 ): Promise<Result<PhotoScanSummary, AppError>> => {
   const root = deps.fs.resolve(input.root);
+  const available = await verifyScanRoot(deps.fs, root);
+  if (!available.ok) return available;
   const runId = `photo-run-${String(Date.now())}-${Math.random().toString(36).slice(2, 10)}`;
   const startedAt = new Date().toISOString();
 
@@ -242,8 +244,14 @@ export const runPhotoScan = async (
     if (!batchResult.ok) return batchResult;
   }
 
+  const stillAvailable = await verifyScanRoot(deps.fs, root);
+  if (!stillAvailable.ok) return stillAvailable;
   const reconciled = await reconcileRoot(deps, root, candidatePaths, supersededFingerprints, unreadableFolders, counters);
   if (!reconciled.ok) return reconciled;
+  const reconcileSkipped = reconciled.value?.reason ?? null;
+  if (reconciled.value !== null) {
+    await report(progress, 'photo-reconcile-skipped', { root, ...reconciled.value });
+  }
 
   const finishedAt = new Date().toISOString();
   run = { ...run, finishedAt, lastActivityAt: finishedAt };
@@ -252,7 +260,13 @@ export const runPhotoScan = async (
   const flushed = await deps.photos.flush();
   if (!flushed.ok) return flushed;
 
-  await report(progress, 'photo-run-summary', { root, runId, filesTotal: candidatePaths.length, ...counters });
+  await report(progress, 'photo-run-summary', {
+    root,
+    runId,
+    filesTotal: candidatePaths.length,
+    ...counters,
+    reconcileSkipped,
+  });
 
   const proxies = await runChainedProxiesPass(deps, root, progress);
 
@@ -270,6 +284,7 @@ export const runPhotoScan = async (
     exifFailed: counters.exifFailed,
     missingMarked: counters.missingMarked,
     folderReadErrors: counters.folderReadErrors,
+    reconcileSkipped,
     proxies,
   });
 };
@@ -482,6 +497,39 @@ const recordCandidateReadFailure = async (
 const isUnderUnreadableFolder = (currentPath: string, unreadableFolders: readonly string[]): boolean =>
   unreadableFolders.some((folder) => currentPath === folder || currentPath.startsWith(`${folder}/`));
 
+const verifyScanRoot = async (fs: FileSystemPort, root: string): Promise<Result<void, AppError>> => {
+  const mounted = await fs.isVolumeMounted(root);
+  if (!mounted.ok) return mounted;
+  if (!mounted.value) return { ok: false, error: appError('target_offline', `Root volume is not mounted: ${root}`) };
+  const exists = await fs.exists(root);
+  if (!exists.ok) return exists;
+  if (!exists.value) return { ok: false, error: appError('folder_not_found', `Root not found: ${root}`) };
+  const directory = await fs.isDirectory(root);
+  if (!directory.ok) return directory;
+  if (!directory.value) return { ok: false, error: appError('not_a_directory', `Root is not a directory: ${root}`) };
+  return ok(undefined);
+};
+
+interface ReconcileSkip {
+  reason: PhotoReconcileSkipReason;
+  sightings: number;
+  vanished: number;
+}
+
+const reconcileSkipFor = (
+  candidates: number,
+  sightings: number,
+  vanished: number,
+  unreadableFolders: number,
+): ReconcileSkip | null => {
+  if (vanished === 0) return null;
+  if (candidates === 0) return { reason: 'no_candidates', sightings, vanished };
+  if (unreadableFolders > 0 && vanished > sightings * MASS_DISAPPEARANCE_RATIO) {
+    return { reason: 'mass_disappearance', sightings, vanished };
+  }
+  return null;
+};
+
 const reconcileRoot = async (
   deps: PhotosDeps,
   root: string,
@@ -489,14 +537,16 @@ const reconcileRoot = async (
   supersededFingerprints: ReadonlySet<string>,
   unreadableFolders: readonly string[],
   counters: ScanCounters,
-): Promise<Result<void, AppError>> => {
+): Promise<Result<ReconcileSkip | null, AppError>> => {
   return deps.photos.withBatch(async () => {
     const seen = new Set(seenPaths);
     const existing = await deps.photos.listSightingsUnderRoot(root);
     if (!existing.ok) return existing;
-    const stale = existing.value.filter(
+    const vanished = existing.value.filter(
       (sighting) => !seen.has(sighting.currentPath) && !isUnderUnreadableFolder(sighting.currentPath, unreadableFolders),
     );
+    const skip = reconcileSkipFor(seen.size, existing.value.length, vanished.length, unreadableFolders.length);
+    const stale = skip === null ? vanished : [];
     const affectedFingerprints = new Set([...stale.map((sighting) => sighting.fingerprint), ...supersededFingerprints]);
     for (const sighting of stale) {
       const deleted = await deps.photos.deleteSighting(sighting.fingerprint, sighting.currentPath);
@@ -537,7 +587,7 @@ const reconcileRoot = async (
         }
       }
     }
-    return ok(undefined);
+    return ok(skip);
   });
 };
 
@@ -548,7 +598,7 @@ const walkPhotoTree = async (
   unreadableFolders: string[],
 ): Promise<void> => {
   const listed = await fs.listDirectory(folder);
-  if (!listed.ok) {
+  if (!listed.ok || (listed.value.length === 0 && !(await isStillDirectory(fs, folder)))) {
     unreadableFolders.push(folder);
     return;
   }
@@ -563,6 +613,11 @@ const walkPhotoTree = async (
       await walkPhotoTree(fs, entry.path, candidates, unreadableFolders);
     }
   }
+};
+
+const isStillDirectory = async (fs: FileSystemPort, folder: string): Promise<boolean> => {
+  const directory = await fs.isDirectory(folder);
+  return directory.ok && directory.value;
 };
 
 const extensionOf = (fs: FileSystemPort, filePath: string): PhotoExtension => {

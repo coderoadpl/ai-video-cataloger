@@ -139,6 +139,8 @@ const createNasLatencyFs = (
     deletePath: (targetPath) => baseFs.deletePath(targetPath),
     fullContentHash: (targetPath) => baseFs.fullContentHash(targetPath),
     isWritable: (targetPath) => baseFs.isWritable(targetPath),
+    isVolumeMounted: (targetPath) =>
+      isSimulated(targetPath) ? Promise.resolve(ok(isMounted(targetPath))) : baseFs.isVolumeMounted(targetPath),
     tempDirectory: () => baseFs.tempDirectory(),
     homeDirectory: () => baseFs.homeDirectory(),
     exists: async (targetPath): Promise<Result<boolean, AppError>> => {

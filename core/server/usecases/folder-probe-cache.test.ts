@@ -40,6 +40,7 @@ const makeFakeFs = (overrides: {
   partialContentHash: overrides.partialContentHash ?? (() => Promise.resolve(ok(null))),
   fullContentHash: () => Promise.resolve(ok(null)),
   isWritable: () => Promise.resolve(ok(false)),
+  isVolumeMounted: () => Promise.resolve(ok(true)),
   tempDirectory: () => '/tmp',
   homeDirectory: () => '/home/u',
 });
