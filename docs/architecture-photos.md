@@ -263,6 +263,20 @@ sighting. The previously-undefined cases are now defined:
 6. **Artifact ownership** is dissolved entirely by §3: artifacts are
    fingerprint-addressed in a single home root, so no folder owns them and
    forgetting a folder never orphans another folder's proxy.
+7. **An absent tree is never an empty tree.** The scan job re-checks the
+   root when it starts and again right before the reconcile pass: a missing
+   root fails `folder_not_found`, and a root on an external volume whose
+   mount point is gone or is a bare stub directory (same device as
+   `/Volumes`, `FileSystemPort.isVolumeMounted`) fails `target_offline`. Either
+   way no sighting is touched. A folder that vanishes mid-walk counts as
+   unreadable (`photo-folder-skipped`), exactly like a folder that fails to
+   list, so its sightings survive. Finally a circuit breaker skips the
+   reconcile pass and keeps every sighting when the walk found no candidate
+   at all under a root that has sightings (`no_candidates`), or when folders
+   failed to read and more than half of the root's sightings would vanish
+   (`mass_disappearance`); the run reports it through a
+   `photo-reconcile-skipped` event and the summary's `reconcileSkipped`.
+   Removing every photo of a root on purpose is `photos forget`.
 
 ## 2. Photo fingerprint
 

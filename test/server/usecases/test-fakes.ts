@@ -161,6 +161,7 @@ export class InMemoryFileSystem implements FileSystemPort {
   private readonly readOnlyPaths = new Set<string>();
   private readonly onDiskForms = new Map<string, string>();
   private readonly unreadableDirectories = new Set<string>();
+  private readonly unmountedVolumes = new Set<string>();
 
   constructor(private readonly workingDirectory = '/work') {
     this.addDirectory(workingDirectory);
@@ -182,6 +183,10 @@ export class InMemoryFileSystem implements FileSystemPort {
 
   markUnreadable(value: string): void {
     this.unreadableDirectories.add(this.normalize(value));
+  }
+
+  markVolumeUnmounted(value: string): void {
+    this.unmountedVolumes.add(this.normalize(value));
   }
 
   snapshot(): { files: [string, FakeFile][]; directories: string[]; symlinks: string[] } {
@@ -443,6 +448,13 @@ export class InMemoryFileSystem implements FileSystemPort {
     const normalized = this.normalize(value);
     if (!this.directories.has(normalized) && !this.files.has(normalized)) return Promise.resolve(ok(false));
     return Promise.resolve(ok(!this.isUnderReadOnly(normalized)));
+  }
+
+  isVolumeMounted(value: string): Promise<Result<boolean, AppError>> {
+    const normalized = this.normalize(value);
+    return Promise.resolve(ok(![...this.unmountedVolumes].some(
+      (volume) => normalized === volume || normalized.startsWith(`${volume}/`),
+    )));
   }
 
   tempDirectory(): string {

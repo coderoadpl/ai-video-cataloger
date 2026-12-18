@@ -21,23 +21,29 @@ import {
 import { z } from 'zod';
 
 const PARTIAL_HASH_CHUNK_SIZE = 1024 * 1024;
+const MAC_VOLUMES_DIRECTORY = '/Volumes';
+const MISSING_ERRNO_CODES: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR']);
+const errnoCodeSchema = z.object({ code: z.string() });
 const READ_ONLY_ERRNO_CODES: ReadonlySet<string> = new Set(['EACCES', 'EROFS', 'EPERM']);
 
 export interface NodeFileSystemPortOptions {
   workingDirectory?: string | undefined;
   tempDirectory?: string | undefined;
   homeDirectory?: string | undefined;
+  volumesDirectory?: string | undefined;
 }
 
 export class NodeFileSystemPort implements FileSystemPort {
   private readonly workingDirectory: string;
   private readonly tempRoot: string;
   private readonly homeRoot: string;
+  private readonly volumesRoot: string;
 
   constructor(options: NodeFileSystemPortOptions = {}) {
     this.workingDirectory = options.workingDirectory ?? process.cwd();
     this.tempRoot = options.tempDirectory ?? tmpdir();
     this.homeRoot = options.homeDirectory ?? homedir();
+    this.volumesRoot = options.volumesDirectory ?? MAC_VOLUMES_DIRECTORY;
   }
 
   cwd(): string {
@@ -233,27 +239,23 @@ export class NodeFileSystemPort implements FileSystemPort {
   }
 
   async partialContentHash(value: string): Promise<Result<string | null, AppError>> {
+    let handle: Awaited<ReturnType<typeof open>> | null = null;
     try {
-      const stats = await stat(value);
+      handle = await open(value, 'r');
+      const { size } = await handle.stat();
       const hash = createHash('sha256');
-      hash.update(Buffer.from(stats.size.toString()));
-      const handle = await open(value, 'r');
-      try {
-        const firstChunk = Buffer.alloc(Math.min(PARTIAL_HASH_CHUNK_SIZE, stats.size));
-        await handle.read(firstChunk, 0, firstChunk.length, 0);
-        hash.update(firstChunk);
-        if (stats.size > PARTIAL_HASH_CHUNK_SIZE) {
-          const lastChunkSize = Math.min(PARTIAL_HASH_CHUNK_SIZE, stats.size - PARTIAL_HASH_CHUNK_SIZE);
-          const lastChunk = Buffer.alloc(lastChunkSize);
-          await handle.read(lastChunk, 0, lastChunkSize, stats.size - lastChunkSize);
-          hash.update(lastChunk);
-        }
-      } finally {
-        await handle.close();
+      hash.update(Buffer.from(size.toString()));
+      hash.update(await readExactly(handle, 0, Math.min(PARTIAL_HASH_CHUNK_SIZE, size), value));
+      if (size > PARTIAL_HASH_CHUNK_SIZE) {
+        const lastChunkSize = Math.min(PARTIAL_HASH_CHUNK_SIZE, size - PARTIAL_HASH_CHUNK_SIZE);
+        hash.update(await readExactly(handle, size - lastChunkSize, lastChunkSize, value));
       }
       return ok(hash.digest('hex').substring(0, 16));
-    } catch {
-      return ok(null);
+    } catch (cause) {
+      if (isMissingPath(cause)) return ok(null);
+      return failure('read_error', cause, `Failed to hash file: ${value}`);
+    } finally {
+      await handle?.close();
     }
   }
 
@@ -280,6 +282,18 @@ export class NodeFileSystemPort implements FileSystemPort {
     }
   }
 
+  async isVolumeMounted(value: string): Promise<Result<boolean, AppError>> {
+    const mountPoint = volumeMountPointOf(this.volumesRoot, value);
+    if (mountPoint === null) return ok(true);
+    try {
+      const [volume, volumesRoot] = await Promise.all([stat(mountPoint), stat(this.volumesRoot)]);
+      return ok(volume.isDirectory() && volume.dev !== volumesRoot.dev);
+    } catch (cause) {
+      if (isMissingPath(cause)) return ok(false);
+      return failure('read_error', cause, `Failed to check volume mount: ${mountPoint}`);
+    }
+  }
+
   tempDirectory(): string {
     return canonicalPath(this.tempRoot);
   }
@@ -292,13 +306,39 @@ export class NodeFileSystemPort implements FileSystemPort {
 const isMissing = (cause: unknown): boolean =>
   cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
 
+const isMissingPath = (cause: unknown): boolean => {
+  const parsed = errnoCodeSchema.safeParse(cause);
+  return parsed.success && MISSING_ERRNO_CODES.has(parsed.data.code);
+};
+
+const volumeMountPointOf = (volumesRoot: string, value: string): string | null => {
+  const prefix = `${volumesRoot}/`;
+  if (!value.startsWith(prefix)) return null;
+  const volumeName = value.slice(prefix.length).split('/')[0];
+  return volumeName === undefined || volumeName === '' ? null : path.join(volumesRoot, volumeName);
+};
+
+const readExactly = async (
+  handle: Awaited<ReturnType<typeof open>>,
+  position: number,
+  length: number,
+  filePath: string,
+): Promise<Buffer> => {
+  const buffer = Buffer.alloc(length);
+  let filled = 0;
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, position + filled);
+    if (bytesRead === 0) throw new Error(`Short read at byte ${String(position + filled)} of ${filePath}`);
+    filled += bytesRead;
+  }
+  return buffer;
+};
+
 const directoryEntryKind = (entry: { isDirectory(): boolean; isSymbolicLink(): boolean }): DirectoryEntry['kind'] => {
   if (entry.isSymbolicLink()) return 'symlink';
   if (entry.isDirectory()) return 'directory';
   return 'file';
 };
-
-const errnoCodeSchema = z.object({ code: z.string() });
 
 const nearestExistingAncestor = async (target: string): Promise<string> => {
   let current = target;
