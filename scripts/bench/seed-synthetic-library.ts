@@ -10,6 +10,7 @@ import { folderArtifactRoot } from '../../core/server/usecases/artifact-root.js'
 import { artifactPaths } from '../../core/server/usecases/shared.js';
 import { GRID_THUMBNAIL_GENERATION_VERSION } from '../../core/server/usecases/thumbnail.js';
 import { OFFLINE_MOUNT } from './fixtures/offline-mount.js';
+import { TINY_VIDEO } from './fixtures/tiny-video.js';
 
 export interface SyntheticLibraryShape {
   photos: number;
@@ -390,7 +391,7 @@ export const seedSyntheticLibrary = async (input: {
         rows.thumbnailFiles += 1;
       }
       if (index % 20 === 0) {
-        if (folder.online) writeFileSync(filePath, TINY_JPEG);
+        if (folder.online) writeFileSync(filePath, TINY_VIDEO.bytes);
         videoSamples.push({ fingerprint, path: filePath, online: folder.online });
       }
     }

@@ -6,9 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildApp } from '../../apps/server/src/app.js';
 import { createDeps } from '../../apps/server/src/composition.js';
-import { API_ROUTES, collectionOutputSchema, libraryFacetsOutputSchema } from '../../core/contract/index.js';
+import { API_ROUTES, collectionOutputSchema, libraryFacetsOutputSchema, libraryPreviewOutputSchema } from '../../core/contract/index.js';
 import { explainQueryPlan, nearestRank, recordSql, summarizeTrials } from './measure.js';
 import { OFFLINE_MOUNT } from './fixtures/offline-mount.js';
+import { TINY_VIDEO } from './fixtures/tiny-video.js';
 import { seedSyntheticLibrary, type SyntheticLibraryShape } from './seed-synthetic-library.js';
 
 const SMALL_SHAPE: SyntheticLibraryShape = {
@@ -64,6 +65,14 @@ describe('synthetic library', () => {
       expect(page.items).toHaveLength(50);
       const facets = libraryFacetsOutputSchema.parse(await dataOf(await app.request(API_ROUTES.libraryFacets.path)));
       expect(facets.folders.some((folder) => !folder.online)).toBe(true);
+      const video = library.videoSamples.find((item) => item.online);
+      const preview = libraryPreviewOutputSchema.parse(await dataOf(await app.request(
+        `${API_ROUTES.libraryPreview.path}?fingerprint=${video?.fingerprint ?? ''}`,
+      )));
+      expect(preview).toMatchObject({ path: video?.path, width: TINY_VIDEO.width, height: TINY_VIDEO.height });
+      expect(await deps.media.probe({ videoPath: preview.path })).toMatchObject({
+        ok: true, value: { duration: TINY_VIDEO.durationSeconds },
+      });
     } finally {
       recorder.stop();
     }

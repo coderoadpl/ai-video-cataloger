@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 
 import { z } from 'zod';
 
-import { API_ROUTES, collectionOutputSchema, libraryFacetsOutputSchema } from '@core/contract/index.js';
+import { API_ROUTES, collectionOutputSchema, libraryFacetsOutputSchema, libraryPreviewOutputSchema } from '@core/contract/index.js';
 import { derivedFolderId, type AppError, type Result } from '@core/domain/index.js';
 
 import { NodeFileSystemPort } from '../adapters/fs/index.js';
@@ -18,13 +18,14 @@ import { buildSpatialIndex, visibleClusters, type LocatedItem, type SpatialIndex
 import { project } from '../apps/web/src/features/map/core/projection.js';
 import { batchFoldersOnline, FolderProbeCache } from '../core/server/usecases/folder-probe-cache.js';
 import { photoArtifactsRoot, photoGridThumbPath } from '../core/server/usecases/photo-artifacts.js';
+import { createDeepScroll, type DeepScroll, type ScrolledPage } from './bench/deep-scroll.js';
+import { TINY_VIDEO } from './bench/fixtures/tiny-video.js';
 import { explainQueryPlan, recordSql, summarizeTrials, type RecordedStatement, type TrialSummary } from './bench/measure.js';
 import { seedSyntheticLibrary, type SyntheticItem, type SyntheticLibrary } from './bench/seed-synthetic-library.js';
 
 process.env.AI_VIDEO_CATALOGER_DISABLE_KEYCHAIN = '1';
 
 const PAGE_SIZE = 200;
-const DEEP_PAGES_REPORTED = 30;
 const PROFILE_TRIALS = 3;
 
 const { values: options } = parseArgs({
@@ -37,6 +38,8 @@ const { values: options } = parseArgs({
   },
 });
 const warmTrials = Number.parseInt(options.trials, 10);
+const COLD_TRIALS = 1;
+const runsPerScenario = COLD_TRIALS + warmTrials + PROFILE_TRIALS;
 
 const unwrap = <T>(result: Result<T, AppError>): T => {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
@@ -92,6 +95,7 @@ interface Scenario {
   run: (trial: Trial) => Promise<number> | number;
   after?: () => Promise<void> | void;
   verify?: (session: Session) => Promise<void>;
+  evidence?: () => string;
 }
 
 interface ScenarioReport extends TrialSummary {
@@ -149,28 +153,28 @@ const collectionScenarios = (library: SyntheticLibrary, folderIds: readonly stri
     run: async ({ session, index }) => (await session.request(collectionUrl(filters(index)))).byteLength,
   });
   const deepScroll = (sort: string): Scenario => {
-    let cursor: string | null = null;
-    let warmedUp: Session | null = null;
+    let scroll: DeepScroll<ScrolledPage & { byteLength: number }> | null = null;
     return {
       group: 'Collection',
-      label: `deep scroll, ${sort}, last ${String(DEEP_PAGES_REPORTED)} pages of the walk`,
+      label: `deep scroll, ${sort}, last pages of the walk`,
       before: async ({ session }) => {
-        if (warmedUp === session) return;
-        warmedUp = session;
-        const total = library.rows.photos + library.rows.videos;
-        const pagesToSkip = Math.max(0, Math.floor((total * 0.98) / PAGE_SIZE) - DEEP_PAGES_REPORTED - 2);
-        cursor = null;
-        for (let page = 0; page < pagesToSkip; page += 1) {
-          const body = await session.request(collectionUrl(cursor === null ? { sort } : { sort, cursor }));
-          cursor = collectionOutputSchema.parse(parseData(body)).nextCursor;
-          if (cursor === null) throw new Error('The deep scroll ended before the reported pages');
-        }
+        if (scroll !== null) return;
+        scroll = createDeepScroll({
+          pageSize: PAGE_SIZE,
+          measuredPages: runsPerScenario,
+          loadPage: async (cursor) => {
+            const body = await session.request(collectionUrl(cursor === null ? { sort } : { sort, cursor }));
+            const { total, items, nextCursor } = collectionOutputSchema.parse(parseData(body));
+            return { total, nextCursor, fingerprints: items.map((item) => item.fingerprint), byteLength: body.byteLength };
+          },
+        });
+        await scroll.position();
       },
-      run: async ({ session }) => {
-        const body = await session.request(collectionUrl(cursor === null ? { sort } : { sort, cursor }));
-        cursor = collectionOutputSchema.parse(parseData(body)).nextCursor;
-        return body.byteLength;
+      run: async () => {
+        if (scroll === null) throw new Error('The deep scroll has no starting position');
+        return (await scroll.advance()).byteLength;
       },
+      evidence: () => scroll?.summary() ?? 'not run',
     };
   };
   return [
@@ -226,6 +230,8 @@ const searchScenarios = (): Scenario[] => {
 
 const previewScenarios = (library: SyntheticLibrary): Scenario[] => {
   const fs = new NodeFileSystemPort({ workingDirectory: library.home, homeDirectory: library.home });
+  const localVideos = library.videoSamples.filter((item) => item.online);
+  const probedVideos = new Set<string>();
   const localPhotos = library.photoSamples.filter((item) => item.online);
   const offlinePhotos = library.photoSamples.filter((item) => !item.online);
   const mediaRoots = (): readonly MediaRoot[] => {
@@ -250,8 +256,24 @@ const previewScenarios = (library: SyntheticLibrary): Scenario[] => {
     {
       group: 'Preview',
       label: 'video preview',
-      run: async ({ session, index }) =>
-        (await session.request(`${API_ROUTES.libraryPreview.path}?fingerprint=${at(library.videoSamples, index * 7).fingerprint}`)).byteLength,
+      run: async ({ session, index }) => {
+        const video = at(localVideos, index * 7);
+        const body = await session.request(`${API_ROUTES.libraryPreview.path}?fingerprint=${video.fingerprint}`);
+        const { path: previewPath, width, height } = libraryPreviewOutputSchema.parse(parseData(body));
+        if (previewPath !== video.path || width !== TINY_VIDEO.width || height !== TINY_VIDEO.height) {
+          throw new Error(`The preview of ${video.path} was not probed as a video: ${String(width)}x${String(height)}`);
+        }
+        probedVideos.add(video.path);
+        return body.byteLength;
+      },
+      verify: async (session) => {
+        for (const videoPath of probedVideos) {
+          const { duration } = unwrap(await session.deps.media.probe({ videoPath }));
+          if (duration !== TINY_VIDEO.durationSeconds) throw new Error(`${videoPath} has no video duration: ${String(duration)}`);
+        }
+      },
+      evidence: () =>
+        `${String(probedVideos.size)} distinct files probed as ${String(TINY_VIDEO.width)}x${String(TINY_VIDEO.height)} video lasting ${String(TINY_VIDEO.durationSeconds)} s`,
     },
     {
       group: 'Preview',
@@ -489,6 +511,10 @@ const main = async (): Promise<void> => {
       const report = await measureScenario(library, scenario);
       reports.push(report);
       console.log(`| ${report.group} | ${report.label} | ${ms(report.coldMs)} | ${ms(report.medianMs)} | ${ms(report.p95Ms)} | ${ms(report.maxMs)} | ${String(Math.round(report.sqlShare * 100))}% | ${(report.payloadBytes / 1024).toFixed(0)} |`);
+    }
+    console.log('');
+    for (const scenario of scenarios) {
+      if (scenario.evidence !== undefined) console.log(`Checked ${scenario.group}: ${scenario.label}: ${scenario.evidence()}`);
     }
     if (options.plans) printPlans(reports);
     if (options.json !== '') writeFileSync(options.json, `${JSON.stringify({ rows: library.rows, reports }, null, 2)}\n`);
