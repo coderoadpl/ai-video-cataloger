@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+build/
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,266 @@
+# Native macOS app — architecture and migration plan
+
+Status: v0 prototype. It reads the catalog and never writes to it. The Electron
+app and the CLI remain the product until Phase 3 is accepted.
+
+The rules in [`docs/architecture.md`](../docs/architecture.md) and the ADRs stay
+in force. This file only adds what is specific to `macos/`.
+
+## Principles
+
+1. **One catalog, unchanged.** The native app opens the same `catalog.db` and
+   `photos.db` in `~/.ai-video-cataloger/` as Electron and the CLI. It adds no
+   tables, columns, indexes or pragmas, and has no migrations of its own.
+2. **No feature disappears.** Electron is retired only when every row of the
+   [parity checklist](#parity-checklist) is done or explicitly waived by the
+   owner. Until then both apps can be installed side by side.
+3. **The CLI is a public contract.** Its commands, NDJSON events and exit codes
+   outlive Electron.
+4. **Same answers, not similar answers.** Queries are checked against fixtures
+   exported from the TypeScript use-cases, not against a reading of the code.
+5. **Local first.** No remote map tiles ([ADR-0013](../docs/decisions/0013-map-view-and-tile-privacy.md)),
+   no telemetry, no network access in v0.
+
+## Isolation from the TypeScript workspace
+
+`macos/` is a standalone SwiftPM package without a `package.json`. It is outside
+the globs of `tsconfig`, ESLint, dependency-cruiser and knip, and no CI workflow
+refers to it. `privacy-lint` and `doc-lint` do cover it, because they scan every
+tracked file.
+
+The two `.mts` files in `Scripts/` import the TypeScript adapters to export
+fixtures and to time Electron's queries. They are developer tools and run only by
+hand.
+
+## Targets
+
+| Target | Role |
+|---|---|
+| `AVCCore` | Read-only catalog library: SQLite wrapper, queries, search grammar, map clustering, artwork paths, image decoding. No UI imports. |
+| `AVCApp` | SwiftUI app: sidebar, grid, inspector, preview, people, offline map. |
+| `AVCSynthetic` | Builds synthetic catalogs from the exported real schema. Used by tests and the benchmark only. |
+| `avc-bench` | Seeds synthetic catalogs and measures latency. |
+| `AVCCoreTests`, `AVCAppTests` | Parity, read-only, offline-storage and in-process window tests. |
+
+There are no third-party dependencies. `AVCCore` links the system `libsqlite3`
+through a small typed wrapper. The app needs one connection type and about a
+dozen prepared statements, and the parity work is in the SQL itself, so an ORM
+would add a dependency without removing work.
+
+## Reading the catalog safely
+
+| Situation | Behaviour |
+|---|---|
+| Electron or the CLI is running | Opened with `SQLITE_OPEN_READONLY` and `query_only`. WAL gives a consistent snapshot, and readers never block the writer. |
+| Nothing is running, no `-wal` file | See below. |
+| Schema older than supported | `migrationRequired`: the user is asked to open Electron or run the CLI once. The native app never migrates. |
+| Schema newer than supported | `snapshotIncompatible`, the same meaning as in [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md). |
+| `photos.db` missing | Video-only library. |
+| Catalog replaced by a restore | Detected by file identity and reopened. |
+
+**Closed catalogs.** SQLite cannot open a WAL database read-only when the `-wal`
+file does not exist and cannot be created. That is the normal state after
+Electron quits, because its SQLite build removes the file on close. Creating the
+file would be a write to the catalog home, and `immutable=1` is ruled out by
+ADR-0022 because it returns wrong results if a writer appears. The reader makes a
+private clone in the temporary directory and reads that until the source
+changes, then reopens the original. The clone is removed when the reader closes
+or the process exits, and a clone left by a crash is removed by the next launch. On
+APFS a clone is copy-on-write and takes no extra space; opening a closed
+930 MB catalog to the first page takes about 0.15 s. If the temporary directory
+is on another volume or file system, it is a full copy.
+
+Supported versions are `catalog.db` 19 and `photos.db` 7. A test compares them
+with the exported TypeScript schema, so a schema bump there has to be followed by
+a re-export here.
+
+**Live updates.** The app polls `PRAGMA data_version` every two seconds and
+reloads when another process commits.
+
+## Offline and network storage
+
+A catalog often refers to files on a disconnected drive or a slow NAS.
+
+- Availability comes from the system mount table (`getfsstat` with `MNT_NOWAIT`),
+  never from a `stat` of the original path.
+- Artwork is looked up in the local catalog home first. If a local thumbnail
+  exists, no other path is touched.
+- Artwork beside an original on a mounted share is opened by the background
+  decoder without probing first. Remote decoding has its own small queue, so a
+  stalled share cannot delay local thumbnails.
+- Decoding uses `CGImageSource` thumbnails away from the main actor.
+
+Tests verify the first three with a recording file-system probe.
+
+## Deliberate differences from Electron in v0
+
+| Area | Electron | Native v0 |
+|---|---|---|
+| Hide unavailable files | Probes each folder | Mount table plus the stored `missing_at` |
+| Map | Sends all points, clusters in the renderer | Queries by viewport and clusters natively |
+| People page | Hidden when `faces_enabled` is off | Always listed |
+| Language | English and Polish | English |
+
+Two behaviours that may look like bugs are kept on purpose, because Electron has
+them too: tag, year and place counts in the sidebar cover videos only, and
+photos are left out when a place or GPS filter is active.
+
+## Phases
+
+### Phase 0 — read-only browser (this prototype)
+
+Folders and facets, unified video and photo grid, full-text search, inspector,
+preview and playback, people, offline map, live refresh.
+
+To close the phase: Polish localisation, honouring `ui_language` and
+`faces_enabled`, a check on a real catalog and a real NAS, a VoiceOver pass, and
+a macOS CI job.
+
+### Phase 1 — edits through the existing engine
+
+Tags, aliases, variant selection, hide and unhide, move to Trash, person names
+and merges, GPS backfill, settings.
+
+**Recommendation: the native app calls the packaged CLI for every write.** It
+runs the same use-cases as Electron, takes the same `catalog.lock`, and reports
+through a public contract of NDJSON events and exit codes. A second writer in
+Swift would need its own copy of the search-document rebuilds, variant selection,
+undo and lock rules, where a small mistake corrupts user data silently.
+
+| Option | Verdict |
+|---|---|
+| Packaged CLI as a subprocess | Chosen. One implementation of the write rules; process start is the only cost. |
+| Long-lived local engine over a Unix socket | Next step if process start is too slow for bulk edits. Same use-cases, new transport. |
+| Direct Swift WAL writer | Only per operation, after its result matches the TypeScript use-case row for row. |
+
+`catalog.lock` still means one writer at a time. While Electron holds it, the
+native app stays readable and shows edits as unavailable.
+
+To close the phase: every edit round-trips through both apps on the same
+catalog, and `catalog_locked` is handled in the UI.
+
+The app has no user-defined collections today; "Collection" is the name of the
+unified library view. If they are added, the schema change goes through the
+TypeScript migrations first.
+
+### Phase 2 — analysis, people and backup
+
+Native views for folder analysis, drive runs, readiness and setup, model
+management (Ollama, Whisper, faces), cloud and CLI-based analyzers, indexing and
+pairwise review of people, backup and restore.
+
+The engine stays in TypeScript, driven by the same bridge as Phase 1. Moving a
+piece to Swift (for example frame extraction with AVFoundation) is a separate
+decision with its own benchmark and must leave the stored artifacts unchanged.
+Credentials stay in the Keychain
+([ADR-0007](../docs/decisions/0007-credentials-in-keychain.md)). Reading items
+created by Electron needs an access-group decision before this phase starts.
+
+To close the phase: the real-provider suite passes when driven from the native
+app, and a backup made by either app restores in the other.
+
+### Phase 3 — replacing Electron
+
+Signed and notarized DMG, update check, release walkthrough, accessibility
+review, and migration of window state and preferences. The DMG keeps shipping
+the CLI and its engine.
+
+To close the phase: every checklist row is done or waived, the release gates in
+[`docs/qa/release-readiness.md`](../docs/qa/release-readiness.md) have a native
+equivalent, and one release has shipped with both apps available as a way back.
+
+## Parity checklist
+
+`[x]` works in v0, `[~]` works partly, `[ ]` not started. The behavioural detail
+behind each row is in
+[`tasks/parity-inventory.md`](../tasks/parity-inventory.md).
+
+### Library
+
+- [x] Unified video and photo grid with incremental loading
+- [x] Sort by relevance, date (both directions) and name
+- [x] Full-text search with the same grammar, aliases and ranking
+- [x] Optional broad (prefix) matching
+- [x] Filters: folder, tag, year, place, person, media type, unavailable files
+- [~] Combining several filters: supported by `AVCCore`, one sidebar filter at a time in the UI
+- [~] Hidden files: `AVCCore` can list them, no UI yet
+- [x] Missing and offline files are marked
+- [ ] Hide, unhide and move to Trash — Phase 1
+- [ ] Select several files — Phase 1
+
+### File details
+
+- [x] Description, tags, transcript, scene, camera data, place, people
+- [x] View all analysis variants
+- [ ] Select, delete, translate or set a default variant — Phase 1
+- [x] Preview of images and of MP4, MOV and M4V video
+- [~] Other video formats open in the default app
+- [x] Reveal in Finder
+
+### Map
+
+- [x] Offline base map, clustering, pan and zoom
+- [x] Select a file from the map
+- [ ] List of files in a cluster that cannot be split further — Phase 0
+- [ ] GPS backfill from a location timeline — Phase 1
+
+### People
+
+- [x] People across videos and photos, with covers and counts
+- [x] Files of a person
+- [ ] Rename, merge, forget and purge — Phase 1
+- [ ] "Same person?" review with undo — Phase 2
+- [ ] Face indexing, reclustering, exemplars and imported decisions — Phase 2
+
+### Analysis
+
+- [ ] Open a folder and analyse videos: rename, notes, thumbnails, tags — Phase 2
+- [ ] Photo scan, proxies, processing and Libra import — Phase 2
+- [ ] Drive runs with pause, resume and progress — Phase 2
+- [ ] Analyzers: Ollama, cloud APIs, installed CLI tools — Phase 2
+- [ ] Transcription: Whisper and the other sources — Phase 2
+- [ ] Read-only folders in index-only mode — Phase 2
+- [ ] Terminal panel with friendly and raw logs — Phase 2
+
+### Setup, settings and data
+
+- [ ] First-run wizard, readiness and prerequisites — Phase 2
+- [ ] Model manager and managed runtimes — Phase 2
+- [ ] Settings with folder and global scope — Phase 1
+- [ ] Credentials in the Keychain — Phase 2
+- [ ] Backup, status, restore and reset — Phase 2
+- [ ] Index rebuild, forget and relocate root — Phase 2
+- [ ] Materialize the catalog into folders — Phase 2
+
+### App shell
+
+- [x] Three columns, keyboard navigation, light and dark appearance
+- [~] Menus: standard set plus reload and find
+- [ ] English and Polish interface — Phase 0
+- [ ] Window and folder state restored after relaunch — Phase 0
+- [ ] Update check — Phase 3
+- [ ] Signed and notarized DMG — Phase 3
+
+### CLI contract
+
+The CLI is not rewritten. These commands must keep their arguments, NDJSON
+events and exit codes in every phase, because scripts and the native app depend
+on them:
+
+`setup`, `health`, `doctor`, `check`, `status`, `config`, `models`, `scan`,
+`process`, `process-drive`, `thumbnail`, `thumbnails`, `materialize`, `search`,
+`library`, `variants`, `tags`, `index`, `gps`, `faces`, `photos`, `backup`,
+`restore`, `reset`.
+
+## Keeping parity honest
+
+`Scripts/export-fixtures.mts` has two jobs:
+
+- `schema` runs the TypeScript migrations and dumps the resulting DDL into
+  `AVCSynthetic`, so synthetic catalogs use the real schema.
+- `golden` runs Electron's use-cases on a synthetic catalog and records the
+  answers. `ElectronParityTests` replays the same requests in Swift.
+
+When a TypeScript change alters the schema or a query, re-export both and fix the
+Swift side in the same change. CI does not enforce this yet; a macOS job that
+runs `swift test` and compares a fresh export is the first follow-up.
