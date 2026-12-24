@@ -8,6 +8,14 @@ local-first decisions in
 [`../tasks/prd-foundation-rewrite.md`](../tasks/prd-foundation-rewrite.md);
 behavioral ground truth: [`../tasks/parity-inventory.md`](../tasks/parity-inventory.md).
 
+**Exception — native macOS prototype.** `macos/` holds a read-only SwiftUI
+browser that reads private copies of `catalog.db` and `photos.db` without
+`core/contract`. It never writes to the catalog home, and any later edits go
+through the CLI. The exception covers that directory only; every rule below
+applies unchanged to the Electron app and the CLI. See
+[ADR-0023](decisions/0023-native-macos-read-only-prototype.md) and
+[`../macos/ARCHITECTURE.md`](../macos/ARCHITECTURE.md).
+
 ## Inherited verbatim (not restated here)
 
 Layer discipline and dependency rules, `core/contract` as the only bridge,
