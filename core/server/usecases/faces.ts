@@ -10,7 +10,7 @@ import {
   parseFaceObsId,
   passesFaceQuality,
   planExemplarBackfill,
-  planIdentityAssignments,
+  planIdentityAssignmentSteps,
   faceCropFileName,
   selectDisplayedExemplars,
   pairDecisionIsActive,
@@ -258,21 +258,13 @@ export const runFacesReclusterPass = async (
   const active = decisions.value.filter((d) => pairDecisionIsActive(d, new Date().toISOString()));
   const mustLink: [string, string][] = active.filter((d) => d.decision === 'same').map((d) => [d.obsAId, d.obsBId]);
   const cannotLink: [string, string][] = active.filter((d) => d.decision === 'different').map((d) => [d.obsAId, d.obsBId]);
-  const steps = clusterFaceObservationSteps(clusterInputs, { constraints: { mustLink, cannotLink } });
-  let step = steps.next();
-  let lastYield = Date.now();
-  while (!step.done) {
-    if (Date.now() - lastYield >= 8) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      const updated = await report(progress, { step: 'faces_clustering', data: { phase: step.value } });
-      if (!updated.ok) return updated;
-      lastYield = Date.now();
-    }
-    const cancellation = cancelled(progress);
-    if (!cancellation.ok) return cancellation;
-    step = steps.next();
-  }
-  const outcome = step.value;
+  const clustered = await drainCooperatively(
+    clusterFaceObservationSteps(clusterInputs, { constraints: { mustLink, cannotLink } }),
+    progress,
+    (phase) => report(progress, { step: 'faces_clustering', data: { phase } }),
+  );
+  if (!clustered.ok) return clustered;
+  const outcome = clustered.value;
 
   const postCancellation = cancelled(progress);
   if (!postCancellation.ok) return postCancellation;
@@ -511,6 +503,29 @@ const report = (
   progressInput: JobProgress,
 ): Promise<Result<void, AppError>> =>
   progress === undefined ? Promise.resolve(ok(undefined)) : progress.reportProgress(progressInput);
+
+const COOPERATIVE_SLICE_MS = 8;
+
+const drainCooperatively = async <Phase, T>(
+  steps: Generator<Phase, T>,
+  progress: JobExecutionContext | undefined,
+  onSlice: (phase: Phase) => Promise<Result<void, AppError>> = () => Promise.resolve(ok(undefined)),
+): Promise<Result<T, AppError>> => {
+  let step = steps.next();
+  let lastYield = Date.now();
+  while (step.done !== true) {
+    if (Date.now() - lastYield >= COOPERATIVE_SLICE_MS) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const sliced = await onSlice(step.value);
+      if (!sliced.ok) return sliced;
+      lastYield = Date.now();
+    }
+    const cancellation = cancelled(progress);
+    if (!cancellation.ok) return cancellation;
+    step = steps.next();
+  }
+  return ok(step.value);
+};
 
 export const runFacesIndexPass = async (
   deps: FacesIndexDeps,
@@ -1343,7 +1358,7 @@ const assignPoolIdentities = async (
     data: { observations: candidates.length, people: people.value.length },
   });
   if (!reported.ok) return reported;
-  const steps = planIdentityAssignments(
+  const planned = await drainCooperatively(planIdentityAssignmentSteps(
     candidates.map((observation) => ({ obsId: observation.obsId, embedding: observation.embedding, quality: observation.quality })),
     people.value.map((person) => ({
       personId: person.personId,
@@ -1352,7 +1367,9 @@ const assignPoolIdentities = async (
       memberObsIds: memberObsIds.get(person.personId) ?? [],
     })),
     cannotLink,
-  );
+  ), progress);
+  if (!planned.ok) return planned;
+  const steps = planned.value;
   const observationByObsId = new Map(candidates.map((observation) => [observation.obsId, observation]));
   const createdPersonIds = new Map<number, string>();
   const counts: IdentityPassCounts = { peopleCreated: 0, photoPeopleCreated: 0 };

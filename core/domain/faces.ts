@@ -348,33 +348,142 @@ export const classifyFace = (
   return { decision: 'unassigned', similarity: best.similarity, margin };
 };
 
+type UnitVector = Float32Array;
+
+const toUnitVector = (vector: readonly number[]): UnitVector => Float32Array.from(normalizeEmbedding(vector));
+
+const unitDot = (left: UnitVector, right: UnitVector): number => {
+  let sum = 0;
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index += 1) sum += (left[index] ?? 0) * (right[index] ?? 0);
+  return sum;
+};
+
+const unitDistance = (left: UnitVector, right: UnitVector): number => {
+  let sum = 0;
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const delta = (left[index] ?? 0) - (right[index] ?? 0);
+    sum += delta * delta;
+  }
+  return Math.sqrt(sum);
+};
+
+interface SeedPool {
+  units: readonly UnitVector[];
+  compatible: (left: number, right: number) => boolean;
+  available: (index: number) => boolean;
+  supporterCounts: Int32Array;
+  similarNeighbours: (number[] | null)[];
+}
+
+const MAX_TRACKED_SEED_NEIGHBOURS = 256;
+
+const createSeedPool = (
+  units: readonly UnitVector[],
+  compatible: (left: number, right: number) => boolean,
+  available: (index: number) => boolean,
+): SeedPool => ({
+  units,
+  compatible,
+  available,
+  supporterCounts: new Int32Array(units.length),
+  similarNeighbours: units.map(() => []),
+});
+
+const supports = (pool: SeedPool, candidate: number, other: number): boolean =>
+  candidate !== other && pool.compatible(candidate, other)
+  && unitDot(pool.units[candidate] ?? new Float32Array(), pool.units[other] ?? new Float32Array())
+    >= FACE_CLUSTERING.newClusterSimilarity;
+
+const rememberNeighbour = (pool: SeedPool, candidate: number, other: number): void => {
+  const neighbours = pool.similarNeighbours[candidate];
+  if (neighbours === null || neighbours === undefined) return;
+  if (neighbours.length < MAX_TRACKED_SEED_NEIGHBOURS) neighbours.push(other);
+  else pool.similarNeighbours[candidate] = null;
+};
+
+function* countSupporters(pool: SeedPool, indices: readonly number[]): Generator<'identities', void> {
+  for (let position = 0; position < indices.length; position += 1) {
+    const candidate = indices[position] ?? 0;
+    const unit = pool.units[candidate] ?? new Float32Array();
+    for (let otherPosition = position + 1; otherPosition < indices.length; otherPosition += 1) {
+      const other = indices[otherPosition] ?? 0;
+      if (unitDot(unit, pool.units[other] ?? new Float32Array()) < FACE_CLUSTERING.newClusterSimilarity) continue;
+      rememberNeighbour(pool, candidate, other);
+      rememberNeighbour(pool, other, candidate);
+      if (pool.compatible(candidate, other)) pool.supporterCounts[candidate] = (pool.supporterCounts[candidate] ?? 0) + 1;
+      if (pool.compatible(other, candidate)) pool.supporterCounts[other] = (pool.supporterCounts[other] ?? 0) + 1;
+    }
+    yield 'identities';
+  }
+}
+
+function* withdrawSupporter(
+  pool: SeedPool,
+  remaining: () => readonly number[],
+  withdrawn: number,
+): Generator<'identities', void> {
+  const neighbours = pool.similarNeighbours[withdrawn] ?? null;
+  const affected = neighbours ?? remaining().filter((index) => supports(pool, index, withdrawn));
+  for (const index of affected) {
+    if (!pool.available(index) || !pool.compatible(index, withdrawn)) continue;
+    pool.supporterCounts[index] = (pool.supporterCounts[index] ?? 0) - 1;
+  }
+  if (neighbours === null) yield 'identities';
+}
+
+const mostSupportedCandidate = (pool: SeedPool, indices: readonly number[], attempted: ReadonlySet<number>): number | undefined => {
+  let best: number | undefined;
+  for (const index of indices) {
+    if (!pool.available(index) || attempted.has(index)) continue;
+    if (best === undefined || (pool.supporterCounts[index] ?? 0) > (pool.supporterCounts[best] ?? 0)) best = index;
+  }
+  return best;
+};
+
+const groupAroundAnchor = (pool: SeedPool, indices: readonly number[], anchor: number): number[] => {
+  const anchorUnit = pool.units[anchor] ?? new Float32Array();
+  const supporters = indices
+    .filter((index) => pool.available(index) && supports(pool, anchor, index))
+    .map((index) => ({ index, similarity: unitDot(anchorUnit, pool.units[index] ?? new Float32Array()) }))
+    .sort((left, right) => right.similarity - left.similarity || left.index - right.index);
+  const group = [anchor];
+  for (const supporter of supporters) {
+    const coherent = group.every((member) => member === anchor || supports(pool, member, supporter.index));
+    if (coherent) group.push(supporter.index);
+  }
+  return group;
+};
+
+function* pickClusterSeed(pool: SeedPool, indices: readonly number[]): Generator<'identities', number[]> {
+  const attempted = new Set<number>();
+  for (;;) {
+    const anchor = mostSupportedCandidate(pool, indices, attempted);
+    if (anchor === undefined || (pool.supporterCounts[anchor] ?? 0) + 1 < FACE_CLUSTERING.newClusterMinObservations) return [];
+    const group = groupAroundAnchor(pool, indices, anchor);
+    if (group.length >= FACE_CLUSTERING.newClusterMinObservations) return group.sort((left, right) => left - right);
+    attempted.add(anchor);
+    yield 'identities';
+  }
+}
+
+const drainSteps = <T>(steps: Generator<unknown, T>): T => {
+  let step = steps.next();
+  while (step.done !== true) step = steps.next();
+  return step.value;
+};
+
 export const findNewClusterSeed = (
   embeddings: readonly (readonly number[])[],
   compatible: (left: number, right: number) => boolean = () => true,
 ): number[] => {
-  const ranked = embeddings
-    .map((candidate, index) => ({
-      index,
-      supporters: embeddings
-        .flatMap((other, otherIndex) =>
-          otherIndex === index || !compatible(index, otherIndex) ? [] : [{ otherIndex, similarity: cosineSimilarity(candidate, other) }])
-        .filter((supporter) => supporter.similarity >= FACE_CLUSTERING.newClusterSimilarity)
-        .sort((left, right) => right.similarity - left.similarity || left.otherIndex - right.otherIndex),
-    }))
-    .sort((left, right) => right.supporters.length - left.supporters.length || left.index - right.index);
-
-  for (const candidate of ranked) {
-    if (candidate.supporters.length + 1 < FACE_CLUSTERING.newClusterMinObservations) break;
-    const group = [candidate.index];
-    for (const supporter of candidate.supporters) {
-      const coherent = group.every((member) =>
-        compatible(member, supporter.otherIndex) && cosineSimilarity(embeddings[member] ?? [], embeddings[supporter.otherIndex] ?? [])
-          >= FACE_CLUSTERING.newClusterSimilarity);
-      if (coherent) group.push(supporter.otherIndex);
-    }
-    if (group.length >= FACE_CLUSTERING.newClusterMinObservations) return [...group].sort((l, r) => l - r);
-  }
-  return [];
+  const indices = embeddings.map((_embedding, index) => index);
+  const pool = createSeedPool(embeddings.map(toUnitVector), compatible, () => true);
+  return drainSteps((function* () {
+    yield* countSupporters(pool, indices);
+    return yield* pickClusterSeed(pool, indices);
+  })());
 };
 
 const meanEmbedding = (embeddings: readonly (readonly number[])[]): number[] => {
@@ -411,18 +520,40 @@ export type IdentityStep =
   | { kind: 'assign'; obsId: string; target: IdentityTarget };
 
 interface IdentityGroup {
-  key: string;
   target: IdentityTarget;
   centroid: number[];
+  unit: UnitVector;
   exemplarCount: number;
   members: Set<string>;
+  drift: number;
+  refreshedAtDrift: number;
 }
 
-export const planIdentityAssignments = (
+interface TrackedSimilarity {
+  similarity: number;
+  drift: number;
+}
+
+interface PlannedCandidate {
+  obsId: string;
+  embedding: readonly number[];
+  unit: UnitVector;
+  partners: ReadonlySet<string> | undefined;
+  nearGroups: Map<number, TrackedSimilarity>;
+}
+
+// Similarity to a centroid moves by at most the centroid's drift, so an untracked group stays below
+// trackingFloor + refreshDrift (< autoAssign − 2·margin) and cannot change an assign decision before its refresh.
+const IDENTITY_TRACKING = {
+  trackingFloor: 0.2,
+  refreshDrift: 0.15,
+} as const;
+
+export function* planIdentityAssignmentSteps(
   pool: readonly IdentityCandidate[],
   people: readonly IdentityPerson[],
   cannotLink: readonly (readonly [string, string])[],
-): IdentityStep[] => {
+): Generator<'identities', IdentityStep[]> {
   const blocked = new Map<string, Set<string>>();
   for (const [left, right] of cannotLink) {
     blocked.set(left, (blocked.get(left) ?? new Set<string>()).add(right));
@@ -431,74 +562,157 @@ export const planIdentityAssignments = (
   const groups: IdentityGroup[] = [...people]
     .sort((left, right) => left.personId.localeCompare(right.personId))
     .map((person) => ({
-      key: `existing:${person.personId}`,
       target: { kind: 'existing', personId: person.personId },
       centroid: [...person.centroid],
+      unit: toUnitVector(person.centroid),
       exemplarCount: person.exemplarCount,
       members: new Set(person.memberObsIds),
+      drift: 0,
+      refreshedAtDrift: 0,
     }));
-  const pending = [...pool]
+  const candidates: PlannedCandidate[] = [...pool]
     .filter((candidate) => candidate.quality >= FACE_IDENTITY_MIN_SCORE)
-    .sort((left, right) => right.quality - left.quality || left.obsId.localeCompare(right.obsId));
-  const assigned = new Set<string>();
+    .sort((left, right) => right.quality - left.quality || left.obsId.localeCompare(right.obsId))
+    .map((candidate) => ({
+      obsId: candidate.obsId,
+      embedding: candidate.embedding,
+      unit: toUnitVector(candidate.embedding),
+      partners: blocked.get(candidate.obsId),
+      nearGroups: new Map(),
+    }));
+  const assigned = new Uint8Array(candidates.length);
+  const indices = candidates.map((_candidate, index) => index);
   const steps: IdentityStep[] = [];
+  let createdCount = 0;
+  let seedPool: SeedPool | undefined;
 
-  const blocks = (obsIds: Iterable<string>, obsId: string): boolean => {
-    const partners = blocked.get(obsId);
-    if (partners === undefined) return false;
-    for (const member of obsIds) if (partners.has(member)) return true;
+  const unassignedIndices = (): number[] => indices.filter((index) => assigned[index] === 0);
+
+  const blocks = (group: IdentityGroup, candidate: PlannedCandidate): boolean => {
+    if (candidate.partners === undefined) return false;
+    for (const partner of candidate.partners) if (group.members.has(partner)) return true;
     return false;
   };
 
-  const assignPass = (): boolean => {
+  function* refreshGroup(groupIndex: number): Generator<'identities', void> {
+    const group = groups[groupIndex];
+    if (group === undefined) return;
+    for (const index of indices) {
+      const candidate = candidates[index];
+      if (assigned[index] === 1 || candidate === undefined) continue;
+      const similarity = unitDot(candidate.unit, group.unit);
+      if (similarity >= IDENTITY_TRACKING.trackingFloor || candidate.nearGroups.has(groupIndex)) {
+        candidate.nearGroups.set(groupIndex, { similarity, drift: group.drift });
+      }
+    }
+    group.refreshedAtDrift = group.drift;
+    yield 'identities';
+  }
+
+  function* markAssigned(members: readonly number[]): Generator<'identities', void> {
+    for (const member of members) assigned[member] = 1;
+    if (seedPool === undefined) return;
+    for (const member of members) yield* withdrawSupporter(seedPool, unassignedIndices, member);
+  }
+
+  const bestGroupFor = (candidate: PlannedCandidate): number | undefined => {
+    let best: number | undefined;
+    let bestSimilarity = Number.NEGATIVE_INFINITY;
+    let runnerUp = Number.NEGATIVE_INFINITY;
+    for (const [groupIndex, tracked] of candidate.nearGroups) {
+      const group = groups[groupIndex];
+      if (group === undefined || blocks(group, candidate)) continue;
+      if (tracked.drift !== group.drift) {
+        tracked.similarity = unitDot(candidate.unit, group.unit);
+        tracked.drift = group.drift;
+      }
+      const { similarity } = tracked;
+      if (best === undefined || similarity > bestSimilarity || (similarity === bestSimilarity && groupIndex < best)) {
+        runnerUp = bestSimilarity;
+        best = groupIndex;
+        bestSimilarity = similarity;
+      } else if (similarity > runnerUp) {
+        runnerUp = similarity;
+      }
+    }
+    const clears = bestSimilarity >= FACE_CLUSTERING.autoAssignSimilarity
+      && bestSimilarity - runnerUp >= FACE_CLUSTERING.autoAssignMargin;
+    return clears ? best : undefined;
+  };
+
+  function* assignPass(): Generator<'identities', boolean> {
     let progressed = false;
-    for (const candidate of pending) {
-      if (assigned.has(candidate.obsId)) continue;
-      const eligible = groups.filter((group) => !blocks(group.members, candidate.obsId));
-      const decision = classifyFace(candidate.embedding, eligible.map((group) => ({ personId: group.key, centroid: group.centroid })));
-      if (decision.decision !== 'assign') continue;
-      const group = eligible.find((entry) => entry.key === decision.personId);
-      if (group === undefined) continue;
+    for (const index of indices) {
+      const candidate = candidates[index];
+      if (assigned[index] === 1 || candidate === undefined) continue;
+      const groupIndex = bestGroupFor(candidate);
+      const group = groupIndex === undefined ? undefined : groups[groupIndex];
+      if (groupIndex === undefined || group === undefined) continue;
       group.centroid = updateCentroid(group.centroid, group.exemplarCount, candidate.embedding);
+      const unit = toUnitVector(group.centroid);
+      group.drift += unitDistance(group.unit, unit);
+      group.unit = unit;
       group.exemplarCount += 1;
       group.members.add(candidate.obsId);
-      assigned.add(candidate.obsId);
       steps.push({ kind: 'assign', obsId: candidate.obsId, target: group.target });
       progressed = true;
+      yield* markAssigned([index]);
+      if (group.drift - group.refreshedAtDrift >= IDENTITY_TRACKING.refreshDrift) yield* refreshGroup(groupIndex);
     }
+    yield 'identities';
     return progressed;
-  };
+  }
 
-  const seedPass = (): boolean => {
-    const usable = pending.filter((candidate) => !assigned.has(candidate.obsId));
+  function* seedPass(): Generator<'identities', boolean> {
+    const usable = unassignedIndices();
     if (usable.length < FACE_CLUSTERING.newClusterMinObservations) return false;
-    const seed = findNewClusterSeed(usable.map((candidate) => candidate.embedding), (left, right) => {
-      const a = usable[left];
-      const b = usable[right];
-      return a !== undefined && b !== undefined && !blocks([a.obsId], b.obsId);
-    });
+    if (seedPool === undefined) {
+      seedPool = createSeedPool(
+        candidates.map((candidate) => candidate.unit),
+        (left, right) => {
+          const leftCandidate = candidates[left];
+          const rightCandidate = candidates[right];
+          return leftCandidate !== undefined && rightCandidate !== undefined
+            && rightCandidate.partners?.has(leftCandidate.obsId) !== true;
+        },
+        (index) => assigned[index] === 0,
+      );
+      yield* countSupporters(seedPool, usable);
+    }
+    const seed = yield* pickClusterSeed(seedPool, usable);
     if (seed.length === 0) return false;
-    const members = seed.flatMap((index) => usable[index] ?? []);
-    const index = groups.filter((group) => group.target.kind === 'created').length;
+    const members = seed.flatMap((index) => candidates[index] ?? []);
+    const index = createdCount;
+    createdCount += 1;
     const centroid = meanEmbedding(members.map((member) => member.embedding));
     groups.push({
-      key: `created:${String(index)}`,
       target: { kind: 'created', index },
       centroid,
+      unit: toUnitVector(centroid),
       exemplarCount: members.length,
       members: new Set(members.map((member) => member.obsId)),
+      drift: 0,
+      refreshedAtDrift: 0,
     });
-    for (const member of members) assigned.add(member.obsId);
     steps.push({ kind: 'create', index, memberObsIds: members.map((member) => member.obsId), centroid });
+    yield* markAssigned(seed);
+    yield* refreshGroup(groups.length - 1);
     return true;
-  };
+  }
 
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) yield* refreshGroup(groupIndex);
   for (;;) {
-    if (assignPass()) continue;
-    if (!seedPass()) break;
+    if (yield* assignPass()) continue;
+    if (!(yield* seedPass())) break;
   }
   return steps;
-};
+}
+
+export const planIdentityAssignments = (
+  pool: readonly IdentityCandidate[],
+  people: readonly IdentityPerson[],
+  cannotLink: readonly (readonly [string, string])[],
+): IdentityStep[] => drainSteps(planIdentityAssignmentSteps(pool, people, cannotLink));
 
 export interface FaceClusterInput {
   obsId: string;
