@@ -664,6 +664,7 @@ export interface PhotosStore {
     thumbState: 'done' | 'failed';
   }): Promise<Result<void, AppError>>;
   listRoots(): Promise<Result<PhotoRootSummary[], AppError>>;
+  listRootPaths(): Promise<Result<string[], AppError>>;
   listFolderTree(): Promise<Result<PhotoFolderTreeEntry[], AppError>>;
   listCollectionFolderFacets(): Promise<Result<PhotoCollectionFolderFacet[], AppError>>;
   listPhotosInFolder(folderId: string): Promise<Result<PhotoListItem[], AppError>>;

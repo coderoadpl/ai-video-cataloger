@@ -1263,6 +1263,14 @@ uses. The join order itself is pinned deterministically by
 `adapters/db/library-search-query-plan.test.ts`, which asserts the full-text
 table is the outermost loop of both matched collection queries. `pnpm run
 bench:library` prints the same route timings at full scale outside the gates.
+`pnpm run bench:large-library` covers the rest of the app at the same scale: it
+seeds a disposable 65,000-item synthetic library (500 folders, 200 of them on
+an unmounted volume, tags, places, faces, thumbnails on disk), then times the
+opening requests, Collection filters and deep scroll, search, `media://`
+resolution, map, people, and reads while writes land — one cold and 30 warm
+trials each, with the share spent in SQL and, behind `--plans`, the query
+plans. Run it before and after a performance change, on an otherwise idle
+machine, and quote both tables in the pull request.
 
 ### Library — hide and move-to-trash (W88)
 

@@ -60,11 +60,11 @@ export const libraryFacets = async (
   if (!facets.ok) return facets;
   const photoFolders = await deps.photos.listCollectionFolderFacets();
   if (!photoFolders.ok) return photoFolders;
-  const photoRoots = await deps.photos.listRoots();
+  const photoRoots = await deps.photos.listRootPaths();
   if (!photoRoots.ok) return photoRoots;
 
   const facetPeople = sortPeopleFacet(facets.value.people);
-  const sortedPhotoRootPaths = [...new Set(photoRoots.value.map((entry) => entry.root))]
+  const sortedPhotoRootPaths = [...photoRoots.value]
     .sort((left, right) => right.length - left.length);
 
   const probePaths: string[] = facets.value.folders.map((folder) => folder.currentPath);

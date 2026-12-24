@@ -53,8 +53,8 @@ export const createApp = (config: AppConfig = {}, inMemoryDepsFactory?: InMemory
       return folders.ok ? folders.value.map((folder) => folder.currentPath) : [];
     },
     photoRootPaths: async () => {
-      const roots = await deps.photos.listRoots();
-      return roots.ok ? roots.value.map((root) => root.root) : [];
+      const roots = await deps.photos.listRootPaths();
+      return roots.ok ? roots.value : [];
     },
     dispose: async () => {
       backupSchedule?.stop();

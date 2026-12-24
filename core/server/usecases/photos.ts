@@ -956,16 +956,15 @@ const ownerRootForPath = (path: string, roots: readonly string[]): string | null
 export const photosFolderTree = async (
   deps: PhotosDeps,
 ): Promise<Result<PhotosFolderTreeOutput, AppError>> => {
-  const roots = await deps.photos.listRoots();
+  const roots = await deps.photos.listRootPaths();
   if (!roots.ok) return roots;
   const entries = await deps.photos.listFolderTree();
   if (!entries.ok) return entries;
-  const rootPaths = roots.value.map((root) => root.root);
   const folders: PhotosFolderTreeFolder[] = [];
   let photoTotal = 0;
   let analysedTotal = 0;
   for (const entry of entries.value) {
-    const root = ownerRootForPath(entry.currentPath, rootPaths);
+    const root = ownerRootForPath(entry.currentPath, roots.value);
     if (root === null) continue;
     const relativePath = entry.currentPath === root ? '' : entry.currentPath.slice(root.length + 1);
     const segments = relativePath === '' ? [] : relativePath.split('/');
@@ -1918,9 +1917,9 @@ export const runPhotoProcess = async (
   if (resolvedRoot !== null) {
     targetRoots = [resolvedRoot];
   } else {
-    const rootsResult = await deps.photos.listRoots();
+    const rootsResult = await deps.photos.listRootPaths();
     if (!rootsResult.ok) return rootsResult;
-    targetRoots = rootsResult.value.map((entry) => entry.root);
+    targetRoots = rootsResult.value;
   }
 
   const fingerprints = input.fingerprints ?? null;
