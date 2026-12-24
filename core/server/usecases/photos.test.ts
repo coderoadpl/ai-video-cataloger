@@ -50,7 +50,17 @@ import {
   type PhotosDeps,
 } from './photos.js';
 
-const buildDeps = (): {
+class VanishingFileSystem extends InMemoryFileSystem {
+  readonly vanishOnList = new Set<string>();
+
+  override async listDirectory(value: string): ReturnType<InMemoryFileSystem['listDirectory']> {
+    if (!this.vanishOnList.has(value)) return super.listDirectory(value);
+    await this.deletePath(value);
+    return ok([]);
+  }
+}
+
+const buildDeps = (fs: InMemoryFileSystem = new InMemoryFileSystem('/work')): {
   deps: PhotosDeps;
   fs: InMemoryFileSystem;
   photos: InMemoryPhotosStore;
@@ -64,7 +74,6 @@ const buildDeps = (): {
   downloads: InMemoryDownloads;
   globalCatalog: InMemoryGlobalCatalogStore;
 } => {
-  const fs = new InMemoryFileSystem('/work');
   const photos = new InMemoryPhotosStore();
   const exif = new FakeExifPort();
   const jobs = new InMemoryJobs();
@@ -212,6 +221,16 @@ const seedAnalysisReadyPhoto = async (photos: InMemoryPhotosStore, fingerprint: 
     mtimeMs: 1,
     lastSeenAt: now,
   });
+};
+
+const expectSightingsIntact = async (deps: PhotosDeps, contents: readonly string[]): Promise<void> => {
+  for (const content of contents) {
+    const fingerprint = fingerprintOf(content);
+    const sightings = await deps.photos.listSightings(fingerprint);
+    expect(sightings.ok && sightings.value).toHaveLength(1);
+    const photo = await deps.photos.getPhoto(fingerprint);
+    expect(photo.ok && photo.value?.missingAt).toBeNull();
+  }
 };
 
 const recordingProgress = (events: JobProgress[]): JobExecutionContext => ({
@@ -416,6 +435,7 @@ describe('runPhotoScan', () => {
   it('marks a photo missing when its only sighting disappears from the scanned root', async () => {
     const { deps, fs } = buildDeps();
     fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    fs.addFile('/work/photos/b.jpg', { content: 'b' });
     await runPhotoScan(deps, { root: '/work/photos' });
 
     await fs.deleteFile('/work/photos/a.jpg');
@@ -490,6 +510,141 @@ describe('runPhotoScan', () => {
     expect(events.some((event) => event.step === 'photo-folder-skipped' && event.data?.path === '/work/photos/locked')).toBe(true);
   });
 
+  it('fails folder_not_found and keeps every sighting when the root disappeared before the job ran', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+
+    await fs.deletePath('/work/photos');
+    const result = await runPhotoScan(deps, { root: '/work/photos' });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('folder_not_found');
+    await expectSightingsIntact(deps, ['a']);
+  });
+
+  it('fails target_offline and keeps every sighting when a volume root is an unmounted empty stub', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/Volumes/test-volume-1/DCIM/a.jpg', { content: 'a' });
+    fs.addFile('/Volumes/test-volume-1/DCIM/b.jpg', { content: 'b' });
+    await runPhotoScan(deps, { root: '/Volumes/test-volume-1/DCIM' });
+
+    await fs.deletePath('/Volumes/test-volume-1');
+    fs.addDirectory('/Volumes/test-volume-1/DCIM');
+    fs.markVolumeUnmounted('/Volumes/test-volume-1');
+    const events: JobProgress[] = [];
+    const result = await runPhotoScan(deps, { root: '/Volumes/test-volume-1/DCIM' }, recordingProgress(events));
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('target_offline');
+    expect(events).toHaveLength(0);
+    await expectSightingsIntact(deps, ['a', 'b']);
+  });
+
+  it('fails target_offline without reconciling when the volume unmounts during the scan', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/Volumes/test-volume-1/a.jpg', { content: 'a' });
+    fs.addFile('/Volumes/test-volume-1/b.jpg', { content: 'b' });
+    await runPhotoScan(deps, { root: '/Volumes/test-volume-1' });
+
+    fs.addFile('/Volumes/test-volume-1/c.jpg', { content: 'c' });
+    await fs.deleteFile('/Volumes/test-volume-1/b.jpg');
+    const unmountOnFirstFile: JobExecutionContext = {
+      signal: new AbortController().signal,
+      reportProgress: (progress) => {
+        if (progress.step === 'photo-file') fs.markVolumeUnmounted('/Volumes/test-volume-1');
+        return Promise.resolve(ok(undefined));
+      },
+    };
+    const result = await runPhotoScan(deps, { root: '/Volumes/test-volume-1' }, unmountOnFirstFile);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('target_offline');
+    await expectSightingsIntact(deps, ['a', 'b']);
+  });
+
+  it('treats a subfolder that vanishes between listing its parent and listing itself as unreadable', async () => {
+    const fs = new VanishingFileSystem('/work');
+    const { deps } = buildDeps(fs);
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    fs.addFile('/work/photos/trip/b.jpg', { content: 'b' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+
+    fs.vanishOnList.add('/work/photos/trip');
+    const events: JobProgress[] = [];
+    const result = await runPhotoScan(deps, { root: '/work/photos' }, recordingProgress(events));
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.value.folderReadErrors).toBe(1);
+    expect(result.ok && result.value.missingMarked).toBe(0);
+    expect(events.some((event) => event.step === 'photo-folder-skipped' && event.data?.path === '/work/photos/trip')).toBe(true);
+    await expectSightingsIntact(deps, ['a', 'b']);
+  });
+
+  it('keeps reconciling a genuinely empty subfolder that is still on disk', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    fs.addFile('/work/photos/trip/b.jpg', { content: 'b' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+
+    await fs.deleteFile('/work/photos/trip/b.jpg');
+    const result = await runPhotoScan(deps, { root: '/work/photos' });
+
+    expect(result.ok && result.value).toMatchObject({ folderReadErrors: 0, missingMarked: 1, reconcileSkipped: null });
+  });
+
+  it('skips the reconcile pass when a root with sightings yields no candidate at all', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    fs.addFile('/work/photos/b.jpg', { content: 'b' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+
+    await fs.deletePath('/work/photos');
+    fs.addDirectory('/work/photos');
+    const events: JobProgress[] = [];
+    const result = await runPhotoScan(deps, { root: '/work/photos' }, recordingProgress(events));
+
+    expect(result.ok && result.value).toMatchObject({ missingMarked: 0, reconcileSkipped: 'no_candidates' });
+    expect(events.find((event) => event.step === 'photo-reconcile-skipped')?.data).toEqual({
+      root: '/work/photos',
+      reason: 'no_candidates',
+      sightings: 2,
+      vanished: 2,
+    });
+    await expectSightingsIntact(deps, ['a', 'b']);
+  });
+
+  it('skips the reconcile pass on a mass disappearance while some folders fail to read', async () => {
+    const { deps, fs } = buildDeps();
+    for (const name of ['a', 'b', 'c', 'e']) fs.addFile(`/work/photos/${name}.jpg`, { content: name });
+    fs.addFile('/work/photos/locked/d.jpg', { content: 'd' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+
+    fs.markUnreadable('/work/photos/locked');
+    for (const name of ['b', 'c', 'e']) await fs.deleteFile(`/work/photos/${name}.jpg`);
+    const result = await runPhotoScan(deps, { root: '/work/photos' });
+
+    expect(result.ok && result.value).toMatchObject({
+      folderReadErrors: 1,
+      missingMarked: 0,
+      reconcileSkipped: 'mass_disappearance',
+    });
+    await expectSightingsIntact(deps, ['a', 'b', 'c', 'd', 'e']);
+  });
+
+  it('still reconciles a minority disappearance while some folders fail to read', async () => {
+    const { deps, fs } = buildDeps();
+    for (const name of ['a', 'b', 'c', 'e']) fs.addFile(`/work/photos/${name}.jpg`, { content: name });
+    fs.addFile('/work/photos/locked/d.jpg', { content: 'd' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+
+    fs.markUnreadable('/work/photos/locked');
+    await fs.deleteFile('/work/photos/b.jpg');
+    const result = await runPhotoScan(deps, { root: '/work/photos' });
+
+    expect(result.ok && result.value).toMatchObject({ folderReadErrors: 1, missingMarked: 1, reconcileSkipped: null });
+  });
+
   it('aborts between batches and reports the cancellation as processing_error', async () => {
     const { deps, fs } = buildDeps();
     fs.addFile('/work/photos/a.jpg', { content: 'a' });
@@ -512,6 +667,17 @@ describe('enqueuePhotoScan', () => {
     const result = await enqueuePhotoScan(deps, { root: '/work/missing' });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('folder_not_found');
+  });
+
+  it('rejects a root on an unmounted volume as target_offline before enqueueing a job', async () => {
+    const { deps, fs, jobs } = buildDeps();
+    fs.addDirectory('/Volumes/test-volume-1');
+    fs.markVolumeUnmounted('/Volumes/test-volume-1');
+    const result = await enqueuePhotoScan(deps, { root: '/Volumes/test-volume-1' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('target_offline');
+    const listed = await jobs.list();
+    expect(listed.ok && listed.value).toHaveLength(0);
   });
 
   it('rejects a file root as not_a_directory', async () => {

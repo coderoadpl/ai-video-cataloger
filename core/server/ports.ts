@@ -1013,6 +1013,7 @@ export interface FileSystemPort {
   partialContentHash(path: string): Promise<Result<string | null, AppError>>;
   fullContentHash(path: string): Promise<Result<string | null, AppError>>;
   isWritable(path: string): Promise<Result<boolean, AppError>>;
+  isVolumeMounted(path: string): Promise<Result<boolean, AppError>>;
   tempDirectory(): string;
   homeDirectory(): string;
 }
@@ -1504,6 +1505,7 @@ export type ProcessJobStep =
   | 'photo-file'
   | 'photo-file-skipped'
   | 'photo-folder-skipped'
+  | 'photo-reconcile-skipped'
   | 'photo-exif-failed'
   | 'photo-run-summary'
   | 'photo-proxies-scanning'

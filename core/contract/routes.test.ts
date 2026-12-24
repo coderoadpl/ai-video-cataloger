@@ -1377,6 +1377,7 @@ describe('route schemas', () => {
       exifFailed: 4,
       missingMarked: 1,
       folderReadErrors: 0,
+      reconcileSkipped: null,
       proxies: {
         ran: true,
         generated: 8,

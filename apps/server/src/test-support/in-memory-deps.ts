@@ -1851,6 +1851,10 @@ class InMemoryFileSystemPort implements FileSystemPort {
     return Promise.resolve(ok(true));
   }
 
+  isVolumeMounted(): Promise<Result<boolean, AppError>> {
+    return Promise.resolve(ok(true));
+  }
+
   tempDirectory(): string {
     return '/tmp';
   }
