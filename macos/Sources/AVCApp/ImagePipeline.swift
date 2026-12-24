@@ -37,9 +37,11 @@ final class ImagePipeline: Sendable {
     }
 
     func image(for reference: ArtworkReference, size: ArtworkSize, maximumPixelSize: Int) async -> CGImage? {
-        await load(key: Self.key(reference, size, maximumPixelSize), maximumPixelSize: maximumPixelSize) { [artwork] in
-            artwork.candidates(for: reference, size: size)
-        }
+        await load(
+            key: Self.key(reference, size, maximumPixelSize), maximumPixelSize: maximumPixelSize,
+            isCacheable: { size != .original || $0 == reference.originalPath },
+            candidates: { [artwork] in artwork.candidates(for: reference, size: size) }
+        )
     }
 
     func crop(at path: String, maximumPixelSize: Int) async -> CGImage? {
@@ -49,7 +51,9 @@ final class ImagePipeline: Sendable {
     }
 
     private func load(
-        key: NSString, maximumPixelSize: Int, candidates: @escaping @Sendable () -> [String]
+        key: NSString, maximumPixelSize: Int,
+        isCacheable: @escaping @Sendable (_ path: String) -> Bool = { _ in true },
+        candidates: @escaping @Sendable () -> [String]
     ) async -> CGImage? {
         if let cached = cache.images.object(forKey: key) { return cached }
         let name = key as String
@@ -59,11 +63,14 @@ final class ImagePipeline: Sendable {
                 localQueue.addOperation { [self] in
                     let paths = request.isActive ? candidates() : []
                     let decode: @Sendable () -> Void = { [self] in
-                        let image = request.isActive
+                        let decoded = request.isActive
                             ? ImageDecoder.decode(firstOf: paths, maximumPixelSize: maximumPixelSize)
                             : nil
-                        if let image { cache.images.setObject(image, forKey: name as NSString, cost: image.bytesPerRow * image.height) }
-                        continuation.resume(returning: image)
+                        if let decoded, isCacheable(decoded.path) {
+                            let image = decoded.image
+                            cache.images.setObject(image, forKey: name as NSString, cost: image.bytesPerRow * image.height)
+                        }
+                        continuation.resume(returning: decoded?.image)
                     }
                     if paths.allSatisfy({ $0.hasPrefix(home.root) }) { decode() } else { remoteQueue.addOperation(decode) }
                 }

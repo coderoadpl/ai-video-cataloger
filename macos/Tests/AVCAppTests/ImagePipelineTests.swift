@@ -1,6 +1,7 @@
 import AVCCore
 import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import AVCApp
@@ -55,6 +56,37 @@ struct ImagePipelineTests {
         }
         let unknown = try photo("unknown", proxy: false)
         #expect(await pipeline.image(for: unknown, size: .original, maximumPixelSize: 3200) == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func aRepairedOriginalReplacesTheFallback(isLocal: Bool) async throws {
+        let table = MountTable(mounts: [.init(path: scratch.url.path, isLocal: isLocal)])
+        let pipeline = ImagePipeline(home: home, mounts: { table })
+        let damaged = scratch.file("damaged")
+        try Data("not an image".utf8).write(to: damaged)
+        for name in ["damaged", "missing"] {
+            let reference = try photo(name)
+            #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == Self.proxyWidth)
+            #expect(pipeline.cachedImage(for: reference, size: .original, maximumPixelSize: 3200) == nil)
+            try Originals.writeImage(to: scratch.file(name), type: .jpeg)
+            #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == 1200)
+            #expect(pipeline.cachedImage(for: reference, size: .original, maximumPixelSize: 3200)?.width == 1200)
+        }
+    }
+
+    @Test func aRemountedVolumeServesTheOriginalAgain() async throws {
+        let isMounted = Atomic(false)
+        let mount = MountTable.Mount(path: scratch.url.path, isLocal: false)
+        let pipeline = ImagePipeline(home: home, mounts: {
+            MountTable(mounts: isMounted.load(ordering: .relaxed) ? [mount] : [])
+        })
+        let reference = try photo("remounted")
+        try Originals.writeImage(to: scratch.file("remounted"), type: .jpeg)
+        #expect(pipeline.artwork.original(of: reference) == .volumeOffline)
+        #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == Self.proxyWidth)
+
+        isMounted.store(true, ordering: .relaxed)
+        #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == 1200)
     }
 
     @Test func eachPixelSizeIsCachedSeparately() async throws {

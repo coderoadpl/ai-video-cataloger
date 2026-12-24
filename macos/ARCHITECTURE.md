@@ -116,9 +116,16 @@ before each query, and reads from a new clone when another process commits.
   cannot, the proxy stays.
 - A video plays in the window through one `AVPlayer`. The item is released when
   the selection changes, the preview closes, or its volume is about to unmount,
-  so no file stays open. References from a movie to other files are not followed.
+  so no file stays open. The volume is matched against the resolved path of the
+  file, so an original opened through a symbolic link is released too. Paths are
+  resolved on their own queue because a stalled share can block it; a volume that
+  unmounts before the path is known cancels the opening, and the preview retries
+  once the mounts have changed. References from a movie to other files are not
+  followed.
 - Decoded images live in an `NSCache` limited to 256 MB and 2,000 images. A
-  request whose cell scrolled away is cancelled before it decodes.
+  request whose cell scrolled away is cancelled before it decodes. A proxy shown
+  in place of an unreadable original is never stored as the original, so the next
+  request tries the original again.
 - A file on a disconnected drive, a missing file and a video that cannot be played each show
   their own message over the stored thumbnail.
 

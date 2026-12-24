@@ -64,7 +64,7 @@ public struct MountTable: Sendable {
 }
 
 extension String {
-    func isInside(_ directory: String) -> Bool {
+    package func isInside(_ directory: String) -> Bool {
         directory == "/" || self == directory || hasPrefix(directory + "/")
     }
 }

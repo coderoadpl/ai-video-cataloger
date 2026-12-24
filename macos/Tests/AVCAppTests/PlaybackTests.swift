@@ -83,6 +83,60 @@ struct PlaybackTests {
         try await closes(clip)
     }
 
+    @Test(arguments: [true, false])
+    func aClipOpenedThroughALinkIsReleasedWithItsVolume(linksTheFolder: Bool) async throws {
+        let scratch = try ScratchDirectory()
+        let (link, clip) = try await linkedClip(in: scratch, linksTheFolder: linksTheFolder)
+        let playback = PlaybackController()
+        await playback.play(link)
+        #expect(playback.url == link)
+        for other in ["Vol", "Vol22"] {
+            playback.releaseFiles(onVolume: scratch.file(other))
+            #expect(playback.state == .ready)
+        }
+        #expect(Originals.isOpen(clip))
+        playback.releaseFiles(onVolume: scratch.file("Vol2"))
+        #expect(playback.state == .idle)
+        #expect(playback.player.currentItem == nil)
+        try await closes(clip)
+    }
+
+    @Test func aLinkedClipStillOpeningIsReleasedWithItsVolume() async throws {
+        let scratch = try ScratchDirectory()
+        let (link, clip) = try await linkedClip(in: scratch, linksTheFolder: true)
+        let playback = PlaybackController()
+        let request = Task { await playback.play(link) }
+        while playback.url == nil { await Task.yield() }
+        playback.releaseFiles(onVolume: scratch.file("Vol2"))
+        await request.value
+        #expect(playback.state == .idle)
+        #expect(playback.player.currentItem == nil)
+        try await closes(clip)
+    }
+
+    @Test func aClipIsReleasedWithTheVolumeReportedByTheSystem() async throws {
+        let scratch = try ScratchDirectory()
+        let clip = scratch.file("clip.mp4")
+        try await Originals.writeVideo(to: clip)
+        let volume = try #require(try clip.resourceValues(forKeys: [.volumeURLKey]).volume)
+        let playback = PlaybackController()
+        await playback.play(clip)
+        playback.releaseFiles(onVolume: volume)
+        #expect(playback.state == .idle)
+        try await closes(clip)
+    }
+
+    private func linkedClip(in scratch: ScratchDirectory, linksTheFolder: Bool) async throws -> (link: URL, clip: URL) {
+        for name in ["Vol", "Vol2", "Vol22", "links"] {
+            try FileManager.default.createDirectory(at: scratch.file(name), withIntermediateDirectories: true)
+        }
+        let clip = scratch.file("Vol2/clip.mp4")
+        try await Originals.writeVideo(to: clip)
+        let link = scratch.file(linksTheFolder ? "links/folder" : "links/clip.mp4")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: linksTheFolder ? scratch.file("Vol2") : clip)
+        return (linksTheFolder ? link.appendingPathComponent("clip.mp4") : link, clip)
+    }
+
     private func closes(_ url: URL) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while Originals.isOpen(url) {

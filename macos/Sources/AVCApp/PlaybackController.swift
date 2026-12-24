@@ -1,5 +1,29 @@
+import AVCCore
 import AVFoundation
 import Observation
+
+private struct FileLocation: Sendable {
+    private static let queue = DispatchQueue(label: "avc.playback.location", qos: .userInitiated, attributes: .concurrent)
+
+    private let path: String
+    private let volumePath: String?
+
+    private init(_ url: URL) {
+        let resolved = url.resolvingSymlinksInPath()
+        path = resolved.path
+        volumePath = (try? resolved.resourceValues(forKeys: [.volumeURLKey]))?.volume?.path
+    }
+
+    static func resolving(_ url: URL) async -> FileLocation {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: FileLocation(url)) }
+        }
+    }
+
+    func isOn(_ volume: URL) -> Bool {
+        volumePath == volume.path || path.isInside(volume.resolvingSymlinksInPath().path)
+    }
+}
 
 @MainActor
 @Observable
@@ -12,6 +36,7 @@ final class PlaybackController {
     private(set) var state = State.idle
     private(set) var url: URL?
     private(set) var codec: String?
+    @ObservationIgnored private var location: FileLocation?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
 
     init() {
@@ -21,6 +46,9 @@ final class PlaybackController {
     func play(_ requested: URL) async {
         release()
         (url, state) = (requested, .loading)
+        let location = await FileLocation.resolving(requested)
+        guard !Task.isCancelled, url == requested else { return }
+        self.location = location
         let asset = AVURLAsset(
             url: requested, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue]
         )
@@ -46,12 +74,13 @@ final class PlaybackController {
         statusObservation = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
-        (state, url, codec) = (.idle, nil, nil)
+        (state, url, codec, location) = (.idle, nil, nil, nil)
     }
 
     func releaseFiles(onVolume volume: URL) {
-        guard let url, url.path.hasPrefix(volume.path + "/") else { return }
-        release()
+        guard url != nil else { return }
+        let mayHoldFile = location?.isOn(volume) ?? true
+        if mayHoldFile { release() }
     }
 
     private func start(_ item: AVPlayerItem) {
