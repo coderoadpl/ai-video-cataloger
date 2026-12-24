@@ -8,7 +8,8 @@ import { buildApp } from '../../apps/server/src/app.js';
 import { createDeps } from '../../apps/server/src/composition.js';
 import { API_ROUTES, collectionOutputSchema, libraryFacetsOutputSchema } from '../../core/contract/index.js';
 import { explainQueryPlan, nearestRank, recordSql, summarizeTrials } from './measure.js';
-import { OFFLINE_MOUNT, seedSyntheticLibrary, type SyntheticLibraryShape } from './seed-synthetic-library.js';
+import { OFFLINE_MOUNT } from './fixtures/offline-mount.js';
+import { seedSyntheticLibrary, type SyntheticLibraryShape } from './seed-synthetic-library.js';
 
 const SMALL_SHAPE: SyntheticLibraryShape = {
   photos: 240,

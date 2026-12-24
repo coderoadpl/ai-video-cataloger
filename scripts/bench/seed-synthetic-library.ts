@@ -9,6 +9,7 @@ import { SqliteClient, withSqliteTransaction, type SqliteValue } from '../../ada
 import { folderArtifactRoot } from '../../core/server/usecases/artifact-root.js';
 import { artifactPaths } from '../../core/server/usecases/shared.js';
 import { GRID_THUMBNAIL_GENERATION_VERSION } from '../../core/server/usecases/thumbnail.js';
+import { OFFLINE_MOUNT } from './fixtures/offline-mount.js';
 
 export interface SyntheticLibraryShape {
   photos: number;
@@ -29,8 +30,6 @@ export const FULL_LIBRARY_SHAPE: SyntheticLibraryShape = {
   people: 600,
   faceObservations: 40_000,
 };
-
-export const OFFLINE_MOUNT = '/Volumes/mock-nas';
 
 export interface SyntheticFolder {
   index: number;

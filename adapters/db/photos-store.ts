@@ -409,7 +409,7 @@ export class SqlitePhotosStore implements PhotosStore {
 
   async counts(root: string | null): Promise<Result<PhotosCounts, AppError>> {
     return this.read((_db, client) => {
-      const scope = scopeForRoot(root);
+      const scope = countScopeForRoot(root);
       const result = client.exec(
         `SELECT
             COUNT(*) AS photos,
@@ -712,7 +712,7 @@ export class SqlitePhotosStore implements PhotosStore {
       );
       return (runsResult[0]?.values ?? []).map((runRow): PhotoRootSummary => {
         const root = stringValue(runRow[0]);
-        const scope = scopeForRoot(root);
+        const scope = countScopeForRoot(root);
         const countResult = client.exec(
           `SELECT COUNT(*) AS photos, SUM(CASE WHEN missing_at IS NOT NULL THEN 1 ELSE 0 END) AS missing
            FROM photos WHERE ${scope.where}`,
@@ -817,7 +817,8 @@ export class SqlitePhotosStore implements PhotosStore {
   Promise<Result<{ total: number; items: PhotoListItem[] }, AppError>> {
     return this.read((_db, client) => {
       const scope = scopeForRoot(input.root);
-      const totalResult = client.exec(`SELECT COUNT(*) FROM photos WHERE ${scope.where}`, scope.params);
+      const totalScope = countScopeForRoot(input.root);
+      const totalResult = client.exec(`SELECT COUNT(*) FROM photos WHERE ${totalScope.where}`, totalScope.params);
       const total = numberValue(totalResult[0]?.values[0]?.[0]);
       const rowsResult = client.exec(
         `SELECT ${PHOTO_LIST_ITEM_COLUMNS}
@@ -1712,11 +1713,22 @@ const scopeForRoot = (root: string | null): RootScope => {
   if (root === null) return { where: '1=1', params: {} };
   const canonicalRoot = canonicalPath(root);
   return {
+    where: `(photos.current_path >= $scopeLower AND photos.current_path < $scopeUpper)
+      OR EXISTS (SELECT 1 FROM photo_paths sp WHERE sp.fingerprint = photos.fingerprint
+        AND sp.current_path >= $scopeLower AND sp.current_path < $scopeUpper)`,
+    params: { $scopeLower: `${canonicalRoot}/`, $scopeUpper: `${canonicalRoot}0` },
+  };
+};
+
+const countScopeForRoot = (root: string | null): RootScope => {
+  const scope = scopeForRoot(root);
+  if (root === null) return scope;
+  return {
     where: `photos.fingerprint IN (
       SELECT fingerprint FROM photos WHERE current_path >= $scopeLower AND current_path < $scopeUpper
       UNION
       SELECT fingerprint FROM photo_paths WHERE current_path >= $scopeLower AND current_path < $scopeUpper)`,
-    params: { $scopeLower: `${canonicalRoot}/`, $scopeUpper: `${canonicalRoot}0` },
+    params: scope.params,
   };
 };
 
