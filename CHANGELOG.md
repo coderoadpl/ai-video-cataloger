@@ -19,6 +19,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - `pnpm run bench:large-library` seeds a disposable synthetic 65,000-item library and prints cold, median and P95 timings with SQL share and query plans for opening, Collection, search, previews, map, people and reads during writes.
 - The English and Polish websites compare AI Video Cataloger with Peakto, Invenio and Jumper in a dedicated comparison hub and one article per product, dated 15 December 2026 and linking each product's official sources, alongside four interactive use-case guides with inputs, outputs and steps.
 - `landing/scripts/verify-download.mjs` verifies that the public DMG download URL resolves during CI builds (`CI=true` or `VERIFY_DOWNLOAD=1`) before deploying the website.
+- `macos/` contains a prototype native macOS app (SwiftUI) that browses an existing catalog read-only: folders, facets, search, previews, people and an offline map. It is built from source with SwiftPM and is not part of the released DMG.
 
 ### Changed
 

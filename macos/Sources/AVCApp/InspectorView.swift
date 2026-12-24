@@ -1,0 +1,170 @@
+import AVCCore
+import SwiftUI
+
+struct InspectorView: View {
+    let model: LibraryModel
+    @State private var shownVariant: String?
+
+    var body: some View {
+        if model.selection != nil, let detail = model.detail {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) { content(detail) }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .textSelection(.enabled)
+            .onChange(of: detail.id) { shownVariant = nil }
+        } else {
+            ContentUnavailableView("No Selection", systemImage: "sidebar.trailing", description: Text("Select a file to see its analysis."))
+        }
+    }
+
+    @ViewBuilder private func content(_ detail: MediaDetail) -> some View {
+        let variant = detail.variants.first { $0.configID == shownVariant } ?? detail.selectedVariant
+        ArtworkView(images: model.images, artwork: detail.artwork, size: .preview, maximumPixelSize: 900, fills: false)
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .clipShape(.rect(cornerRadius: 8))
+        VStack(alignment: .leading, spacing: 2) {
+            Text(variant?.finalName ?? detail.fileName).font(.headline)
+            if variant?.finalName != nil { Text(detail.fileName).font(.caption).foregroundStyle(.secondary) }
+        }
+        if detail.variants.count > 1 {
+            Picker("Analysis", selection: Binding(get: { variant?.configID }, set: { shownVariant = $0 })) {
+                ForEach(detail.variants) { Text($0.isSelected ? "\($0.label) (selected)" : $0.label).tag(String?.some($0.configID)) }
+            }
+        }
+        if let error = detail.analysisError {
+            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        if let variant { analysis(variant) }
+        if !detail.people.isEmpty {
+            LabeledSection("People") {
+                chips(detail.people.map { ($0.label, SidebarItem.person($0.personID)) })
+            }
+        }
+        LabeledSection("File") { MetadataGrid(rows: rows(detail, variant)) }
+        fileActions(detail)
+    }
+
+    @ViewBuilder private func analysis(_ variant: MediaVariant) -> some View {
+        Text(variant.description)
+        if !variant.tags.isEmpty {
+            LabeledSection("Tags") { chips(variant.tags.map { ($0, SidebarItem.tag($0)) }) }
+        }
+        if let scene = variant.scene, !scene.isEmpty {
+            LabeledSection("Scene") { Text(scene) }
+        }
+        if let transcript = variant.transcript, !transcript.isEmpty {
+            DisclosureGroup("Transcript") {
+                Text(transcript).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func chips(_ entries: [(title: String, target: SidebarItem)]) -> some View {
+        FlowLayout(spacing: 6) {
+            ForEach(entries, id: \.target) { entry in
+                Button(entry.title) { model.sidebar = entry.target }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder private func fileActions(_ detail: MediaDetail) -> some View {
+        let path = model.images.artwork.originalPath(for: detail.artwork)
+        Button("Reveal in Finder", systemImage: "folder") {
+            if let path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+        }
+        .disabled(path == nil || detail.isMissing)
+        .help(path == nil ? "The file is missing or its volume is not connected" : "")
+    }
+
+    private func rows(_ detail: MediaDetail, _ variant: MediaVariant?) -> [(String, String)] {
+        var rows: [(String, String?)] = [
+            ("Captured", detail.capturedAt.map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }),
+            ("Duration", detail.durationSeconds.map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) }),
+            ("Size", Int64(detail.size).formatted(.byteCount(style: .file))),
+            ("Place", detail.place?.label),
+            ("Position", detail.coordinate.map { String(format: "%.5f, %.5f", $0.latitude, $0.longitude) }),
+        ]
+        if let width = detail.width, let height = detail.height { rows.append(("Dimensions", "\(width) × \(height)")) }
+        if let camera = detail.camera { rows += Self.cameraRows(camera) }
+        rows.append(("Model", variant?.model))
+        rows.append(("Status", detail.isMissing ? "Missing from its folder" : nil))
+        rows.append(("Location", detail.artwork.originalPath))
+        return rows.compactMap { row in row.1.map { (row.0, $0) } }
+    }
+
+    private static func cameraRows(_ camera: CameraMetadata) -> [(String, String?)] {
+        let body = [camera.make, camera.model].compactMap(\.self).joined(separator: " ")
+        let exposure = [
+            camera.fNumber.map { "ƒ/" + $0.formatted() },
+            camera.exposureTime.map { $0 > 0 && $0 < 1 ? "1/\(Int((1 / $0).rounded())) s" : "\($0.formatted()) s" },
+            camera.iso.map { "ISO \($0)" },
+        ].compactMap(\.self).joined(separator: " · ")
+        return [("Camera", body.isEmpty ? nil : body), ("Lens", camera.lens), ("Exposure", exposure.isEmpty ? nil : exposure)]
+    }
+}
+
+private struct LabeledSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            content
+        }
+    }
+}
+
+private struct MetadataGrid: View {
+    let rows: [(String, String)]
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
+            ForEach(rows, id: \.0) { row in
+                GridRow {
+                    Text(row.0).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                    Text(row.1).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .font(.callout)
+    }
+}
+
+private struct FlowLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, origin) in zip(subviews, arrange(subviews, width: bounds.width).origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (origins: [CGPoint], size: CGSize) {
+        var origins: [CGPoint] = []
+        var (cursor, rowHeight, widest) = (CGPoint.zero, CGFloat.zero, CGFloat.zero)
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if cursor.x > 0, cursor.x + size.width > width { cursor = CGPoint(x: 0, y: cursor.y + rowHeight + spacing); rowHeight = 0 }
+            origins.append(cursor)
+            widest = max(widest, cursor.x + size.width)
+            cursor.x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (origins, CGSize(width: widest, height: cursor.y + rowHeight))
+    }
+}

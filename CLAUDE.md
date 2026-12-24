@@ -22,6 +22,7 @@ anything:
 | `apps/desktop` | Electron main = composition root, preload bridge adapter, `media://`, menus |
 | `apps/web` | renderer SPA (React 19, TanStack Router/Query, MUI) — foundation frontend rules verbatim |
 | `apps/cli` | commander over `core/client`; NDJSON events + taxonomy exit codes (public contract) |
+| `macos/` | native macOS prototype (SwiftPM, read-only over the same catalog), outside the pnpm workspace and `check`; build and test with `swift test` there, see `macos/ARCHITECTURE.md` |
 | Legacy app | removed after parity was proven; see git history |
 
 ## The two gates
