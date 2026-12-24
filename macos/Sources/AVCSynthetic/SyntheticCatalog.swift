@@ -23,7 +23,6 @@ public enum SyntheticCatalog {
         return ("folder-" + padded(index, 4), "\(libraryRoot)/\(2015 + index % 10)/\(name)", name)
     }
 
-    // Every fourth photo folder shares its path with a video folder, so facets have rows to merge.
     static func photoFolderPath(_ index: Int) -> String {
         index % 4 == 0 ? videoFolder(index).path : "\(libraryRoot)/photos/roll-\(padded(index, 4))"
     }

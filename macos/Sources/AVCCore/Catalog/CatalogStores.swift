@@ -11,9 +11,9 @@ actor VideoStore {
         get throws { LocationQueries(database: try connection.current(), media: .video) }
     }
 
-    init(path: String, label: String) throws {
+    init(source: CatalogSource, label: String) throws {
         queue = DispatchSerialQueue(label: "avc.catalog.\(label)", qos: .userInitiated)
-        connection = try CatalogConnection(path: path, supportedVersion: CatalogSchema.catalogVersion)
+        connection = try CatalogConnection(source: source)
     }
 
     private func read<Value>(_ body: (VideoQueries) throws -> Value) throws -> Value {
@@ -47,9 +47,9 @@ actor PhotoStore {
         get throws { LocationQueries(database: try connection.current(), media: .photo) }
     }
 
-    init(path: String, label: String) throws {
+    init(source: CatalogSource, label: String) throws {
         queue = DispatchSerialQueue(label: "avc.photos.\(label)", qos: .userInitiated)
-        connection = try CatalogConnection(path: path, supportedVersion: CatalogSchema.photosVersion)
+        connection = try CatalogConnection(source: source)
     }
 
     private func read<Value>(_ body: (PhotoQueries) throws -> Value) throws -> Value {

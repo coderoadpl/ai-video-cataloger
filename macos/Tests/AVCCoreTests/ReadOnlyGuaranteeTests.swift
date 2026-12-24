@@ -21,37 +21,52 @@ struct ReadOnlyGuaranteeTests {
     }
 
     @Test func closedCatalogKeepsItsFilesAndBytes() async throws {
-        let before = try fixture.digests()
+        let before = try fixture.footprint()
         try await exercise(fixture.library())
-        #expect(before.keys.sorted() == ["catalog.db", "photos.db"])
-        #expect(try fixture.digests() == before)
+        #expect(before.keys.sorted() == [".", "catalog.db", "photos.db"])
+        #expect(try fixture.footprint() == before)
     }
 
-    @Test func cloneOfAClosedCatalogIsRemoved() throws {
-        var clone: PrivateClone? = try PrivateClone(of: fixture.home.catalogDatabase)
-        let path = try #require(clone?.database)
-        #expect(FileManager.default.fileExists(atPath: path))
-        clone = nil
-        #expect(!FileManager.default.fileExists(atPath: path))
-    }
-
-    @Test func cloneLeftByACrashIsRemovedByTheNextProcess() throws {
-        let finished = try Process.run(URL(fileURLWithPath: "/usr/bin/true"), arguments: [])
-        finished.waitUntilExit()
-        let abandoned = FileManager.default.temporaryDirectory
-            .appendingPathComponent("avc-native-\(finished.processIdentifier)-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: false)
-        PrivateClone.removeAbandoned()
-        #expect(!FileManager.default.fileExists(atPath: abandoned.path))
-    }
-
-    @Test func openCatalogKeepsItsDatabaseAndLogBytes() async throws {
-        let writer = try CatalogWriter(path: fixture.home.catalogDatabase)
-        try writer.execute("UPDATE files SET size = size + 1")
-        let before = try fixture.digests().filter { !$0.key.hasSuffix("-shm") }
-        #expect(before["catalog.db-wal"] != nil)
+    @Test func openCatalogKeepsItsDatabaseLogAndSharedMemory() async throws {
+        let catalog = try CatalogWriter(path: fixture.home.catalogDatabase)
+        try catalog.execute("UPDATE files SET size = size + 1")
+        let photos = try CatalogWriter(path: fixture.home.photosDatabase)
+        try photos.execute("CREATE TABLE marker (id INTEGER)")
+        let before = try fixture.footprint()
+        #expect(before.keys.sorted() == [
+            ".", "catalog.db", "catalog.db-shm", "catalog.db-wal", "photos.db", "photos.db-shm", "photos.db-wal",
+        ])
         try await exercise(fixture.library())
-        #expect(try fixture.digests().filter { !$0.key.hasSuffix("-shm") } == before)
+        #expect(try fixture.footprint() == before)
+    }
+
+    @Test func logWithoutSharedMemoryIsReadWithoutCreatingIt() async throws {
+        let live = try SyntheticHome()
+        let writer = try CatalogWriter(path: live.home.catalogDatabase)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET hidden_at = 'x'")
+        try FileManager.default.removeItem(atPath: fixture.home.catalogDatabase)
+        for suffix in ["", "-wal"] {
+            try FileManager.default.copyItem(
+                atPath: live.home.catalogDatabase + suffix, toPath: fixture.home.catalogDatabase + suffix
+            )
+        }
+        let before = try fixture.footprint()
+        #expect(before.keys.sorted() == [".", "catalog.db", "catalog.db-wal", "photos.db"])
+        #expect(try await fixture.library().page(CollectionQuery()).videoTotal == 0)
+        #expect(try fixture.footprint() == before)
+    }
+
+    @Test func symlinkedCatalogKeepsItsTargetUntouched() async throws {
+        let live = try SyntheticHome()
+        let writer = try CatalogWriter(path: live.home.catalogDatabase)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET hidden_at = 'x'")
+        try FileManager.default.removeItem(atPath: fixture.home.catalogDatabase)
+        try FileManager.default.createSymbolicLink(
+            atPath: fixture.home.catalogDatabase, withDestinationPath: live.home.catalogDatabase
+        )
+        let before = try live.footprint()
+        #expect(try await fixture.library().page(CollectionQuery()).videoTotal == 0)
+        #expect(try live.footprint() == before)
     }
 
     @Test(arguments: [
@@ -84,7 +99,7 @@ struct LiveCatalogTests {
 
     init() throws { fixture = try SyntheticHome() }
 
-    @Test func committedWalFramesAreVisibleWithoutReopening() async throws {
+    @Test func committedWalFramesAreVisibleInTheSameLibrary() async throws {
         let writer = try CatalogWriter(path: fixture.home.catalogDatabase)
         try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET size = size + 1")
         let library = try await fixture.library()

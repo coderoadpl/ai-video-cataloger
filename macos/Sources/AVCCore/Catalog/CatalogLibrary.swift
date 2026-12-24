@@ -13,11 +13,14 @@ public final class CatalogLibrary: Sendable {
         self.home = home
         self.mounts = mounts
         artwork = ArtworkResolver(home: home, mounts: mounts)
-        videos = try VideoStore(path: home.catalogDatabase, label: "interactive")
-        backgroundVideos = try VideoStore(path: home.catalogDatabase, label: "background")
-        let hasPhotos = FileManager.default.fileExists(atPath: home.photosDatabase)
-        photos = hasPhotos ? try PhotoStore(path: home.photosDatabase, label: "interactive") : nil
-        backgroundPhotos = hasPhotos ? try PhotoStore(path: home.photosDatabase, label: "background") : nil
+        let catalog = CatalogSource(path: home.catalogDatabase, supportedVersion: CatalogSchema.catalogVersion)
+        videos = try VideoStore(source: catalog, label: "interactive")
+        backgroundVideos = try VideoStore(source: catalog, label: "background")
+        let photoCatalog = FileManager.default.fileExists(atPath: home.photosDatabase)
+            ? CatalogSource(path: home.photosDatabase, supportedVersion: CatalogSchema.photosVersion)
+            : nil
+        photos = try photoCatalog.map { try PhotoStore(source: $0, label: "interactive") }
+        backgroundPhotos = try photoCatalog.map { try PhotoStore(source: $0, label: "background") }
     }
 
     public func page(_ query: CollectionQuery, after cursor: CollectionCursor? = nil) async throws -> CollectionPage {

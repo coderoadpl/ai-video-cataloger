@@ -23,17 +23,35 @@ final class SyntheticHome: Sendable {
         try await CatalogLibrary(home: home)
     }
 
-    func digests() throws -> [String: String] {
+    func footprint() throws -> [String: FileState] {
         let names = try FileManager.default.contentsOfDirectory(atPath: home.root)
-        return try Dictionary(uniqueKeysWithValues: names.map { name in
-            let data = try Data(contentsOf: URL(fileURLWithPath: home.root + "/" + name))
-            return (name, SHA256.hash(data: data).description)
-        })
+        var states = try Dictionary(uniqueKeysWithValues: names.map { ($0, try FileState(path: home.root + "/" + $0)) })
+        states["."] = try FileState(path: home.root)
+        return states
     }
 }
 
-final class CatalogWriter {
-    private let handle: OpaquePointer
+struct FileState: Equatable {
+    let inode: UInt64
+    let size: Int64
+    let modifiedSeconds: Int
+    let modifiedNanoseconds: Int
+    let digest: String?
+
+    init(path: String) throws {
+        var info = stat()
+        try #require(stat(path, &info) == 0)
+        inode = info.st_ino
+        size = info.st_size
+        modifiedSeconds = info.st_mtimespec.tv_sec
+        modifiedNanoseconds = info.st_mtimespec.tv_nsec
+        let isDirectory = info.st_mode & S_IFMT == S_IFDIR
+        digest = isDirectory ? nil : SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: path))).description
+    }
+}
+
+final class CatalogWriter: Sendable {
+    nonisolated(unsafe) private let handle: OpaquePointer
 
     init(path: String) throws {
         var opened: OpaquePointer?

@@ -9,7 +9,7 @@ public final class SQLiteReader {
     private let handle: OpaquePointer
     private var statements: [String: OpaquePointer] = [:]
 
-    public init(path: String) throws {
+    init(path: String) throws {
         var opened: OpaquePointer?
         let code = sqlite3_open_v2(path, &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
         guard code == SQLITE_OK, let opened else {
@@ -72,10 +72,6 @@ public final class SQLiteReader {
 
     public func count(_ sql: String, _ parameters: [String: SQLiteValue] = [:]) throws -> Int {
         try first(sql, parameters) { $0.int(0) } ?? 0
-    }
-
-    public func dataVersion() throws -> Int {
-        try count("PRAGMA data_version")
     }
 
     public func snapshot<Result>(_ body: () throws -> Result) throws -> Result {

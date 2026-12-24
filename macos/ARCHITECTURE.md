@@ -4,7 +4,9 @@ Status: v0 prototype. It reads the catalog and never writes to it. The Electron
 app and the CLI remain the product until Phase 3 is accepted.
 
 The rules in [`docs/architecture.md`](../docs/architecture.md) and the ADRs stay
-in force. This file only adds what is specific to `macos/`.
+in force. [ADR-0023](../docs/decisions/0023-native-macos-read-only-prototype.md)
+records the exception that allows this prototype. This file only adds what is
+specific to `macos/`.
 
 ## Principles
 
@@ -51,31 +53,44 @@ would add a dependency without removing work.
 
 | Situation | Behaviour |
 |---|---|
-| Electron or the CLI is running | Opened with `SQLITE_OPEN_READONLY` and `query_only`. WAL gives a consistent snapshot, and readers never block the writer. |
-| Nothing is running, no `-wal` file | See below. |
+| Any catalog, open elsewhere or closed | Read from a private clone, never from the source. See below. |
+| Source changes while it is being cloned | Up to three attempts. After that, `sourceKeepsChanging` on first open; a library that is already open keeps its previous snapshot and tries again. |
+| Clone fails its integrity check | `snapshotDamaged`; the clone is removed. |
 | Schema older than supported | `migrationRequired`: the user is asked to open Electron or run the CLI once. The native app never migrates. |
 | Schema newer than supported | `snapshotIncompatible`, the same meaning as in [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md). |
 | `photos.db` missing | Video-only library. |
-| Catalog replaced by a restore | Detected by file identity and reopened. |
+| Catalog replaced by a restore | Detected by its signature and cloned again. |
 
-**Closed catalogs.** SQLite cannot open a WAL database read-only when the `-wal`
-file does not exist and cannot be created. That is the normal state after
-Electron quits, because its SQLite build removes the file on close. Creating the
-file would be a write to the catalog home, and `immutable=1` is ruled out by
-ADR-0022 because it returns wrong results if a writer appears. The reader makes a
-private clone in the temporary directory and reads that until the source
-changes, then reopens the original. The clone is removed when the reader closes
-or the process exits, and a clone left by a crash is removed by the next launch. On
-APFS a clone is copy-on-write and takes no extra space; opening a closed
-930 MB catalog to the first page takes about 0.15 s. If the temporary directory
-is on another volume or file system, it is a full copy.
+**Private clones.** A read-only SQLite connection still writes to the catalog
+home: it updates read marks in `-shm`, and creates that file when it is missing.
+`immutable=1` on the source is ruled out by ADR-0022 because it returns wrong
+results if a writer is active. The reader therefore never opens the source. It
+works in four steps:
+
+1. Resolve symbolic links and record the inode, size and modification time of
+   the database and its `-wal`, or that there is no `-wal`.
+2. Copy both files into a private temporary directory. `-shm` is not copied;
+   SQLite rebuilds it there.
+3. Record the signature again. If it differs, a commit or checkpoint may have
+   fallen between the two copies, so the clone is discarded and copied again.
+4. Run `PRAGMA quick_check` on the clone.
+
+All connections to one database share a clone. It is removed when the last of
+them closes or the process exits, and a clone left by a crash is removed by the
+next launch.
+
+On APFS a clone is copy-on-write and takes no extra space. If the temporary
+directory is on another volume or file system, it is a full copy. The check reads
+the whole database: opening a 930 MB catalog to the first page takes about 1.3 s,
+nearly all of it in the check, and a large library pays that again after each
+change made by another process.
 
 Supported versions are `catalog.db` 19 and `photos.db` 7. A test compares them
 with the exported TypeScript schema, so a schema bump there has to be followed by
 a re-export here.
 
-**Live updates.** The app polls `PRAGMA data_version` every two seconds and
-reloads when another process commits.
+**Live updates.** The app compares the source signature every two seconds and
+before each query, and reads from a new clone when another process commits.
 
 ## Offline and network storage
 
