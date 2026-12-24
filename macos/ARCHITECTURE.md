@@ -116,9 +116,11 @@ before each query, and reads from a new clone when another process commits.
   cannot, the proxy stays.
 - A video plays in the window through one `AVPlayer`. The item is released when
   the selection changes, the preview closes, or its volume is about to unmount,
-  so no file stays open. The volume is matched against the resolved path of the
-  file, so an original opened through a symbolic link is released too. Paths are
-  resolved on their own queue because a stalled share can block it; a volume that
+  so no file stays open. The volume's path is compared in memory with the
+  original path, resolved path and volume recorded when the file was opened, so
+  an original opened through a symbolic link is released too and an unmounting
+  share is never read from the main thread. The file's paths are resolved on
+  their own queue because a stalled share can block it; a volume that
   unmounts before the path is known cancels the opening, and the preview retries
   once the mounts have changed. References from a movie to other files are not
   followed.

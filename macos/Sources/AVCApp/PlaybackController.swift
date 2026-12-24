@@ -2,26 +2,31 @@ import AVCCore
 import AVFoundation
 import Observation
 
-private struct FileLocation: Sendable {
+struct FileLocation: Sendable {
     private static let queue = DispatchQueue(label: "avc.playback.location", qos: .userInitiated, attributes: .concurrent)
 
-    private let path: String
-    private let volumePath: String?
-
-    private init(_ url: URL) {
-        let resolved = url.resolvingSymlinksInPath()
-        path = resolved.path
-        volumePath = (try? resolved.resourceValues(forKeys: [.volumeURLKey]))?.volume?.path
-    }
+    let originalPath: String
+    let resolvedPath: String
+    let volumePath: String?
 
     static func resolving(_ url: URL) async -> FileLocation {
         await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: FileLocation(url)) }
+            queue.async { continuation.resume(returning: FileLocation(readingFrom: url)) }
         }
     }
 
     func isOn(_ volume: URL) -> Bool {
-        volumePath == volume.path || path.isInside(volume.resolvingSymlinksInPath().path)
+        let volume = volume.path
+        return volumePath == volume || resolvedPath.isInside(volume) || originalPath.isInside(volume)
+    }
+}
+
+private extension FileLocation {
+    init(readingFrom url: URL) {
+        let resolved = url.resolvingSymlinksInPath()
+        originalPath = url.path
+        resolvedPath = resolved.path
+        volumePath = (try? resolved.resourceValues(forKeys: [.volumeURLKey]))?.volume?.path
     }
 }
 

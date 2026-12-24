@@ -126,6 +126,30 @@ struct PlaybackTests {
         try await closes(clip)
     }
 
+    @Test func theUnmountingVolumeIsNeverResolvedOnDisk() async throws {
+        let scratch = try ScratchDirectory()
+        let (link, clip) = try await linkedClip(in: scratch, linksTheFolder: false)
+        let alias = scratch.file("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: scratch.file("Vol2"))
+        let playback = PlaybackController()
+        await playback.play(link)
+        playback.releaseFiles(onVolume: alias)
+        #expect(playback.state == .ready)
+        playback.releaseFiles(onVolume: scratch.file("Vol2"))
+        #expect(playback.state == .idle)
+        try await closes(clip)
+    }
+
+    @Test(arguments: [
+        ("/Volumes/Media", true), ("/Volumes/Links", true), ("/Volumes/Med", false), ("/Volumes/Media 1", false),
+    ])
+    func volumesAreMatchedAgainstThePathsRecordedAtOpening(volume: String, isMatch: Bool) {
+        let location = FileLocation(
+            originalPath: "/Volumes/Links/clip.mp4", resolvedPath: "/Volumes/media/clip.mp4", volumePath: "/Volumes/Media"
+        )
+        #expect(location.isOn(URL(filePath: volume, directoryHint: .isDirectory)) == isMatch)
+    }
+
     private func linkedClip(in scratch: ScratchDirectory, linksTheFolder: Bool) async throws -> (link: URL, clip: URL) {
         for name in ["Vol", "Vol2", "Vol22", "links"] {
             try FileManager.default.createDirectory(at: scratch.file(name), withIntermediateDirectories: true)
