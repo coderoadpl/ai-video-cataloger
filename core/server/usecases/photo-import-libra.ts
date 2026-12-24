@@ -105,7 +105,7 @@ export const runPhotoImportLibra = async (
     return { ok: false, error: appError('file_not_found', `Manifest not found: ${input.manifestPath}`) };
   }
 
-  const rootsResult = await deps.photos.listRoots();
+  const rootsResult = await deps.photos.listRootPaths();
   if (!rootsResult.ok) return rootsResult;
   if (rootsResult.value.length === 0) {
     return {
@@ -113,7 +113,7 @@ export const runPhotoImportLibra = async (
       error: appError('prerequisites_failed', 'No scanned photo roots found — run `photos scan` before importing PHOTO LIBRA artifacts'),
     };
   }
-  const roots = rootsResult.value.map((root) => root.root);
+  const roots = rootsResult.value;
 
   const summary: PhotoImportLibraSummary = {
     media: 'photo',

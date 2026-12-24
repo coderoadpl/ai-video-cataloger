@@ -2701,6 +2701,11 @@ export class InMemoryPhotosStore implements PhotosStore {
     return Promise.resolve(ok(undefined));
   }
 
+  listRootPaths(): Promise<Result<string[], AppError>> {
+    const roots = new Set([...this.runs.values()].map((run) => run.root));
+    return Promise.resolve(ok([...roots].sort((left, right) => left.localeCompare(right))));
+  }
+
   listRoots(): Promise<Result<PhotoRootSummary[], AppError>> {
     const byRoot = new Map<string, string>();
     for (const run of this.runs.values()) {

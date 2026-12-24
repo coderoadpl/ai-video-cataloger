@@ -729,6 +729,12 @@ export class SqlitePhotosStore implements PhotosStore {
     });
   }
 
+  async listRootPaths(): Promise<Result<string[], AppError>> {
+    return this.read((_db, client) =>
+      (client.exec('SELECT DISTINCT root FROM photo_runs ORDER BY root ASC')[0]?.values ?? [])
+        .map((row) => stringValue(row[0])));
+  }
+
   async listFolderTree(): Promise<Result<PhotoFolderTreeEntry[], AppError>> {
     return this.read((_db, client) => {
       const result = client.exec(
@@ -767,17 +773,20 @@ export class SqlitePhotosStore implements PhotosStore {
            WHERE p.hidden_at IS NULL
              AND EXISTS (SELECT 1 FROM photo_analyses pa WHERE pa.fingerprint = p.fingerprint)
          ),
-         folder_photos AS (
-           SELECT folder_id, fingerprint FROM visible_photos
-           UNION
-           SELECT pp.folder_id, pp.fingerprint
+         folder_counts AS (
+           SELECT folder_id, COUNT(*) AS photo_count
+           FROM visible_photos
+           GROUP BY folder_id
+           UNION ALL
+           SELECT pp.folder_id, COUNT(DISTINCT pp.fingerprint)
            FROM photo_paths pp
-           JOIN visible_photos vp ON vp.fingerprint = pp.fingerprint
+           JOIN visible_photos vp ON vp.fingerprint = pp.fingerprint AND vp.folder_id <> pp.folder_id
+           GROUP BY pp.folder_id
          )
          SELECT pf.folder_id AS folder_id, pf.current_path AS current_path,
-                COUNT(DISTINCT fp.fingerprint) AS photo_count
+                SUM(fc.photo_count) AS photo_count
          FROM photo_folders pf
-         JOIN folder_photos fp ON fp.folder_id = pf.folder_id
+         JOIN folder_counts fc ON fc.folder_id = pf.folder_id
          GROUP BY pf.folder_id
          ORDER BY pf.current_path ASC`,
       );
@@ -796,10 +805,7 @@ export class SqlitePhotosStore implements PhotosStore {
       const rowsResult = client.exec(
         `SELECT ${PHOTO_LIST_ITEM_COLUMNS}
          FROM photos
-         WHERE folder_id = $folderId OR EXISTS (
-           SELECT 1 FROM photo_paths folder_path
-           WHERE folder_path.fingerprint = photos.fingerprint AND folder_path.folder_id = $folderId
-         )
+         WHERE fingerprint IN (${PHOTO_FINGERPRINTS_IN_FOLDER_SQL})
          ORDER BY captured_at DESC, fingerprint ASC`,
         { $folderId: folderId },
       );
@@ -1706,9 +1712,10 @@ const scopeForRoot = (root: string | null): RootScope => {
   if (root === null) return { where: '1=1', params: {} };
   const canonicalRoot = canonicalPath(root);
   return {
-    where: `(photos.current_path >= $scopeLower AND photos.current_path < $scopeUpper)
-      OR EXISTS (SELECT 1 FROM photo_paths sp WHERE sp.fingerprint = photos.fingerprint
-        AND sp.current_path >= $scopeLower AND sp.current_path < $scopeUpper)`,
+    where: `photos.fingerprint IN (
+      SELECT fingerprint FROM photos WHERE current_path >= $scopeLower AND current_path < $scopeUpper
+      UNION
+      SELECT fingerprint FROM photo_paths WHERE current_path >= $scopeLower AND current_path < $scopeUpper)`,
     params: { $scopeLower: `${canonicalRoot}/`, $scopeUpper: `${canonicalRoot}0` },
   };
 };
@@ -2234,6 +2241,12 @@ const photoTagWhereClauses = (
     });
     if (placeholders.length > 0) {
       clauses.push(
+        `p.fingerprint IN (
+          SELECT pft.fingerprint
+          FROM photo_tags pt
+          JOIN photo_file_tags pft ON pft.tag_id = pt.tag_id
+          WHERE pt.name IN (${placeholders.join(', ')})
+        )`,
         `EXISTS (
           SELECT 1
           FROM photo_tags pt
@@ -2265,15 +2278,18 @@ const photoDateWhereClauses = (
   return { clauses, params };
 };
 
+const PHOTO_FINGERPRINTS_IN_FOLDER_SQL = `
+  SELECT fingerprint FROM photos WHERE folder_id = $folderId
+  UNION
+  SELECT fingerprint FROM photo_paths WHERE folder_id = $folderId
+`;
+
 const photoFolderWhereClause = (
   folderId: string | null,
 ): { clauses: string[]; params: Record<string, string> } => folderId === null
   ? { clauses: [], params: {} }
   : {
-      clauses: [`(p.folder_id = $folderId OR EXISTS (
-        SELECT 1 FROM photo_paths pp
-        WHERE pp.fingerprint = p.fingerprint AND pp.folder_id = $folderId
-      ))`],
+      clauses: [`p.fingerprint IN (${PHOTO_FINGERPRINTS_IN_FOLDER_SQL})`],
       params: { $folderId: folderId },
     };
 
