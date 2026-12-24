@@ -13,6 +13,10 @@ final class MountMonitor: Sendable {
     private static let lifetime = Duration.seconds(2)
     private let reading = Mutex<Reading?>(nil)
 
+    func refresh() {
+        reading.withLock { $0 = nil }
+    }
+
     @Sendable func current() -> MountTable {
         reading.withLock { reading in
             if let reading, ContinuousClock.now - reading.takenAt < Self.lifetime { return reading.table }

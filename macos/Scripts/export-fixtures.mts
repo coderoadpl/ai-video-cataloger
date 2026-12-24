@@ -103,6 +103,19 @@ const collectionCases = [
   collectionCase('hidden-only', { filters: { hidden: 'only' } }),
   collectionCase('hidden-included', { filters: { hidden: 'include' } }),
   collectionCase('video-folder', { filters: { folderId: 'folder-0001' } }),
+  collectionCase('photo-folder', { filters: { folderId: 'path-26e2b294' } }),
+  collectionCase('photo-folder-by-name', { sort: 'name_asc', filters: { folderId: 'path-26e2b294' } }),
+  collectionCase('shared-folder', { filters: { folderId: 'folder-0000' } }, 2),
+  collectionCase('shared-folder-photos', { media: 'photo', filters: { folderId: 'folder-0000' } }),
+  collectionCase('unknown-folder', { filters: { folderId: 'folder-missing' } }),
+  collectionCase('folder-and-tag', { filters: { folderId: 'folder-0000', tags: ['street'] } }),
+  collectionCase('photo-folder-and-tag', { filters: { folderId: 'path-26e2b294', tags: ['street'] } }),
+  collectionCase('folder-and-person', { filters: { folderId: 'folder-0000', people: ['person_000001'] } }),
+  collectionCase('tag-and-person', { filters: { tags: ['street'], people: ['person_000001'] } }),
+  collectionCase('tag-oldest-first', { sort: 'captured_asc', filters: { tags: ['street'] } }),
+  collectionCase('query-in-folder', { query: 'mountain', filters: { folderId: 'folder-0000' } }),
+  collectionCase('query-with-tag', { query: 'mountain', sort: 'captured_desc', filters: { tags: ['mountain'] } }),
+  collectionCase('hidden-in-folder', { filters: { folderId: 'folder-0000', hidden: 'only' } }),
 ];
 
 const exportGolden = async (home: string, outputPath: string): Promise<void> => {

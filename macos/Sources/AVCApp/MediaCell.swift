@@ -2,7 +2,7 @@ import AVCCore
 import SwiftUI
 
 struct MediaCell: View {
-    private static let thumbnailPixels = 480
+    static let thumbnailPixels = 480
 
     let item: CollectionItem
     let images: ImagePipeline
@@ -59,7 +59,9 @@ struct ArtworkView: View {
 
     private var image: CGImage? {
         if let loaded, loaded.key == key { return loaded.image }
-        return images.cachedImage(for: artwork, size: size) ?? images.cachedImage(for: artwork, size: .grid)
+        if let cached = images.cachedImage(for: artwork, size: size, maximumPixelSize: maximumPixelSize) { return cached }
+        if let loaded, loaded.key.artwork == artwork { return loaded.image }
+        return images.cachedImage(for: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels)
     }
 
     var body: some View {

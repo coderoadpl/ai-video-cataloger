@@ -9,15 +9,31 @@ extension VideoQueries {
     )
     """
 
-    func facets(hiddenPhotos: [String]) throws -> LibraryFacets {
-        LibraryFacets(
-            tags: try tagFacets(),
-            people: try personFacets(hiddenPhotos: hiddenPhotos),
-            places: try placeFacets(),
-            years: try yearFacets(),
-            folders: try folderFacets(),
-            counts: try counts()
-        )
+    func facets(photos: PhotoFacets?) throws -> LibraryFacets {
+        if let merged = database.facets.merged, merged.photos == photos { return merged.library }
+        var library = try videoFacets()
+        library.people = try personFacets(hiddenPhotos: photos?.hiddenFingerprints ?? [])
+        if let photos {
+            library.counts.hidden += photos.hiddenFingerprints.count
+            library.folders = FolderFacetMerge.merge(library.folders, with: photos)
+            library.ratings = photos.ratings
+        }
+        library.folders = FolderFacetMerge.sorted(library.folders)
+        database.facets.merged = (photos, library)
+        return library
+    }
+
+    func videoFacets() throws -> LibraryFacets {
+        try database.cached(\.videoFacets) {
+            LibraryFacets(
+                tags: try tagFacets(),
+                people: [],
+                places: try placeFacets(),
+                years: try yearFacets(),
+                folders: try folderFacets(),
+                counts: try counts()
+            )
+        }
     }
 
     private func tagFacets() throws -> [TagFacet] {

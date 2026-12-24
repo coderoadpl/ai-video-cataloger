@@ -1,20 +1,22 @@
 import Foundation
 
-struct PhotoFolder: Sendable {
+struct PhotoFolder: Sendable, Hashable {
     let folderID: String
     let path: String
     let count: Int
 }
 
-struct PhotoFacets: Sendable {
+struct PhotoFacets: Sendable, Hashable {
     let hiddenFingerprints: [String]
     let folders: [PhotoFolder]
     let roots: [String]
+    let ratings: [RatingFacet]
 }
 
 struct PhotoQueries {
     private static let selectedConfig = """
     COALESCE(
+      (SELECT MIN(pa.config_id) FROM photo_analyses pa WHERE pa.fingerprint = p.fingerprint HAVING COUNT(*) = 1),
       (SELECT pa.config_id FROM photo_analyses pa WHERE pa.fingerprint = p.fingerprint AND pa.config_id = p.selected_config_id),
       (SELECT pa.config_id FROM photo_analyses pa JOIN photo_folders pf ON pf.folder_id = p.folder_id
         WHERE pa.fingerprint = p.fingerprint AND pa.config_id = pf.default_config_id),
@@ -68,35 +70,42 @@ struct PhotoQueries {
 
     private func conditions(for request: SourceRequest) throws -> SQLConditions {
         let filters = request.filters
-        var conditions = SQLConditions()
+        var conditions = SQLConditions(alias: Self.dialect.alias)
+        if let folderID = filters.folderID {
+            conditions.restrict(
+                to: """
+                SELECT fingerprint FROM photos WHERE folder_id = $folder
+                UNION SELECT fingerprint FROM photo_paths WHERE folder_id = $folder
+                """,
+                ["$folder": .text(folderID)]
+            )
+        }
+        if let fingerprints = request.photoFingerprints {
+            conditions.restrict(
+                to: "SELECT value AS fingerprint FROM json_each($fingerprints)",
+                ["$fingerprints": try .jsonList(fingerprints)]
+            )
+        }
         for (index, terms) in try tagExpansion.termSets(for: filters.tags).enumerated() {
             let name = "$tags\(index)"
+            let tagIDs = "SELECT tag_id FROM photo_tags WHERE name IN (SELECT value FROM json_each(\(name)))"
+            conditions.restrict(
+                to: "SELECT DISTINCT fingerprint FROM photo_file_tags WHERE tag_id IN (\(tagIDs))", coverage: .superset
+            )
             conditions.add(
                 """
                 EXISTS (
-                  SELECT 1 FROM photo_tags pt JOIN photo_file_tags pft ON pft.tag_id = pt.tag_id
-                  WHERE pt.name IN (SELECT value FROM json_each(\(name)))
-                    AND pft.fingerprint = p.fingerprint AND pft.config_id = \(Self.selectedConfig))
+                  SELECT 1 FROM photo_file_tags pft
+                  WHERE pft.fingerprint = p.fingerprint AND pft.config_id = \(Self.selectedConfig)
+                    AND pft.tag_id IN (\(tagIDs)))
                 """,
                 [name: try .jsonList(terms.flatMap(TagNormalization.lookupCandidates).uniqued())]
             )
         }
         if let from = filters.capturedFrom { conditions.add("p.captured_at >= $capturedFrom", ["$capturedFrom": .text(from)]) }
         if let to = filters.capturedTo { conditions.add("p.captured_at <= $capturedTo", ["$capturedTo": .text(to)]) }
-        if let folderID = filters.folderID {
-            conditions.add(
-                """
-                p.folder_id = $folder OR EXISTS (
-                  SELECT 1 FROM photo_paths pp WHERE pp.fingerprint = p.fingerprint AND pp.folder_id = $folder)
-                """,
-                ["$folder": .text(folderID)]
-            )
-        }
-        if let fingerprints = request.photoFingerprints {
-            conditions.add(
-                "p.fingerprint IN (SELECT value FROM json_each($fingerprints))",
-                ["$fingerprints": try .jsonList(fingerprints)]
-            )
+        if let rating = filters.minimumRating {
+            conditions.add("p.exif_rating BETWEEN $minimumRating AND 5", ["$minimumRating": .integer(Int64(rating))])
         }
         if filters.hideUnavailable { conditions.add("p.missing_at IS NULL") }
         if let hidden = filters.hidden.clause(alias: "p") { conditions.add(hidden) }
@@ -132,6 +141,10 @@ struct PhotoQueries {
     }
 
     func facets() throws -> PhotoFacets {
+        try database.cached(\.photoFacets, computeFacets)
+    }
+
+    private func computeFacets() throws -> PhotoFacets {
         PhotoFacets(
             hiddenFingerprints: try hiddenFingerprints(),
             folders: try reader.query(
@@ -139,14 +152,15 @@ struct PhotoQueries {
                 WITH visible_photos AS MATERIALIZED (
                   SELECT p.fingerprint, p.folder_id FROM photos p WHERE p.hidden_at IS NULL AND \(Self.analysed)
                 ),
-                folder_photos AS (
-                  SELECT folder_id, fingerprint FROM visible_photos
-                  UNION
-                  SELECT pp.folder_id, pp.fingerprint FROM photo_paths pp
+                tallies(folder_id, photos) AS (
+                  SELECT folder_id, COUNT(*) FROM visible_photos GROUP BY folder_id
+                  UNION ALL
+                  SELECT pp.folder_id, COUNT(DISTINCT pp.fingerprint) FROM photo_paths pp
                   JOIN visible_photos vp ON vp.fingerprint = pp.fingerprint
+                  WHERE pp.folder_id <> vp.folder_id GROUP BY pp.folder_id
                 )
-                SELECT pf.folder_id, pf.current_path, COUNT(*)
-                FROM photo_folders pf JOIN folder_photos fp ON fp.folder_id = pf.folder_id
+                SELECT pf.folder_id, pf.current_path, SUM(tallies.photos)
+                FROM photo_folders pf JOIN tallies ON tallies.folder_id = pf.folder_id
                 GROUP BY pf.folder_id ORDER BY pf.current_path ASC
                 """
             ) {
@@ -154,8 +168,21 @@ struct PhotoQueries {
                     folderID: $0.string(0), path: $0.string(1).precomposedStringWithCanonicalMapping, count: $0.int(2)
                 )
             },
-            roots: try roots()
+            roots: try roots(),
+            ratings: try ratings()
         )
+    }
+
+    private func ratings() throws -> [RatingFacet] {
+        let photos = try reader.query(
+            """
+            SELECT exif_rating, COUNT(*) FROM photos p
+            WHERE p.hidden_at IS NULL AND exif_rating BETWEEN 1 AND 5 AND \(Self.analysed) GROUP BY exif_rating
+            """
+        ) { (stars: $0.int(0), count: $0.int(1)) }
+        return photos.map(\.stars).sorted(by: >).map { minimum in
+            RatingFacet(minimum: minimum, count: photos.filter { $0.stars >= minimum }.reduce(0) { $0 + $1.count })
+        }
     }
 
     func roots() throws -> [String] {

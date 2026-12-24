@@ -45,7 +45,7 @@ extension SyntheticCatalog {
             "current_path": .text(currentPath), "ext": "jpg", "size": .optional(4_000_000 + index),
             "width": 6000, "height": 4000, "orientation": 1,
             "camera_make": "Example", "camera_model": "E-1", "lens": "35mm", "iso": 200, "f_number": .real(2.8),
-            "exposure_time": .real(0.004),
+            "exposure_time": .real(0.004), "exif_rating": index % 5 == 0 ? .optional(index / 5 % 6) : .null,
             "captured_at": index % 11 == 10 ? .null : .text(timestamp(index / 2, profile)),
             "gps_lat": .optional(location.map { $0.latitude + text.random.unit() - 0.5 }),
             "gps_lon": .optional(location.map { $0.longitude + text.random.unit() - 0.5 }),

@@ -13,6 +13,11 @@ final class ImagePipeline: Sendable {
         let images = NSCache<NSString, CGImage>()
     }
 
+    struct Limits {
+        var bytes = 256 << 20
+        var images = 2000
+    }
+
     private let home: CatalogHome
     let artwork: ArtworkResolver
     private let cache = Cache()
@@ -20,18 +25,19 @@ final class ImagePipeline: Sendable {
     // A stalled network share may block its decoders; local thumbnails must not wait behind them.
     private let remoteQueue = ImagePipeline.queue(concurrency: 3)
 
-    init(home: CatalogHome) {
+    init(home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits()) {
         self.home = home
-        artwork = ArtworkResolver(home: home, mounts: MountMonitor.shared.current)
-        cache.images.totalCostLimit = 256 << 20
+        artwork = ArtworkResolver(home: home, mounts: mounts)
+        cache.images.totalCostLimit = limits.bytes
+        cache.images.countLimit = limits.images
     }
 
-    func cachedImage(for reference: ArtworkReference, size: ArtworkSize) -> CGImage? {
-        cache.images.object(forKey: Self.key(reference, size))
+    func cachedImage(for reference: ArtworkReference, size: ArtworkSize, maximumPixelSize: Int) -> CGImage? {
+        cache.images.object(forKey: Self.key(reference, size, maximumPixelSize))
     }
 
     func image(for reference: ArtworkReference, size: ArtworkSize, maximumPixelSize: Int) async -> CGImage? {
-        await load(key: Self.key(reference, size), maximumPixelSize: maximumPixelSize) { [artwork] in
+        await load(key: Self.key(reference, size, maximumPixelSize), maximumPixelSize: maximumPixelSize) { [artwork] in
             artwork.candidates(for: reference, size: size)
         }
     }
@@ -74,8 +80,8 @@ final class ImagePipeline: Sendable {
         return queue
     }
 
-    private static func key(_ reference: ArtworkReference, _ size: ArtworkSize) -> NSString {
-        let suffix = size == .grid ? "#grid" : "#preview"
+    private static func key(_ reference: ArtworkReference, _ size: ArtworkSize, _ maximumPixelSize: Int) -> NSString {
+        let suffix = "#\(size)-\(maximumPixelSize)"
         return switch reference {
         case .photo(let fingerprint, _, _, _): "photo:\(fingerprint)\(suffix)" as NSString
         case .video: "video:\(reference.originalPath)\(suffix)" as NSString

@@ -1,0 +1,39 @@
+import AVCCore
+
+enum LibraryFilter: Hashable {
+    case folder(String)
+    case tag(String)
+    case year(String)
+    case place(String)
+    case person(String)
+    case rating(Int)
+
+    var symbol: String {
+        switch self {
+        case .folder: "folder"
+        case .tag: "tag"
+        case .year: "calendar"
+        case .place: "mappin.and.ellipse"
+        case .person: "person"
+        case .rating: "star"
+        }
+    }
+
+    func excludes(_ other: LibraryFilter) -> Bool {
+        switch (self, other) {
+        case (.folder, .folder), (.year, .year), (.place, .place), (.rating, .rating): true
+        default: false
+        }
+    }
+
+    func apply(to filters: inout CollectionFilters) {
+        switch self {
+        case .folder(let folderID): filters.folderID = folderID
+        case .tag(let name): filters.tags.append(name)
+        case .year(let year): (filters.capturedFrom, filters.capturedTo) = (year, year + "-12-31T23:59:59.999Z")
+        case .place(let name): filters.place = name
+        case .person(let personID): filters.people.append(personID)
+        case .rating(let minimum): filters.minimumRating = minimum
+        }
+    }
+}

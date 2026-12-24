@@ -8,7 +8,7 @@ struct PeopleView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 16)], spacing: 20) {
                 ForEach(model.people) { person in
-                    Button { model.sidebar = .person(person.personID) } label: { PersonCell(person: person, images: model.images) }
+                    Button { model.show(.person(person.personID)) } label: { PersonCell(person: person, images: model.images) }
                         .buttonStyle(.plain)
                 }
             }

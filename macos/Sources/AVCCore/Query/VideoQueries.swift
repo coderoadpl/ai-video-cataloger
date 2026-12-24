@@ -3,6 +3,7 @@ import Foundation
 struct VideoQueries {
     static let selectedConfig = """
     COALESCE(
+      (SELECT MIN(config_id) FROM analyses WHERE fingerprint = f.fingerprint HAVING COUNT(*) = 1),
       (SELECT config_id FROM analyses WHERE fingerprint = f.fingerprint AND config_id = f.selected_config_id),
       (SELECT config_id FROM analyses WHERE fingerprint = f.fingerprint AND config_id = fo.default_config_id),
       (SELECT config_id FROM analyses WHERE fingerprint = f.fingerprint ORDER BY created_at DESC, config_id ASC LIMIT 1))
@@ -49,28 +50,38 @@ struct VideoQueries {
 
     private func conditions(for request: SourceRequest) throws -> SQLConditions {
         let filters = request.filters
-        var conditions = SQLConditions()
+        var conditions = SQLConditions(alias: Self.dialect.alias)
+        if let folderID = filters.folderID {
+            conditions.restrict(
+                to: "SELECT fingerprint FROM files WHERE folder_id = $folder", ["$folder": .text(folderID)]
+            )
+        }
+        if !filters.people.isEmpty {
+            conditions.restrict(
+                to: """
+                SELECT DISTINCT fingerprint FROM face_observations
+                WHERE person_id IN (SELECT value FROM json_each($people))
+                """,
+                ["$people": try .jsonList(filters.people)]
+            )
+        }
         for (index, terms) in try tagExpansion.termSets(for: filters.tags).enumerated() {
             let name = "$tags\(index)"
+            let tagIDs = """
+            SELECT tag_id FROM tags WHERE name IN (SELECT value FROM json_each(\(name)))
+            UNION SELECT tag_id FROM tag_aliases WHERE alias IN (SELECT value FROM json_each(\(name)))
+            """
+            conditions.restrict(
+                to: "SELECT DISTINCT fingerprint FROM file_tags WHERE tag_id IN (\(tagIDs))", coverage: .superset
+            )
             conditions.add(
                 """
                 EXISTS (
                   SELECT 1 FROM file_tags ft
                   WHERE ft.fingerprint = f.fingerprint AND ft.config_id = \(Self.selectedConfig)
-                    AND ft.tag_id IN (
-                      SELECT tag_id FROM tags WHERE name IN (SELECT value FROM json_each(\(name)))
-                      UNION SELECT tag_id FROM tag_aliases WHERE alias IN (SELECT value FROM json_each(\(name)))))
+                    AND ft.tag_id IN (\(tagIDs)))
                 """,
                 [name: try .jsonList(terms)]
-            )
-        }
-        if !filters.people.isEmpty {
-            conditions.add(
-                """
-                EXISTS (SELECT 1 FROM face_observations o WHERE o.fingerprint = f.fingerprint
-                  AND o.person_id IN (SELECT value FROM json_each($people)))
-                """,
-                ["$people": try .jsonList(filters.people)]
             )
         }
         if let place = filters.place {
@@ -92,9 +103,6 @@ struct VideoQueries {
         case true?: conditions.add("f.gps_lat IS NOT NULL AND f.gps_lon IS NOT NULL")
         case false?: conditions.add("f.gps_lat IS NULL")
         case nil: break
-        }
-        if let folderID = filters.folderID {
-            conditions.add("fo.folder_id = $folder", ["$folder": .text(folderID)])
         }
         if !request.excludedFolderIDs.isEmpty {
             conditions.add(

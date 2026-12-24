@@ -7,7 +7,7 @@ struct BenchCommand {
     private static let usage = """
     Usage:
       avc-bench seed --home <empty-directory> [--size small|large] [--artwork <files>]
-      avc-bench run [--home <directory>] [--iterations 30]
+      avc-bench run [--home <directory>] [--iterations 30] [--only <scenario text>]
 
     `run` without --home seeds a temporary 65,000-file catalog and removes it afterwards.
     """
@@ -36,12 +36,12 @@ struct BenchCommand {
             }
         case "run":
             let iterations = option("--iterations").flatMap(Int.init) ?? 30
-            if let home { return try await report(home, iterations: max(1, iterations), isDisposable: false) }
+            if let home { return try await report(home, iterations: max(1, iterations), isDisposable: false, only: option("--only")) }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-bench-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: directory) }
             let temporary = CatalogHome(homeDirectory: directory.path)
             try seed(temporary, .large)
-            try await report(temporary, iterations: max(1, iterations), isDisposable: true)
+            try await report(temporary, iterations: max(1, iterations), isDisposable: true, only: option("--only"))
         default:
             print(usage)
         }
@@ -53,17 +53,19 @@ struct BenchCommand {
         print("Seeded \(profile.files) files (\(profile.videos) videos, \(profile.photos) photos) in \(elapsed.formatted())")
     }
 
-    private static func report(_ home: CatalogHome, iterations: Int, isDisposable: Bool) async throws {
+    private static func report(_ home: CatalogHome, iterations: Int, isDisposable: Bool, only: String?) async throws {
         for path in [home.catalogDatabase, home.photosDatabase] {
             let size = try FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64 ?? 0
             PageCache.evict(path)
             let resident = PageCache.residentShare(path).formatted(.percent.precision(.fractionLength(0)))
             print("\((path as NSString).lastPathComponent): \(size.formatted(.byteCount(style: .file))), \(resident) cached after eviction")
         }
-        let measurements = try await Benchmark(home: home, iterations: iterations, isDisposable: isDisposable).run()
-        print("\n| Scenario | Rows | Cold ms | Warm P50 ms | Warm P95 ms |\n|---|---:|---:|---:|---:|")
+        let measurements = try await Benchmark(home: home, iterations: iterations, isDisposable: isDisposable, only: only).run()
+        print("\n| Scenario | Rows | Cold ms | First ms | Uncached P50 ms | Warm P50 ms | Warm P95 ms |\n|---|---:|---:|---:|---:|---:|---:|")
         for entry in measurements {
-            let numbers = [entry.cold, entry.p50, entry.p95].map { String(format: "%.1f", $0) }
+            let numbers = [entry.cold, entry.first, entry.uncached, entry.p50, entry.p95].map { value in
+                value.map { String(format: "%.2f", $0) } ?? "–"
+            }
             print("| \(entry.name) | \(entry.result) | \(numbers.joined(separator: " | ")) |")
         }
     }

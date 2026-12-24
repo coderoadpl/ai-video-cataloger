@@ -1,17 +1,49 @@
 import Foundation
 
+struct FingerprintSet {
+    enum Coverage {
+        case exact
+        case superset
+    }
+
+    let select: String
+    let coverage: Coverage
+}
+
 struct SQLConditions {
+    let alias: String
     private(set) var clauses: [String] = []
+    private(set) var sets: [FingerprintSet] = []
     private(set) var parameters: [String: SQLiteValue] = [:]
+
+    init(alias: String) { self.alias = alias }
 
     mutating func add(_ clause: String, _ values: [String: SQLiteValue] = [:]) {
         clauses.append("(\(clause))")
         parameters.merge(values) { _, new in new }
     }
 
+    mutating func restrict(
+        to select: String, coverage: FingerprintSet.Coverage = .exact, _ values: [String: SQLiteValue] = [:]
+    ) {
+        sets.append(FingerprintSet(select: select, coverage: coverage))
+        parameters.merge(values) { _, new in new }
+    }
+
     func whereClause(prefixedBy leading: [String] = []) -> String {
-        let all = leading + clauses
+        let all = leading + sets.filter { $0.coverage == .exact }.map(membership) + clauses
         return all.isEmpty ? "" : "WHERE " + all.joined(separator: " AND ")
+    }
+
+    func drivenByFirstSet() -> (select: String, remaining: SQLConditions)? {
+        guard let first = sets.first else { return nil }
+        var remaining = self
+        remaining.sets.removeFirst()
+        return (first.select, remaining)
+    }
+
+    private func membership(_ set: FingerprintSet) -> String {
+        "\(alias).fingerprint IN (\(set.select))"
     }
 
     func parameters(adding extra: [String: SQLiteValue]) -> [String: SQLiteValue] {

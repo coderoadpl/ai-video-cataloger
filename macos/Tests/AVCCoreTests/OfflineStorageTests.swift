@@ -68,6 +68,25 @@ struct OfflineStorageTests {
         #expect(probe.paths.allSatisfy { $0.hasPrefix(home.root) })
     }
 
+    @Test func originalsComeFirstOnlyWhenTheirVolumeIsConnected() {
+        let proxy = home.photoProxies + "/abc.jpg"
+        let remote = share + "/photos/a.jpg"
+        let local = "/synthetic/library/a.jpg"
+        func photo(_ path: String) -> ArtworkReference {
+            .photo(fingerprint: "abc", originalPath: path, hasThumbnail: false, hasProxy: true)
+        }
+        let probe = Probe(existing: [proxy, local])
+        let (online, offline) = (resolver(probe, isShareMounted: true), resolver(probe, isShareMounted: false))
+        #expect(online.candidates(for: photo(remote), size: .original) == [remote, proxy])
+        #expect(offline.candidates(for: photo(remote), size: .original) == [proxy])
+        #expect(offline.candidates(for: photo(local), size: .original) == [local, proxy])
+        #expect(offline.original(of: photo(remote)) == .volumeOffline)
+        #expect(offline.original(of: photo("/synthetic/library/gone.jpg")) == .missing)
+        #expect(online.original(of: networkVideo) == .available(path: share + "/trips/clip.mp4"))
+        #expect(online.candidates(for: networkVideo, size: .original) == online.candidates(for: networkVideo, size: .preview))
+        #expect(probe.paths.allSatisfy { !$0.hasPrefix(share) })
+    }
+
     @Test func mountStates() {
         let table = MountTable(
             mounts: [.init(path: "/", isLocal: true), .init(path: share, isLocal: false)],

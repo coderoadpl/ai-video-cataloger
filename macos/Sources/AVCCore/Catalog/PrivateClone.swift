@@ -47,17 +47,14 @@ final class PrivateClone: Sendable {
 
     private static func verify(_ database: String, name: String) throws {
         try loadIntoPageCache(database)
-        let report = try quickCheck(database, name: name)
-        guard report == ["ok"] else {
-            throw CatalogError.snapshotDamaged(database: name, detail: report.first ?? "")
-        }
-    }
-
-    private static func quickCheck(_ database: String, name: String) throws -> [String] {
+        let reports: [String]
         do {
-            return try SQLiteReader(path: database).query("PRAGMA quick_check(1)") { $0.string(0) }
+            reports = try CloneCheck.run(on: database)
         } catch CatalogError.sqlite(let code, let message) where damageCodes.contains(code & 0xFF) {
             throw CatalogError.snapshotDamaged(database: name, detail: message)
+        }
+        if let damage = reports.first(where: { $0 != "ok" }) {
+            throw CatalogError.snapshotDamaged(database: name, detail: damage)
         }
     }
 

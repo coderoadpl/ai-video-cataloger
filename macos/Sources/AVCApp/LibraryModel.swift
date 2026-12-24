@@ -2,15 +2,13 @@ import AVCCore
 import Foundation
 import Observation
 
+enum LibrarySection: Hashable {
+    case collection, people, map
+}
+
 enum SidebarItem: Hashable {
-    case allMedia
-    case people
-    case map
-    case folder(String)
-    case tag(String)
-    case year(String)
-    case place(String)
-    case person(String)
+    case section(LibrarySection)
+    case filter(LibraryFilter)
 }
 
 @MainActor
@@ -27,9 +25,11 @@ final class LibraryModel {
 
     let home: CatalogHome
     let images: ImagePipeline
+    let playback = PlaybackController()
     private(set) var phase = Phase.opening
 
-    var sidebar = SidebarItem.allMedia
+    private(set) var section = LibrarySection.collection
+    private(set) var filters: [LibraryFilter] = []
     var searchText = ""
     var isBroadSearch = false
     var media = MediaScope.all
@@ -46,8 +46,11 @@ final class LibraryModel {
     private(set) var folders: [FolderNode] = []
     private(set) var people: [PersonSummary] = []
     private(set) var mapTotals: MapTotals?
+    private(set) var filterCounts: [LibraryFilter: Int] = [:]
     private(set) var generation = 0
+    private(set) var mountGeneration = 0
     private var loadedQuery: CollectionQuery?
+    private var countedGeneration = 0
     private var isLoadingMore = false
 
     init(home: CatalogHome) {
@@ -68,30 +71,78 @@ final class LibraryModel {
         query.sort = sort == .relevance && query.text == nil ? nil : sort
         query.limit = Self.pageSize
         query.filters.hideUnavailable = hidesUnavailable
-        switch sidebar {
-        case .allMedia, .people, .map: break
-        case .folder(let folderID): query.filters.folderID = folderID
-        case .tag(let name): query.filters.tags = [name]
-        case .year(let year): (query.filters.capturedFrom, query.filters.capturedTo) = (year, year + "-12-31T23:59:59.999Z")
-        case .place(let name): query.filters.place = name
-        case .person(let personID): query.filters.people = [personID]
-        }
+        for filter in filters { filter.apply(to: &query.filters) }
         return query
     }
 
-    var showsCollection: Bool { sidebar != .people && sidebar != .map }
+    var isNarrowed: Bool { !filters.isEmpty || !searchText.isEmpty || media != .all || hidesUnavailable }
+
+    var sidebarSelection: Set<SidebarItem> {
+        get { section == .collection && !filters.isEmpty ? Set(filters.map(SidebarItem.filter)) : [.section(section)] }
+        set { select(newValue) }
+    }
 
     var title: String {
-        switch sidebar {
-        case .allMedia: "Library"
+        switch section {
         case .people: "People"
         case .map: "Map"
+        case .collection: filters.isEmpty ? "Library" : filters.map(label).joined(separator: " · ")
+        }
+    }
+
+    func label(for filter: LibraryFilter) -> String {
+        switch filter {
         case .folder(let folderID): facets?.folders.first { $0.folderId == folderID }?.displayName ?? "Folder"
         case .tag(let name): "#" + name
         case .year(let year): year
         case .place(let name): name
         case .person(let personID): people.first { $0.personID == personID }?.label ?? "Person"
+        case .rating(let minimum): minimum == 5 ? "5 stars" : "\(minimum)+ stars"
         }
+    }
+
+    func folder(containing artwork: ArtworkReference) -> FolderFacet? {
+        let path = (artwork.originalPath as NSString).deletingLastPathComponent
+        return facets?.folders.first { $0.currentPath == path }
+    }
+
+    func show(_ section: LibrarySection) {
+        (self.section, filters) = (section, [])
+    }
+
+    func show(_ filter: LibraryFilter) {
+        (section, filters) = (.collection, [filter])
+    }
+
+    func add(_ filter: LibraryFilter) {
+        section = .collection
+        guard !filters.contains(filter) else { return }
+        filters.removeAll(where: filter.excludes)
+        filters.append(filter)
+    }
+
+    func remove(_ filter: LibraryFilter) {
+        filters.removeAll { $0 == filter }
+    }
+
+    var minimumRating: Int? { query.filters.minimumRating }
+
+    func setMinimumRating(_ minimum: Int?) {
+        if let minimum { return add(.rating(minimum)) }
+        filters.removeAll { if case .rating = $0 { true } else { false } }
+    }
+
+    func reset() {
+        (filters, searchText, media, hidesUnavailable) = ([], "", .all, false)
+    }
+
+    private func select(_ items: Set<SidebarItem>) {
+        let added = items.subtracting(sidebarSelection)
+        let sections = added.compactMap { if case .section(let section) = $0 { section } else { nil } }
+        if let section = sections.first { return show(section) }
+        filters.removeAll { !items.contains(.filter($0)) }
+        for case .filter(let filter) in added { add(filter) }
+        if items.isEmpty { section = .collection }
     }
 
     func open() async {
@@ -121,7 +172,7 @@ final class LibraryModel {
     }
 
     func reloadCollection() async {
-        guard let library, showsCollection else { return }
+        guard let library, section == .collection else { return }
         let requested = query
         var refreshed = requested
         if requested == loadedQuery { refreshed.limit = max(requested.limit, items.count) }
@@ -133,12 +184,25 @@ final class LibraryModel {
             items = first.items
             message = nil
             if let selection, !items.contains(where: { $0.id == selection }) { self.selection = nil }
+            if selection == nil { isPreviewing = false }
+            try await countFilters(in: library)
         } catch {
             guard !Task.isCancelled else { return }
             items = []
             page = nil
             loadedQuery = nil
             report(error)
+        }
+    }
+
+    private func countFilters(in library: CatalogLibrary) async throws {
+        if countedGeneration != generation { (filterCounts, countedGeneration) = ([:], generation) }
+        for filter in filters where filterCounts[filter] == nil {
+            var query = CollectionQuery()
+            filter.apply(to: &query.filters)
+            let count = try await library.count(query)
+            try Task.checkCancellation()
+            filterCounts[filter] = count
         }
     }
 
@@ -189,6 +253,48 @@ final class LibraryModel {
             return
         }
         selection = items[min(max(index + offset, 0), items.count - 1)].id
+    }
+
+    func pressSpace() -> Bool {
+        guard selection != nil else { return false }
+        guard isPreviewing else {
+            isPreviewing = true
+            return true
+        }
+        switch playback.state {
+        case .loading: break
+        case .ready: playback.togglePlayback()
+        case .idle, .unplayable: isPreviewing = false
+        }
+        return true
+    }
+
+    func pressReturn() -> Bool {
+        guard selection != nil else { return false }
+        isPreviewing.toggle()
+        return true
+    }
+
+    func pressEscape() -> Bool {
+        if isPreviewing {
+            isPreviewing = false
+        } else if !searchText.isEmpty {
+            searchText = ""
+        } else if selection != nil {
+            selection = nil
+        } else {
+            return false
+        }
+        return true
+    }
+
+    func volumeWillUnmount(_ volume: URL) {
+        playback.releaseFiles(onVolume: volume)
+    }
+
+    func volumesChanged() {
+        MountMonitor.shared.refresh()
+        mountGeneration += 1
     }
 
     var selectedIndex: Int? { items.firstIndex { $0.id == selection } }

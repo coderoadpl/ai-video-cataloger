@@ -1,5 +1,14 @@
 import Foundation
 import SQLite3
+import Synchronization
+
+final class CancellationSignal: Sendable {
+    private let raised = Atomic(false)
+
+    var isRaised: Bool { Task.isCancelled || raised.load(ordering: .relaxed) }
+
+    func raise() { raised.store(true, ordering: .relaxed) }
+}
 
 public final class SQLiteReader {
     private static let busyTimeoutMilliseconds: Int32 = 2000
@@ -7,9 +16,11 @@ public final class SQLiteReader {
     private static let instructionsBetweenCancellationChecks: Int32 = 20_000
 
     private let handle: OpaquePointer
+    private let cancellation: CancellationSignal
     private var statements: [String: OpaquePointer] = [:]
 
-    init(path: String) throws {
+    init(path: String, cancellation: CancellationSignal = CancellationSignal()) throws {
+        self.cancellation = cancellation
         var opened: OpaquePointer?
         let code = sqlite3_open_v2(path, &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
         guard code == SQLITE_OK, let opened else {
@@ -23,7 +34,11 @@ public final class SQLiteReader {
             let result = sqlite3_exec(handle, "PRAGMA \(pragma)", nil, nil, nil)
             guard result == SQLITE_OK else { throw lastError(result) }
         }
-        sqlite3_progress_handler(handle, Self.instructionsBetweenCancellationChecks, { _ in Task.isCancelled ? 1 : 0 }, nil)
+        sqlite3_progress_handler(
+            handle, Self.instructionsBetweenCancellationChecks,
+            { Unmanaged<CancellationSignal>.fromOpaque($0!).takeUnretainedValue().isRaised ? 1 : 0 },
+            Unmanaged.passUnretained(cancellation).toOpaque()
+        )
     }
 
     deinit {
@@ -86,6 +101,10 @@ public final class SQLiteReader {
         }
     }
 
+    func dropVirtualTableModules() {
+        sqlite3_drop_modules(handle, nil)
+    }
+
     private func control(_ sql: String) throws {
         let code = sqlite3_exec(handle, sql, nil, nil, nil)
         guard code == SQLITE_OK else { throw lastError(code) }
@@ -138,7 +157,7 @@ public final class SQLiteReader {
     }
 
     private func lastError(_ code: Int32) -> any Error {
-        if code & 0xFF == SQLITE_INTERRUPT, Task.isCancelled { return CancellationError() }
+        if code & 0xFF == SQLITE_INTERRUPT, cancellation.isRaised { return CancellationError() }
         return CatalogError.sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
     }
 }

@@ -14,13 +14,24 @@ public final class CatalogLibrary: Sendable {
         self.mounts = mounts
         artwork = ArtworkResolver(home: home, mounts: mounts)
         let catalog = CatalogSource(path: home.catalogDatabase, supportedVersion: CatalogSchema.catalogVersion)
-        videos = try VideoStore(source: catalog, label: "interactive")
-        backgroundVideos = try VideoStore(source: catalog, label: "background")
         let photoCatalog = FileManager.default.fileExists(atPath: home.photosDatabase)
             ? CatalogSource(path: home.photosDatabase, supportedVersion: CatalogSchema.photosVersion)
             : nil
-        photos = try photoCatalog.map { try PhotoStore(source: $0, label: "interactive") }
-        backgroundPhotos = try photoCatalog.map { try PhotoStore(source: $0, label: "background") }
+        async let videoStores = Self.openVideos(catalog)
+        async let photoStores = Self.openPhotos(photoCatalog)
+        (videos, backgroundVideos) = try await videoStores
+        (photos, backgroundPhotos) = try await photoStores
+    }
+
+    private static func openVideos(_ source: CatalogSource) async throws -> (VideoStore, VideoStore) {
+        (try VideoStore(source: source, label: "interactive"), try VideoStore(source: source, label: "background"))
+    }
+
+    private static func openPhotos(_ source: CatalogSource?) async throws -> (PhotoStore?, PhotoStore?) {
+        (
+            try source.map { try PhotoStore(source: $0, label: "interactive") },
+            try source.map { try PhotoStore(source: $0, label: "background") }
+        )
     }
 
     public func page(_ query: CollectionQuery, after cursor: CollectionCursor? = nil) async throws -> CollectionPage {
@@ -38,7 +49,9 @@ public final class CatalogLibrary: Sendable {
         }
 
         let videoRequest = request(query.filters, cursor.video, photoFingerprints: nil)
-        async let videoPage = videos.page(query.media.includesVideos ? videoRequest : videoRequest.countingOnly())
+        async let videoPage = query.filters.supportsVideos
+            ? videos.page(query.media.includesVideos ? videoRequest : videoRequest.countingOnly())
+            : SourcePage()
 
         var photoPage = SourcePage()
         if let photos, query.filters.supportsPhotos {
@@ -59,7 +72,7 @@ public final class CatalogLibrary: Sendable {
         )
         let video = advance(
             cursor.video, page: videoPage, consumed: merged.videosConsumed, limit: query.limit, sort: sort,
-            isEnabled: query.media.includesVideos
+            isEnabled: query.media.includesVideos && query.filters.supportsVideos
         )
         let photo = advance(
             cursor.photo, page: photoPage, consumed: merged.photosConsumed, limit: query.limit, sort: sort,
@@ -103,15 +116,17 @@ public final class CatalogLibrary: Sendable {
         return try await backgroundVideos.folders().filter { table.state(ofPath: $0.path) == .offline }.map(\.folderID)
     }
 
+    public func count(_ query: CollectionQuery) async throws -> Int {
+        var query = query
+        query.limit = 0
+        return try await page(query).total
+    }
+
     public func facets() async throws -> LibraryFacets {
+        async let prepared: Void = backgroundVideos.prepareFacets()
         let photoFacets = try await backgroundPhotos?.facets()
-        var facets = try await backgroundVideos.facets(hiddenPhotos: photoFacets?.hiddenFingerprints ?? [])
-        if let photoFacets {
-            facets.counts.hidden += photoFacets.hiddenFingerprints.count
-            facets.folders = FolderFacetMerge.merge(facets.folders, with: photoFacets)
-        }
-        facets.folders = FolderFacetMerge.sorted(facets.folders)
-        return facets
+        try await prepared
+        return try await backgroundVideos.facets(photos: photoFacets)
     }
 
     public func detail(_ id: MediaID) async throws -> MediaDetail? {
@@ -157,10 +172,10 @@ public final class CatalogLibrary: Sendable {
         try await videos.revision() + (try await photos?.revision() ?? [])
     }
 
-    public func dropCachedCounts() async {
-        await videos.dropCachedCounts()
-        await backgroundVideos.dropCachedCounts()
-        await photos?.dropCachedCounts()
-        await backgroundPhotos?.dropCachedCounts()
+    public func dropCachedResults() async {
+        await videos.dropCachedResults()
+        await backgroundVideos.dropCachedResults()
+        await photos?.dropCachedResults()
+        await backgroundPhotos?.dropCachedResults()
     }
 }

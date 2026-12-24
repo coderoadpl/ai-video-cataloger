@@ -22,7 +22,8 @@ actor VideoStore {
     }
 
     func page(_ request: SourceRequest) throws -> SourcePage { try read { try $0.collectionPage(request) } }
-    func facets(hiddenPhotos: [String]) throws -> LibraryFacets { try read { try $0.facets(hiddenPhotos: hiddenPhotos) } }
+    func facets(photos: PhotoFacets?) throws -> LibraryFacets { try read { try $0.facets(photos: photos) } }
+    func prepareFacets() throws { _ = try read { try $0.videoFacets() } }
     func detail(_ fingerprint: String) throws -> MediaDetail? { try read { try $0.detail(fingerprint) } }
     func people(hiddenPhotos: [String]) throws -> [PersonSummary] { try queries.people(hiddenPhotos: hiddenPhotos) }
     func people(inFile fingerprint: String) throws -> [FilePerson] { try queries.people(inFile: fingerprint) }
@@ -32,7 +33,7 @@ actor VideoStore {
     func points() throws -> [MapPoint] { try locations.points() }
     func points(in bounds: MapBounds) throws -> [MapPoint] { try locations.points(in: bounds) }
     func total() throws -> Int { try locations.total() }
-    func dropCachedCounts() { connection.dropCachedCounts() }
+    func dropCachedResults() { connection.dropCachedResults() }
     func revision() throws -> [Int] { try connection.revision() }
 }
 
@@ -64,6 +65,6 @@ actor PhotoStore {
     func points() throws -> [MapPoint] { try locations.points() }
     func points(in bounds: MapBounds) throws -> [MapPoint] { try locations.points(in: bounds) }
     func total() throws -> Int { try locations.total() }
-    func dropCachedCounts() { connection.dropCachedCounts() }
+    func dropCachedResults() { connection.dropCachedResults() }
     func revision() throws -> [Int] { try connection.revision() }
 }

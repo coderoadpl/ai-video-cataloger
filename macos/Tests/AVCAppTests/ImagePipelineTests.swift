@@ -1,0 +1,97 @@
+import AVCCore
+import CoreGraphics
+import Foundation
+import Testing
+import UniformTypeIdentifiers
+@testable import AVCApp
+
+@Suite("Preview images")
+struct ImagePipelineTests {
+    private let scratch: ScratchDirectory
+    private let home: CatalogHome
+    private let share = "/" + "Volumes" + "/share"
+    private static let proxyWidth = 640
+
+    init() throws {
+        scratch = try ScratchDirectory()
+        home = CatalogHome(homeDirectory: scratch.file("home").path)
+        try FileManager.default.createDirectory(atPath: home.photoProxies, withIntermediateDirectories: true)
+    }
+
+    private func pipeline(limits: ImagePipeline.Limits = .init()) -> ImagePipeline {
+        let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
+        return ImagePipeline(home: home, mounts: { table }, limits: limits)
+    }
+
+    private func photo(_ name: String, at path: String? = nil, proxy: Bool = true) throws -> ArtworkReference {
+        if proxy {
+            try Originals.writeImage(
+                to: URL(fileURLWithPath: "\(home.photoProxies)/\(name).jpg"), type: .jpeg, width: Self.proxyWidth, height: 480
+            )
+        }
+        return .photo(fingerprint: name, originalPath: path ?? scratch.file(name).path, hasThumbnail: false, hasProxy: proxy)
+    }
+
+    @Test(arguments: [UTType.jpeg, .png, .heic, .tiff])
+    func originalsAreDecodedAtTheRequestedSize(type: UTType) async throws {
+        let reference = try photo("original")
+        try Originals.writeImage(to: scratch.file("original"), type: type)
+        let pipeline = pipeline()
+        #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == 1200)
+        #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 900)?.width == 900)
+        #expect(await pipeline.image(for: reference, size: .preview, maximumPixelSize: 3200)?.width == Self.proxyWidth)
+    }
+
+    @Test func offlineMissingAndDamagedOriginalsFallBackToTheProxy() async throws {
+        try Data("not an image".utf8).write(to: scratch.file("damaged"))
+        let pipeline = pipeline()
+        for (reference, availability) in [
+            (try photo("offline", at: share + "/a.jpg"), OriginalAvailability.volumeOffline),
+            (try photo("missing"), .missing),
+            (try photo("damaged"), .available(path: scratch.file("damaged").path)),
+        ] {
+            #expect(pipeline.artwork.original(of: reference) == availability)
+            #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == Self.proxyWidth)
+        }
+        let unknown = try photo("unknown", proxy: false)
+        #expect(await pipeline.image(for: unknown, size: .original, maximumPixelSize: 3200) == nil)
+    }
+
+    @Test func eachPixelSizeIsCachedSeparately() async throws {
+        let reference = try photo("sizes")
+        let pipeline = pipeline()
+        _ = await pipeline.image(for: reference, size: .preview, maximumPixelSize: 300)
+        #expect(pipeline.cachedImage(for: reference, size: .preview, maximumPixelSize: 300)?.width == 300)
+        #expect(pipeline.cachedImage(for: reference, size: .preview, maximumPixelSize: 600) == nil)
+        #expect(pipeline.cachedImage(for: reference, size: .original, maximumPixelSize: 300) == nil)
+    }
+
+    @Test(arguments: [
+        ImagePipeline.Limits(images: 4),
+        ImagePipeline.Limits(bytes: 4 * 640 * 480 * 4 + 1024),
+    ])
+    func theCacheStaysWithinItsLimits(limits: ImagePipeline.Limits) async throws {
+        let pipeline = pipeline(limits: limits)
+        let references = try (0..<12).map { try photo("photo-\($0)") }
+        for reference in references {
+            #expect(await pipeline.image(for: reference, size: .preview, maximumPixelSize: 1600) != nil)
+        }
+        let cached = references.filter { pipeline.cachedImage(for: $0, size: .preview, maximumPixelSize: 1600) != nil }
+        #expect((1...4).contains(cached.count))
+        #expect(await pipeline.image(for: references[0], size: .preview, maximumPixelSize: 1600) != nil)
+    }
+
+    @MainActor
+    @Test func cancelledRequestsDecodeNothing() async throws {
+        let references = try (0..<20).map { try photo("photo-\($0)") }
+        let pipeline = pipeline()
+        let requests = references.map { reference in
+            Task { await pipeline.image(for: reference, size: .preview, maximumPixelSize: 1600) }
+        }
+        for request in requests.dropLast() { request.cancel() }
+        for request in requests.dropLast() { #expect(await request.value == nil) }
+        #expect(await requests.last?.value != nil)
+        let cached = references.filter { pipeline.cachedImage(for: $0, size: .preview, maximumPixelSize: 1600) != nil }
+        #expect(cached.count == 1)
+    }
+}

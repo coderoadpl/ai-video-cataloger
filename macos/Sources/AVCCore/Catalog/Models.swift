@@ -192,6 +192,11 @@ public struct FolderFacet: Sendable, Hashable, Codable {
     }
 }
 
+public struct RatingFacet: Sendable, Hashable, Codable {
+    public let minimum: Int
+    public let count: Int
+}
+
 public struct LibraryCounts: Sendable, Hashable, Codable {
     public let total: Int
     public let withGps: Int
@@ -202,9 +207,14 @@ public struct LibraryCounts: Sendable, Hashable, Codable {
 
 public struct LibraryFacets: Sendable, Hashable, Codable {
     public let tags: [TagFacet]
-    public let people: [PersonFacet]
+    public internal(set) var people: [PersonFacet]
     public let places: [PlaceFacet]
     public let years: [YearFacet]
     public internal(set) var folders: [FolderFacet]
+    public internal(set) var ratings: [RatingFacet] = []
     public internal(set) var counts: LibraryCounts
+
+    private enum CodingKeys: CodingKey {
+        case tags, people, places, years, folders, counts
+    }
 }

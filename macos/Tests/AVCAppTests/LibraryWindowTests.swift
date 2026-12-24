@@ -42,10 +42,10 @@ struct LibraryWindowTests {
         defer { app.close() }
         let model = app.model
 
-        model.sidebar = .people
+        model.show(.people)
         try await app.waitUntil("people load") { !model.people.isEmpty }
         try await app.snapshot("people")
-        model.sidebar = .map
+        model.show(.map)
         try await app.waitUntil("map totals load") { model.mapTotals != nil }
         try await app.snapshot("map")
 
@@ -56,20 +56,20 @@ struct LibraryWindowTests {
         let place = try #require(facets.places.first)
         let person = try #require(model.people.first)
         for (item, expected) in [
-            (SidebarItem.folder(folder.folderId), folder.count),
+            (LibraryFilter.folder(folder.folderId), folder.count),
             (.place(place.name), place.count),
         ] {
-            model.sidebar = item
+            model.show(item)
             try await app.waitUntil("\(item) shows \(expected) files") { model.page?.total == expected }
         }
-        for (item, videos) in [(SidebarItem.year(year.year), year.count), (.tag(tag.name), tag.count)] {
+        for (item, videos) in [(LibraryFilter.year(year.year), year.count), (.tag(tag.name), tag.count)] {
             let previous = model.page
-            model.sidebar = item
+            model.show(item)
             try await app.waitUntil("\(item) includes its \(videos) videos") {
                 model.page != previous && (model.page?.videoMatches ?? 0) >= videos
             }
         }
-        model.sidebar = .person(person.personID)
+        model.show(.person(person.personID))
         try await app.waitUntil("a person filter loads") { model.page.map { $0.total > 0 } ?? false && model.title == person.label }
     }
 
