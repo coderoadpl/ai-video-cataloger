@@ -44,6 +44,7 @@ export default defineConfig({
         // Hand-run scale bench (`pnpm run bench:library`): a top-level program that
         // seeds a synthetic catalog and prints route timings, never driven by vitest.
         'scripts/bench/library-search-bench.ts',
+        'scripts/bench-large-library.ts',
         'scripts/doc-lint.ts',
       ],
       // Ratchet floor, not aspiration: each threshold is the measured coverage of
