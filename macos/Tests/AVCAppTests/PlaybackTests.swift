@@ -141,11 +141,11 @@ struct PlaybackTests {
     }
 
     @Test(arguments: [
-        ("/Volumes/Media", true), ("/Volumes/Links", true), ("/Volumes/Med", false), ("/Volumes/Media 1", false),
+        ("/mnt/Media", true), ("/mnt/Links", true), ("/mnt/Med", false), ("/mnt/Media 1", false),
     ])
     func volumesAreMatchedAgainstThePathsRecordedAtOpening(volume: String, isMatch: Bool) {
         let location = FileLocation(
-            originalPath: "/Volumes/Links/clip.mp4", resolvedPath: "/Volumes/media/clip.mp4", volumePath: "/Volumes/Media"
+            originalPath: "/mnt/Links/clip.mp4", resolvedPath: "/mnt/media/clip.mp4", volumePath: "/mnt/Media"
         )
         #expect(location.isOn(URL(filePath: volume, directoryHint: .isDirectory)) == isMatch)
     }
