@@ -7,7 +7,6 @@ import Testing
 @MainActor
 @Suite("Window and view restored after relaunch")
 final class SavedStateTests {
-    private let suite = "avc-tests-\(UUID().uuidString)"
     private let scratch: ScratchDirectory
     private let home: CatalogHome
     private let store: SavedStateStore
@@ -16,10 +15,8 @@ final class SavedStateTests {
         scratch = try ScratchDirectory()
         home = CatalogHome(homeDirectory: scratch.url.path)
         try SyntheticCatalog.create(in: home, profile: .small)
-        store = SavedStateStore(defaults: try #require(UserDefaults(suiteName: suite)))
+        store = try SavedStateStore(in: scratch)
     }
-
-    isolated deinit { store.defaults.removePersistentDomain(forName: suite) }
 
     private func launch() -> LibraryModel {
         LibraryModel(home: home, text: Localization(language: "en"), store: store)
@@ -113,5 +110,12 @@ final class SavedStateTests {
             #expect(WindowFrameKeeper.fitted(frame, screens: [Self.main]) == nil)
         }
         #expect(WindowFrameKeeper.fitted(Self.main, screens: []) == nil)
+    }
+}
+
+extension SavedStateStore {
+    // A suite named by a path is stored there. A plain name leaves a file in the user's Preferences folder even after its domain is removed.
+    init(in directory: ScratchDirectory) throws {
+        self.init(defaults: try #require(UserDefaults(suiteName: directory.url.appendingPathComponent("preferences").path)))
     }
 }

@@ -112,14 +112,13 @@ struct SelectionWindowTests {
     }
 
     @Test func theWindowOpensWhereItWasLeft() async throws {
-        let suite = "avc-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let scratch = try ScratchDirectory()
+        defer { withExtendedLifetime(scratch) {} }
         let screen = try #require(NSScreen.main?.visibleFrame)
         var state = SavedState()
         state.windowFrame = CGRect(x: screen.minX + 20, y: screen.minY + 20, width: 980, height: 620)
         (state.showsInspector, state.media) = (false, .photo)
-        let store = SavedStateStore(defaults: defaults)
+        let store = try SavedStateStore(in: scratch)
         store.save(state)
 
         let app = try await HostedApp(store: store)
