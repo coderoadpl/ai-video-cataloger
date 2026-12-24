@@ -93,17 +93,22 @@ struct SourcePage: Sendable {
 struct SourceRequest: Sendable {
     let search: ParsedSearch?
     let broad: Bool
-    let filters: CollectionFilters
+    var filters: CollectionFilters
     let excludedFolderIDs: [String]
-    let photoFingerprints: [String]?
+    var photoFingerprints: [String]?
     let sort: CollectionSort
-    let limit: Int
-    let position: SourcePosition
+    var limit: Int
+    var position = SourcePosition()
+
+    func at(_ position: SourcePosition) -> SourceRequest {
+        var request = self
+        request.position = position
+        return request
+    }
 
     func countingOnly() -> SourceRequest {
-        SourceRequest(
-            search: search, broad: broad, filters: filters, excludedFolderIDs: excludedFolderIDs,
-            photoFingerprints: photoFingerprints, sort: sort, limit: 0, position: SourcePosition()
-        )
+        var request = at(SourcePosition())
+        request.limit = 0
+        return request
     }
 }

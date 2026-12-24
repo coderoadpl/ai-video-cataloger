@@ -16,6 +16,7 @@ struct PreviewView: View {
     let model: LibraryModel
     let artwork: ArtworkReference
     let title: String
+    private var text: Localization { model.text }
     @State private var showsOriginal = false
 
     private var source: Source { Source(artwork: artwork, mounts: model.mountGeneration) }
@@ -61,7 +62,7 @@ struct PreviewView: View {
 
     private func header(_ original: OriginalAvailability) -> some View {
         HStack {
-            Button("Close", systemImage: "xmark") { model.isPreviewing = false }
+            Button(text("Close"), systemImage: "xmark") { model.isPreviewing = false }
                 .labelStyle(.iconOnly)
                 .keyboardShortcut(.cancelAction)
             Text(title).font(.headline).lineLimit(1)
@@ -70,7 +71,7 @@ struct PreviewView: View {
                 Label(notice, systemImage: "info.circle").foregroundStyle(.secondary).lineLimit(1)
             }
             if case .available(let path) = original {
-                Button("Open Original") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                Button(text("Open Original")) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
             }
         }
         .padding(.horizontal, 12)
@@ -79,9 +80,9 @@ struct PreviewView: View {
 
     private func notice(_ original: OriginalAvailability) -> String? {
         switch original {
-        case .volumeOffline: "The drive with this file is not connected"
-        case .missing: "The file is not in its folder"
-        case .available: model.playback.state == .unplayable ? "This video cannot be played" : nil
+        case .volumeOffline: text("The drive with this file is not connected")
+        case .missing: text("The file is not in its folder")
+        case .available: model.playback.state == .unplayable ? text("This video cannot be played") : nil
         }
     }
 }

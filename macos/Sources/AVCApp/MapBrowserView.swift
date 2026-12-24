@@ -12,11 +12,13 @@ struct MapBrowserView: View {
 
     let model: LibraryModel
     let library: CatalogLibrary
+    private var text: Localization { model.text }
     @State private var viewport = MapViewport(width: 1, height: 1)
     @State private var snapshot: MapSnapshot?
     @State private var dragged = CGSize.zero
     @State private var magnification = 1.0
     @State private var hasFitted = false
+    @State private var opened: MapCluster?
 
     var body: some View {
         Canvas { context, size in draw(in: context, size: size) }
@@ -26,11 +28,16 @@ struct MapBrowserView: View {
             .gesture(drag)
             .simultaneousGesture(magnify)
             .simultaneousGesture(SpatialTapGesture().onEnded { tap(at: $0.location) })
+            .allowsWindowActivationEvents(true)
             .onGeometryChange(for: CGSize.self, of: \.size) { size in
                 (viewport.width, viewport.height) = (max(1, size.width), max(1, size.height))
                 fitOnce()
             }
             .onChange(of: model.mapTotals) { fitOnce() }
+            .onChange(of: viewport) { opened = nil }
+            .popover(item: $opened, attachmentAnchor: .rect(.rect(anchor))) { cluster in
+                ClusterListView(model: model, library: library, cluster: cluster) { opened = nil }
+            }
             .task(id: ClusterKey(viewport: viewport, generation: model.generation)) {
                 try? await Task.sleep(for: Self.gesturePause)
                 guard !Task.isCancelled, viewport.width > 1 else { return }
@@ -41,7 +48,7 @@ struct MapBrowserView: View {
     }
 
     private var caption: some View {
-        Text(snapshot.map { "\($0.pointsInView) files in view" } ?? "Loading…")
+        Text(snapshot.map { text("\($0.pointsInView) files in view") } ?? text("Loading…"))
             .font(.caption)
             .monospacedDigit()
             .padding(8)
@@ -51,9 +58,9 @@ struct MapBrowserView: View {
 
     private var controls: some View {
         ControlGroup {
-            Button("Zoom In", systemImage: "plus") { zoom(by: 2, at: middle) }
-            Button("Zoom Out", systemImage: "minus") { zoom(by: 0.5, at: middle) }
-            Button("Show All", systemImage: "arrow.up.left.and.arrow.down.right") { fit() }
+            Button(text("Zoom In"), systemImage: "plus") { zoom(by: 2, at: middle) }
+            Button(text("Zoom Out"), systemImage: "minus") { zoom(by: 0.5, at: middle) }
+            Button(text("Show All"), systemImage: "arrow.up.left.and.arrow.down.right") { fit() }
         }
         .fixedSize()
         .padding(12)
@@ -99,11 +106,19 @@ struct MapBrowserView: View {
             return hypot(center.x - location.x, center.y - location.y) <= Self.radius(cluster.count)
         }
         guard let hit else { return }
-        if hit.count == 1 || viewport.scale >= MapViewport.scaleRange.upperBound {
+        if hit.count == 1 {
             model.selection = hit.sample
-        } else {
+        } else if viewport.canSplit(hit) {
             viewport.fit(hit.bounds, maximumScale: min(viewport.scale * 8, MapViewport.scaleRange.upperBound))
+        } else {
+            opened = hit
         }
+    }
+
+    private var anchor: CGRect {
+        guard let opened else { return .zero }
+        let (center, radius) = (viewport.screenPoint(opened.center), Self.radius(opened.count))
+        return CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
     }
 
     private static func radius(_ count: Int) -> Double {
@@ -126,7 +141,7 @@ struct MapBrowserView: View {
             context.fill(circle, with: .color(isSelected ? .orange : .accentColor))
             context.stroke(circle, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
             if cluster.count > 1 {
-                let label = Text(cluster.count.formatted(.number.notation(.compactName))).font(.caption2.bold()).foregroundStyle(.white)
+                let label = Text(cluster.count.formatted(.number.notation(.compactName).locale(text.locale))).font(.caption2.bold()).foregroundStyle(.white)
                 context.draw(label, at: CGPoint(x: center.x, y: center.y))
             }
         }
@@ -188,6 +203,8 @@ private struct ScrollWheelReader: NSViewRepresentable {
     final class ScrollWheelView: NSView {
         var onScroll: ((Double, CGPoint) -> Void)?
         override var isFlipped: Bool { true }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func scrollWheel(with event: NSEvent) {
             onScroll?(event.scrollingDeltaY, convert(event.locationInWindow, from: nil))

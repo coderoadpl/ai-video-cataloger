@@ -39,10 +39,10 @@ hand.
 | Target | Role |
 |---|---|
 | `AVCCore` | Read-only catalog library: SQLite wrapper, queries, search grammar, map clustering, artwork paths, image decoding. No UI imports. |
-| `AVCApp` | SwiftUI app: sidebar, filter bar, grid, inspector, photo preview, video playback, people, offline map. |
+| `AVCApp` | SwiftUI app in English and Polish: sidebar, filter bar, grid, inspector, photo preview, video playback, people, offline map. |
 | `AVCSynthetic` | Builds synthetic catalogs from the exported real schema. Used by tests and the benchmark only. |
 | `avc-bench` | Seeds synthetic catalogs and measures latency. |
-| `AVCCoreTests`, `AVCAppTests` | Parity, filter, read-only, offline-storage, image cache, playback, model and in-process window tests. |
+| `AVCCoreTests`, `AVCAppTests` | Parity, filter, read-only, offline-storage, image cache, playback, selection, saved state, localisation, model and in-process window tests. |
 
 There are no third-party dependencies. `AVCCore` links the system `libsqlite3`
 through a small typed wrapper. The app needs one connection type and about a
@@ -131,6 +131,31 @@ before each query, and reads from a new clone when another process commits.
 - A file on a disconnected drive, a missing file and a video that cannot be played each show
   their own message over the stored thumbnail.
 
+## Selecting several files
+
+- ⌘A selects every file that matches the current view, including pages that are
+  not loaded yet. When the view changes, files it no longer lists leave the
+  selection.
+- The inspector shows the number of videos and photos, their total size and the
+  total duration. When the catalog has no duration for some of the videos, it
+  says how many are counted.
+- Reveal in Finder skips files on disconnected drives and files that are no
+  longer in their folders, and says how many it skipped. It asks first when the
+  files are in more than ten folders, because Finder opens a window for each.
+
+## Saved view and language
+
+- The section, filters, sort order, hidden files, panels and window frame are
+  kept in the app's own preferences, never in the catalog. The search text and
+  the selection are not kept. Each value is read separately, so a damaged one
+  falls back to its default, and a filter whose folder or person is gone is
+  dropped. A window that would open outside every screen is centred on the main
+  one.
+- The interface follows the language macOS picks for the app, not the catalog's
+  `ui_language`. `AVCCore` holds no interface texts. A test fails when a key is
+  missing or empty in either language, or is used in the code but not
+  translated.
+
 ## Offline and network storage
 
 A catalog often refers to files on a disconnected drive or a slow NAS.
@@ -153,7 +178,8 @@ Tests verify the first three with a recording file-system probe.
 | Hide unavailable files | Probes each folder | Mount table plus the stored `missing_at` |
 | Map | Sends all points, clusters in the renderer | Queries by viewport and clusters natively |
 | People page | Hidden when `faces_enabled` is off | Always listed |
-| Language | English and Polish | English |
+| Language | `ui_language` in the settings | The language macOS picks for the app: English or Polish |
+| Saved view | Window size and last folder | Also section, filters, sort order and panels |
 | Rating filter | None | Minimum star rating from the photo's EXIF data; leaves videos out |
 | Codec in the inspector | Not shown | Read from the video while it is previewed, because the catalog does not store it |
 
@@ -168,15 +194,15 @@ photos are left out when a place or GPS filter is active.
 Folders and facets, unified video and photo grid, full-text search, inspector,
 preview and playback, people, offline map, live refresh.
 
-To close the phase: Polish localisation, honouring `ui_language` and
-`faces_enabled`, a check on a real catalog and a real NAS, a VoiceOver pass, and
+To close the phase: honouring `ui_language` and `faces_enabled`, a check on a real catalog and a real NAS, a VoiceOver pass, and
 a macOS CI job.
 
 ### Phase 1 — fast browsing, then edits through the existing engine
 
 **Step 1, read-only (done).** Faster folder, tag, person and facet queries,
-photo originals and video playback in the window, combined filters, and work from
-the keyboard. This step writes nothing, so it needs no engine.
+photo originals and video playback in the window, combined filters, selecting
+several files, and work from the keyboard. This step writes nothing, so it needs
+no engine.
 
 **Step 2, edits (not started).**
 Tags, aliases, variant selection, hide and unhide, move to Trash, person names
@@ -244,10 +270,10 @@ behind each row is in
 - [x] Optional broad (prefix) matching
 - [x] Filters: folder, tag, year, place, person, media type, unavailable files
 - [x] Combining several filters, with a count for each and one reset
-- [~] Hidden files: `AVCCore` can list them, no UI yet
+- [x] Show hidden files, with their count
 - [x] Missing and offline files are marked
 - [ ] Hide, unhide and move to Trash — Phase 1
-- [ ] Select several files — Phase 1
+- [x] Select several files, with a summary and Reveal in Finder
 
 ### File details
 
@@ -262,7 +288,7 @@ behind each row is in
 
 - [x] Offline base map, clustering, pan and zoom
 - [x] Select a file from the map
-- [ ] List of files in a cluster that cannot be split further — Phase 0
+- [x] List of files in a cluster that cannot be split further
 - [ ] GPS backfill from a location timeline — Phase 1
 
 ### People
@@ -297,8 +323,8 @@ behind each row is in
 
 - [x] Three columns, keyboard navigation, light and dark appearance
 - [~] Menus: standard set plus reload and find
-- [ ] English and Polish interface — Phase 0
-- [ ] Window and folder state restored after relaunch — Phase 0
+- [x] English and Polish interface
+- [x] Window and folder state restored after relaunch
 - [ ] Update check — Phase 3
 - [ ] Signed and notarized DMG — Phase 3
 

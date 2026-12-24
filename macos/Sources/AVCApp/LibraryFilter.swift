@@ -1,12 +1,17 @@
 import AVCCore
 
-enum LibraryFilter: Hashable {
+enum LibraryFilter: Hashable, Codable {
     case folder(String)
     case tag(String)
     case year(String)
     case place(String)
     case person(String)
     case rating(Int)
+    case hidden
+
+    var isValid: Bool {
+        if case .rating(let minimum) = self { (1...5).contains(minimum) } else { true }
+    }
 
     var symbol: String {
         switch self {
@@ -16,6 +21,7 @@ enum LibraryFilter: Hashable {
         case .place: "mappin.and.ellipse"
         case .person: "person"
         case .rating: "star"
+        case .hidden: "eye.slash"
         }
     }
 
@@ -34,6 +40,7 @@ enum LibraryFilter: Hashable {
         case .place(let name): filters.place = name
         case .person(let personID): filters.people.append(personID)
         case .rating(let minimum): filters.minimumRating = minimum
+        case .hidden: filters.hidden = .only
         }
     }
 }

@@ -1,8 +1,8 @@
+import AppKit
 import AVCCore
-import Foundation
 import Observation
 
-enum LibrarySection: Hashable {
+enum LibrarySection: String, Hashable, Codable {
     case collection, people, map
 }
 
@@ -24,6 +24,7 @@ final class LibraryModel {
     private static let revisionPollInterval = Duration.seconds(2)
 
     let home: CatalogHome
+    let text: Localization
     let images: ImagePipeline
     let playback = PlaybackController()
     private(set) var phase = Phase.opening
@@ -35,7 +36,15 @@ final class LibraryModel {
     var media = MediaScope.all
     var sort: CollectionSort?
     var hidesUnavailable = false
-    var selection: MediaID?
+    var showsSidebar = true
+    var showsInspector = true
+    @ObservationIgnored private(set) var windowFrame: CGRect?
+    var picked = GridSelection() {
+        didSet { if picked != oldValue { revealed = nil } }
+    }
+    var totals: FileTotals?
+    var pendingReveal: RevealPlan?
+    var revealed: RevealPlan?
     var isPreviewing = false
 
     private(set) var items: [CollectionItem] = []
@@ -46,16 +55,57 @@ final class LibraryModel {
     private(set) var folders: [FolderNode] = []
     private(set) var people: [PersonSummary] = []
     private(set) var mapTotals: MapTotals?
+    private(set) var hiddenCount: Int?
     private(set) var filterCounts: [LibraryFilter: Int] = [:]
     private(set) var generation = 0
     private(set) var mountGeneration = 0
     private var loadedQuery: CollectionQuery?
     private var countedGeneration = 0
     private var isLoadingMore = false
+    private var checksRestoredFilters = false
+    private let store: SavedStateStore?
+    let showInFinder: ([URL]) -> Void
 
-    init(home: CatalogHome) {
+    init(
+        home: CatalogHome, text: Localization = .system, store: SavedStateStore? = nil,
+        showInFinder: @escaping ([URL]) -> Void = NSWorkspace.shared.activateFileViewerSelecting
+    ) {
         self.home = home
+        self.text = text
+        self.store = store
+        self.showInFinder = showInFinder
         images = ImagePipeline(home: home)
+        if let store { restore(store.load()) }
+    }
+
+    var savedState: SavedState {
+        var state = SavedState()
+        (state.section, state.filters) = (section, filters)
+        (state.media, state.sort) = (media, sort)
+        (state.isBroadSearch, state.hidesUnavailable) = (isBroadSearch, hidesUnavailable)
+        (state.showsSidebar, state.showsInspector) = (showsSidebar, showsInspector)
+        state.windowFrame = windowFrame
+        return state
+    }
+
+    private func restore(_ state: SavedState) {
+        state.filters.forEach(add)
+        section = state.section
+        if section != .collection { filters = [] }
+        (media, sort) = (state.media, state.sort)
+        (isBroadSearch, hidesUnavailable) = (state.isBroadSearch, state.hidesUnavailable)
+        (showsSidebar, showsInspector) = (state.showsSidebar, state.showsInspector)
+        windowFrame = state.windowFrame
+        checksRestoredFilters = true
+    }
+
+    func saveState() {
+        store?.save(savedState)
+    }
+
+    func windowMoved(to frame: CGRect) {
+        windowFrame = frame
+        saveState()
     }
 
     var library: CatalogLibrary? {
@@ -75,6 +125,16 @@ final class LibraryModel {
         return query
     }
 
+    var selection: MediaID? {
+        get { picked.primary }
+        set { picked = GridSelection(newValue) }
+    }
+
+    var showsHidden: Bool {
+        get { filters.contains(.hidden) }
+        set { newValue ? add(.hidden) : remove(.hidden) }
+    }
+
     var isNarrowed: Bool { !filters.isEmpty || !searchText.isEmpty || media != .all || hidesUnavailable }
 
     var sidebarSelection: Set<SidebarItem> {
@@ -84,20 +144,21 @@ final class LibraryModel {
 
     var title: String {
         switch section {
-        case .people: "People"
-        case .map: "Map"
-        case .collection: filters.isEmpty ? "Library" : filters.map(label).joined(separator: " · ")
+        case .people: text("People")
+        case .map: text("Map")
+        case .collection: filters.isEmpty ? text("Library") : filters.map(label).joined(separator: " · ")
         }
     }
 
     func label(for filter: LibraryFilter) -> String {
         switch filter {
-        case .folder(let folderID): facets?.folders.first { $0.folderId == folderID }?.displayName ?? "Folder"
+        case .folder(let folderID): facets?.folders.first { $0.folderId == folderID }?.displayName ?? text("Folder")
         case .tag(let name): "#" + name
         case .year(let year): year
         case .place(let name): name
-        case .person(let personID): people.first { $0.personID == personID }?.label ?? "Person"
-        case .rating(let minimum): minimum == 5 ? "5 stars" : "\(minimum)+ stars"
+        case .person(let personID): people.first { $0.personID == personID }.map { text.label(for: $0) } ?? text("Person")
+        case .rating(let minimum): minimum == 5 ? text("5 stars") : text("\(minimum)+ stars")
+        case .hidden: text("Hidden Files")
         }
     }
 
@@ -151,7 +212,7 @@ final class LibraryModel {
             phase = .ready(try await CatalogLibrary(home: home, mounts: MountMonitor.shared.current))
             generation += 1
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(text.description(of: error))
         }
     }
 
@@ -161,13 +222,36 @@ final class LibraryModel {
             async let facets = library.facets()
             async let people = library.people()
             async let totals = library.mapTotals()
+            async let hidden = library.count(Self.hiddenFiles)
             let loaded = try await facets
             self.facets = loaded
             folders = FolderNode.tree(from: loaded.folders)
             self.people = try await people
             mapTotals = try await totals
+            hiddenCount = try await hidden
+            dropVanishedFilters(in: loaded)
         } catch {
             report(error)
+        }
+    }
+
+    private static var hiddenFiles: CollectionQuery {
+        var query = CollectionQuery()
+        query.filters.hidden = .only
+        return query
+    }
+
+    private func dropVanishedFilters(in facets: LibraryFacets) {
+        guard checksRestoredFilters else { return }
+        checksRestoredFilters = false
+        let folderIDs = Set(facets.folders.map(\.folderId))
+        let personIDs = Set(people.map(\.personID))
+        filters.removeAll { filter in
+            switch filter {
+            case .folder(let folderID): !folderIDs.contains(folderID)
+            case .person(let personID): !personIDs.contains(personID)
+            default: false
+            }
         }
     }
 
@@ -183,8 +267,7 @@ final class LibraryModel {
             page = first
             items = first.items
             message = nil
-            if let selection, !items.contains(where: { $0.id == selection }) { self.selection = nil }
-            if selection == nil { isPreviewing = false }
+            try await dropUnlistedSelection(in: library, matching: requested)
             try await countFilters(in: library)
         } catch {
             guard !Task.isCancelled else { return }
@@ -193,6 +276,19 @@ final class LibraryModel {
             loadedQuery = nil
             report(error)
         }
+    }
+
+    private func dropUnlistedSelection(in library: CatalogLibrary, matching query: CollectionQuery) async throws {
+        if picked.isMultiple {
+            let listed = Set(try await library.identifiers(matching: query))
+            try Task.checkCancellation()
+            let previewed = selection
+            picked.keep(only: listed, in: items.map(\.id))
+            if selection != previewed { isPreviewing = false }
+        } else if let selection, !items.contains(where: { $0.id == selection }) {
+            self.selection = nil
+        }
+        if selection == nil { isPreviewing = false }
     }
 
     private func countFilters(in library: CatalogLibrary) async throws {
@@ -246,13 +342,14 @@ final class LibraryModel {
         }
     }
 
-    func moveSelection(by offset: Int) {
+    func moveSelection(by offset: Int, extending: Bool = false) {
         guard !items.isEmpty else { return }
         guard let index = selectedIndex else {
             selection = items[0].id
             return
         }
-        selection = items[min(max(index + offset, 0), items.count - 1)].id
+        let target = items[min(max(index + offset, 0), items.count - 1)].id
+        if extending { extendSelection(to: target) } else { selection = target }
     }
 
     func pressSpace() -> Bool {
@@ -278,6 +375,8 @@ final class LibraryModel {
     func pressEscape() -> Bool {
         if isPreviewing {
             isPreviewing = false
+        } else if picked.isMultiple {
+            selection = nil
         } else if !searchText.isEmpty {
             searchText = ""
         } else if selection != nil {
@@ -299,16 +398,8 @@ final class LibraryModel {
 
     var selectedIndex: Int? { items.firstIndex { $0.id == selection } }
 
-    private func report(_ error: any Error) {
+    func report(_ error: any Error) {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
-        message = error.localizedDescription
+        message = text.description(of: error)
     }
-}
-
-extension PersonSummary {
-    var label: String { displayName ?? "Person \(fallbackIndex + 1)" }
-}
-
-extension FilePerson {
-    var label: String { displayName ?? "Person \(fallbackIndex + 1)" }
 }

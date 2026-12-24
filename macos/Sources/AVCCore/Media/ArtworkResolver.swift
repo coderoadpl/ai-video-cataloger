@@ -43,7 +43,7 @@ public struct ArtworkResolver: Sendable {
     }
 
     public func original(of artwork: ArtworkReference) -> OriginalAvailability {
-        availability(ofPath: artwork.originalPath)
+        original(atPath: artwork.originalPath)
     }
 
     public func originalPath(for artwork: ArtworkReference) -> String? {
@@ -55,10 +55,10 @@ public struct ArtworkResolver: Sendable {
     }
 
     private func readablePath(_ path: String) -> String? {
-        if case .available(let path) = availability(ofPath: path) { path } else { nil }
+        if case .available(let path) = original(atPath: path) { path } else { nil }
     }
 
-    private func availability(ofPath path: String) -> OriginalAvailability {
+    public func original(atPath path: String) -> OriginalAvailability {
         switch mounts().state(ofPath: path) {
         case .local: fileExists(path) ? .available(path: path) : .missing
         case .remote: .available(path: path)

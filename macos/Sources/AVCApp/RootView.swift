@@ -17,11 +17,16 @@ struct RootView: View {
         let generation: Int
     }
 
+    private struct TotalsKey: Hashable {
+        let ids: Set<MediaID>
+        let generation: Int
+    }
+
     private static let workspace = NSWorkspace.shared.notificationCenter
     private static let typingPause = Duration.milliseconds(90)
 
     @Bindable var model: LibraryModel
-    @State private var showsInspector = true
+    private var text: Localization { model.text }
 
     var body: some View {
         content
@@ -33,7 +38,11 @@ struct RootView: View {
                 await model.reloadCollection()
             }
             .task(id: DetailKey(selection: model.selection, generation: model.generation)) { await model.loadDetail() }
+            .task(id: TotalsKey(ids: model.picked.ids, generation: model.generation)) { await model.loadTotals() }
             .task(id: model.library.map(ObjectIdentifier.init)) { await model.followChanges() }
+            .onChange(of: model.savedState) { model.saveState() }
+            .background { WindowFrameKeeper(frame: model.windowFrame, onChange: model.windowMoved) }
+            .environment(\.locale, text.locale)
             .onReceive(Self.workspace.publisher(for: NSWorkspace.willUnmountNotification)) { notification in
                 if let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL { model.volumeWillUnmount(volume) }
             }
@@ -44,14 +53,14 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .opening:
-            ProgressView("Opening catalog…")
+            ProgressView(text("Opening catalog…"))
         case .failed(let reason):
             ContentUnavailableView {
-                Label("Catalog Unavailable", systemImage: "externaldrive.badge.exclamationmark")
+                Label(text("Catalog Unavailable"), systemImage: "externaldrive.badge.exclamationmark")
             } description: {
                 Text(reason)
             } actions: {
-                Button("Try Again") { Task { await model.open() } }
+                Button(text("Try Again")) { Task { await model.open() } }
             }
         case .ready(let library):
             browser(library)
@@ -59,7 +68,7 @@ struct RootView: View {
     }
 
     private func browser(_ library: CatalogLibrary) -> some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: sidebarVisibility) {
             SidebarView(model: model)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
         } detail: {
@@ -76,16 +85,20 @@ struct RootView: View {
                     PreviewView(model: model, artwork: item.artwork, title: item.title)
                 }
             }
-            .inspector(isPresented: $showsInspector) {
+            .inspector(isPresented: $model.showsInspector) {
                 InspectorView(model: model)
                     .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Inspector", systemImage: "sidebar.trailing") { showsInspector.toggle() }
+                    Button(text("Inspector"), systemImage: "sidebar.trailing") { model.showsInspector.toggle() }
                 }
             }
         }
+    }
+
+    private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding { model.showsSidebar ? .all : .detailOnly } set: { model.showsSidebar = $0 != .detailOnly }
     }
 
     private var previewedArtwork: (artwork: ArtworkReference, title: String)? {

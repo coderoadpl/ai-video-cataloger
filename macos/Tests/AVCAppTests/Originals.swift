@@ -78,7 +78,7 @@ enum Originals {
         }
     }
 
-    private static func execute(_ updates: [(database: String, sql: String)]) throws {
+    static func execute(_ updates: [(database: String, sql: String)]) throws {
         for (database, sql) in updates {
             var writer: OpaquePointer?
             defer { sqlite3_close_v2(writer) }

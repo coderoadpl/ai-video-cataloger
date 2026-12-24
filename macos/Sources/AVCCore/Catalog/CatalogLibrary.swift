@@ -35,33 +35,53 @@ public final class CatalogLibrary: Sendable {
     }
 
     public func page(_ query: CollectionQuery, after cursor: CollectionCursor? = nil) async throws -> CollectionPage {
-        let sort = query.resolvedSort
-        guard sort != .relevance || query.text != nil else { throw CatalogError.relevanceRequiresQuery }
+        let request = try await request(for: query)
         let cursor = cursor ?? CollectionCursor()
-        let search = try query.text.map(ParsedSearch.init)
-        let offline = query.filters.hideUnavailable ? try await offlineFolderIDs() : []
-
-        func request(_ filters: CollectionFilters, _ position: SourcePosition, photoFingerprints: [String]?) -> SourceRequest {
-            SourceRequest(
-                search: search, broad: query.broad, filters: filters, excludedFolderIDs: offline,
-                photoFingerprints: photoFingerprints, sort: sort, limit: query.limit, position: position
-            )
-        }
-
-        let videoRequest = request(query.filters, cursor.video, photoFingerprints: nil)
+        let videoRequest = request.at(cursor.video)
         async let videoPage = query.filters.supportsVideos
             ? videos.page(query.media.includesVideos ? videoRequest : videoRequest.countingOnly())
             : SourcePage()
 
         var photoPage = SourcePage()
         if let photos, query.filters.supportsPhotos {
-            let filters = try await photoFilters(query.filters)
-            let people = query.filters.people
-            let fingerprints = people.isEmpty ? nil : try await backgroundVideos.photoFingerprints(forPeople: people)
-            let photoRequest = request(filters, cursor.photo, photoFingerprints: fingerprints)
+            let photoRequest = try await photoRequest(from: request).at(cursor.photo)
             photoPage = try await photos.page(query.media.includesPhotos ? photoRequest : photoRequest.countingOnly())
         }
-        return Self.assemble(query, sort: sort, cursor: cursor, videoPage: try await videoPage, photoPage: photoPage)
+        return Self.assemble(query, sort: request.sort, cursor: cursor, videoPage: try await videoPage, photoPage: photoPage)
+    }
+
+    public func identifiers(matching query: CollectionQuery) async throws -> [MediaID] {
+        let request = try await request(for: query)
+        async let videoFingerprints = query.media.includesVideos && query.filters.supportsVideos
+            ? backgroundVideos.fingerprints(matching: request)
+            : []
+        var photoFingerprints: [String] = []
+        if let backgroundPhotos, query.media.includesPhotos, query.filters.supportsPhotos {
+            photoFingerprints = try await backgroundPhotos.fingerprints(matching: photoRequest(from: request))
+        }
+        return try await videoFingerprints.map { MediaID(media: .video, fingerprint: $0) }
+            + photoFingerprints.map { MediaID(media: .photo, fingerprint: $0) }
+    }
+
+    private func request(for query: CollectionQuery) async throws -> SourceRequest {
+        let sort = query.resolvedSort
+        guard sort != .relevance || query.text != nil else { throw CatalogError.relevanceRequiresQuery }
+        return SourceRequest(
+            search: try query.text.map(ParsedSearch.init),
+            broad: query.broad,
+            filters: query.filters,
+            excludedFolderIDs: query.filters.hideUnavailable ? try await offlineFolderIDs() : [],
+            sort: sort,
+            limit: query.limit
+        )
+    }
+
+    private func photoRequest(from request: SourceRequest) async throws -> SourceRequest {
+        var request = request
+        let people = request.filters.people
+        request.filters = try await photoFilters(request.filters)
+        request.photoFingerprints = people.isEmpty ? nil : try await backgroundVideos.photoFingerprints(forPeople: people)
+        return request
     }
 
     private static func assemble(
@@ -150,6 +170,28 @@ public final class CatalogLibrary: Sendable {
         async let videoPoints = backgroundVideos.points(in: bounds)
         async let photoPoints = backgroundPhotos?.points(in: bounds)
         return MapClustering.cluster(try await videoPoints + (try await photoPoints ?? []), in: viewport)
+    }
+
+    public func mapFiles(in bounds: MapBounds) async throws -> [MapFile] {
+        async let videoFiles = backgroundVideos.files(in: bounds)
+        async let photoFiles = backgroundPhotos?.files(in: bounds)
+        return (try await videoFiles + (try await photoFiles ?? [])).sorted(by: MapFile.newestFirst)
+    }
+
+    public func totals(of ids: some Collection<MediaID> & Sendable) async throws -> FileTotals {
+        async let videoTotals = backgroundVideos.totals(of: Self.fingerprints(ids, .video))
+        async let photoTotals = backgroundPhotos?.totals(of: Self.fingerprints(ids, .photo))
+        return try await videoTotals + (try await photoTotals ?? FileTotals())
+    }
+
+    public func originals(of ids: some Collection<MediaID> & Sendable) async throws -> [OriginalFile] {
+        async let videoFiles = backgroundVideos.originals(of: Self.fingerprints(ids, .video))
+        async let photoFiles = backgroundPhotos?.originals(of: Self.fingerprints(ids, .photo))
+        return try await videoFiles + (try await photoFiles ?? [])
+    }
+
+    private static func fingerprints(_ ids: some Collection<MediaID>, _ media: MediaKind) -> [String] {
+        ids.filter { $0.media == media }.map(\.fingerprint)
     }
 
     public func mapPoints() async throws -> [MapPoint] {

@@ -3,13 +3,14 @@ import SwiftUI
 
 struct FilterBar: View {
     @Bindable var model: LibraryModel
+    private var text: Localization { model.text }
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("Media", selection: $model.media) {
-                Text(label("All", \.allMatches)).tag(MediaScope.all)
-                Text(label("Videos", \.videoMatches)).tag(MediaScope.video)
-                Text(label("Photos", \.photoMatches)).tag(MediaScope.photo)
+            Picker(text("Media"), selection: $model.media) {
+                Text(label(text("All"), \.allMatches)).tag(MediaScope.all)
+                Text(label(text("Videos"), \.videoMatches)).tag(MediaScope.video)
+                Text(label(text("Photos"), \.photoMatches)).tag(MediaScope.photo)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -21,8 +22,8 @@ struct FilterBar: View {
             }
             .scrollIndicators(.never)
             if model.isNarrowed {
-                Button("Reset") { model.reset() }
-                    .help("Show the whole library")
+                Button(text("Reset")) { model.reset() }
+                    .help(text("Show the whole library"))
             }
         }
         .controlSize(.small)
@@ -34,7 +35,7 @@ struct FilterBar: View {
     }
 
     private func label(_ title: String, _ matches: KeyPath<CollectionPage, Int>) -> String {
-        model.page.map { "\(title)  \($0[keyPath: matches].formatted())" } ?? title
+        model.page.map { "\(title)  \(text.number($0[keyPath: matches]))" } ?? title
     }
 
     private func chip(_ filter: LibraryFilter) -> some View {
@@ -44,15 +45,15 @@ struct FilterBar: View {
                 Image(systemName: filter.symbol).foregroundStyle(.secondary)
                 Text(name)
                 if let count = model.filterCounts[filter] {
-                    Text(count.formatted()).foregroundStyle(.secondary)
+                    Text(text.number(count)).foregroundStyle(.secondary)
                 }
                 Image(systemName: "xmark").imageScale(.small).foregroundStyle(.secondary)
             }
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.capsule)
-        .help("Remove this filter")
-        .accessibilityLabel("Remove filter \(name)")
+        .help(text("Remove this filter"))
+        .accessibilityLabel(text("Remove filter \(name)"))
     }
 }
 

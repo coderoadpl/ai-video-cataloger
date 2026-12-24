@@ -31,7 +31,7 @@ struct MediaCell: View {
     private var badges: some View {
         HStack(spacing: 4) {
             if item.isMissing { Image(systemName: "questionmark.folder") }
-            if item.variantCount > 1 { Label("\(item.variantCount)", systemImage: "square.stack") }
+            if item.variantCount > 1 { Label(item.variantCount.formatted(), systemImage: "square.stack") }
             if item.media == .video { Image(systemName: "video.fill") }
         }
         .font(.caption2)

@@ -21,6 +21,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - `landing/scripts/verify-download.mjs` verifies that the public DMG download URL resolves during CI builds (`CI=true` or `VERIFY_DOWNLOAD=1`) before deploying the website.
 - `macos/` contains a prototype native macOS app (SwiftUI) that browses an existing catalog read-only: folders, facets, search, previews, people and an offline map. It is built from source with SwiftPM and is not part of the released DMG.
 - The native macOS prototype plays videos and shows photo originals in its window, combines folder, tag, year, place, person and rating filters as removable chips with counts, works from the keyboard, and answers folder, tag, person and facet queries on a 65,000-file library faster than before; it still only reads the catalog.
+- The native macOS prototype speaks English and Polish, reopens with the last view, filters and window frame, shows hidden files, lists the files of a map cluster that cannot be split further, and selects several files at once with a summary and a combined Reveal in Finder; it still only reads the catalog.
 
 ### Changed
 

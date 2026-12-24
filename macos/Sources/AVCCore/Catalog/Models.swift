@@ -78,6 +78,8 @@ public enum ArtworkReference: Sendable, Hashable {
 }
 
 public struct MediaVariant: Sendable, Hashable, Identifiable {
+    public static let legacyConfigID = "legacy"
+
     public let configID: String
     public let label: String
     public let finalName: String?
@@ -133,6 +135,29 @@ public struct MediaDetail: Sendable, Hashable, Identifiable {
     public let artwork: ArtworkReference
 
     public var selectedVariant: MediaVariant? { variants.first(where: \.isSelected) ?? variants.first }
+}
+
+public struct FileTotals: Sendable, Hashable {
+    public var files = 0
+    public var bytes = 0
+    public var durationSeconds = 0.0
+    public var filesWithDuration = 0
+
+    public init(files: Int = 0, bytes: Int = 0, durationSeconds: Double = 0, filesWithDuration: Int = 0) {
+        self.files = files
+        self.bytes = bytes
+        self.durationSeconds = durationSeconds
+        self.filesWithDuration = filesWithDuration
+    }
+
+    static func + (left: FileTotals, right: FileTotals) -> FileTotals {
+        FileTotals(
+            files: left.files + right.files,
+            bytes: left.bytes + right.bytes,
+            durationSeconds: left.durationSeconds + right.durationSeconds,
+            filesWithDuration: left.filesWithDuration + right.filesWithDuration
+        )
+    }
 }
 
 public struct PersonSummary: Sendable, Hashable, Identifiable {

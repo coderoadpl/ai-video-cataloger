@@ -17,6 +17,10 @@ struct ReadOnlyGuaranteeTests {
         _ = try await library.facets()
         _ = try await library.people()
         _ = try await library.mapSnapshot(in: MapViewport(width: 800, height: 600))
+        _ = try await library.mapFiles(in: MapBounds(south: -90, west: -180, north: 90, east: 180))
+        let everything = try await library.identifiers(matching: CollectionQuery())
+        _ = try await library.totals(of: everything)
+        _ = try await library.originals(of: everything)
         _ = try await library.revision()
     }
 

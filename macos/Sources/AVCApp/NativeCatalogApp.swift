@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct NativeCatalogApp: App {
     @NSApplicationDelegateAdaptor(ApplicationDelegate.self) private var delegate
-    @State private var model = LibraryModel(home: CatalogHome.resolve())
+    @State private var model = LibraryModel(home: CatalogHome.resolve(), store: SavedStateStore(defaults: .standard))
 
     var body: some Scene {
         Window("AI Video Cataloger Native", id: "library") {
@@ -12,11 +12,12 @@ struct NativeCatalogApp: App {
                 .frame(minWidth: 960, minHeight: 600)
         }
         .defaultSize(width: 1440, height: 900)
+        .restorationBehavior(.disabled)
         .commands {
             SidebarCommands()
             InspectorCommands()
             CommandGroup(after: .toolbar) {
-                Button("Reload Catalog") { Task { await model.open() } }
+                Button(model.text("Reload Catalog")) { Task { await model.open() } }
                     .keyboardShortcut("r")
             }
         }

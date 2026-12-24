@@ -8,6 +8,7 @@ let strict: [SwiftSetting] = [
 
 let package = Package(
     name: "AVCNative",
+    defaultLocalization: "en",
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "AVCCore", targets: ["AVCCore"]),
@@ -25,7 +26,11 @@ let package = Package(
         .executableTarget(
             name: "AVCApp",
             dependencies: ["AVCCore"],
-            resources: [.copy("Resources/land-110m.json")],
+            resources: [
+                .copy("Resources/land-110m.json"),
+                .process("Resources/en.lproj"),
+                .process("Resources/pl.lproj"),
+            ],
             swiftSettings: strict
         ),
         .executableTarget(name: "avc-bench", dependencies: ["AVCCore", "AVCSynthetic"], swiftSettings: strict),

@@ -12,9 +12,13 @@ final class HostedApp {
 
     let model: LibraryModel
     let window: NSWindow
+    let finder: FinderSpy
     private let homeDirectory: URL
 
-    init(size: CGSize = CGSize(width: 1440, height: 900), realOriginals: Int = 0) async throws {
+    init(
+        size: CGSize = CGSize(width: 1440, height: 900), realOriginals: Int = 0, language: String = "en", store: SavedStateStore? = nil,
+        prepare: (CatalogHome) throws -> Void = { _ in }
+    ) async throws {
         homeDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-app-\(UUID().uuidString)")
         let home = CatalogHome(homeDirectory: homeDirectory.path)
         try SyntheticCatalog.create(in: home, profile: .small)
@@ -22,7 +26,10 @@ final class HostedApp {
             try await Originals.create(for: home, in: homeDirectory.appendingPathComponent("originals"), files: realOriginals)
         }
         _ = try await SyntheticArtwork.create(in: home, files: 60)
-        model = LibraryModel(home: home)
+        try prepare(home)
+        let finder = FinderSpy()
+        self.finder = finder
+        model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
         NSApplication.shared.setActivationPolicy(.accessory)
         window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size),
@@ -51,13 +58,21 @@ final class HostedApp {
         }
     }
 
-    var playerView: AVPlayerView? {
+    var playerView: AVPlayerView? { Self.first(AVPlayerView.self, in: window) }
+
+    static func first<View: NSView>(_ type: View.Type, in window: NSWindow) -> View? {
         var views = [window.contentView].compactMap(\.self)
         while let view = views.popLast() {
-            if let player = view as? AVPlayerView { return player }
+            if let match = view as? View { return match }
             views += view.subviews
         }
         return nil
+    }
+
+    func perform(_ action: Selector) {
+        var responder = window.firstResponder
+        while let candidate = responder, !candidate.responds(to: action) { responder = candidate.nextResponder }
+        #expect(NSApp.sendAction(action, to: responder, from: nil))
     }
 
     func select(_ media: MediaKind) throws {
@@ -73,14 +88,27 @@ final class HostedApp {
         #expect(window.performKeyEquivalent(with: event))
     }
 
-    func press(_ keyCode: UInt16, _ characters: String) throws {
+    func press(_ keyCode: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) throws {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             let event = try #require(NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
             ))
             window.sendEvent(event)
+        }
+    }
+
+    func click(_ point: CGPoint, modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1) throws {
+        let location = CGPoint(x: point.x, y: try #require(window.contentView).bounds.height - point.y)
+        for click in 1...clicks {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: click, pressure: 1
+                ))
+                window.sendEvent(event)
+            }
         }
     }
 
@@ -99,7 +127,7 @@ final class HostedApp {
         try await snapshot(name, of: panelWindow)
     }
 
-    private func snapshot(_ name: String, of window: NSWindow) async throws {
+    func snapshot(_ name: String, of window: NSWindow) async throws {
         guard let directory = ProcessInfo.processInfo.environment[Self.snapshotDirectoryKey] else { return }
         try await Task.sleep(for: .seconds(1))
         let content = try #require(window.contentView)
@@ -109,6 +137,11 @@ final class HostedApp {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
     }
+}
+
+@MainActor
+final class FinderSpy {
+    var shown: [[URL]] = []
 }
 
 struct Timeout: Error, CustomStringConvertible {

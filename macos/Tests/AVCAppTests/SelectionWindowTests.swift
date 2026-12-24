@@ -1,0 +1,132 @@
+import AppKit
+import AVCCore
+import SwiftUI
+import Testing
+@testable import AVCApp
+
+@MainActor
+@Suite(.serialized)
+struct SelectionWindowTests {
+    private static let gridLeft = 250.0
+    private static let toolbarHeight = 52.0
+
+    private func cells(in app: HostedApp) throws -> [CGPoint] {
+        let content = try #require(app.window.contentView)
+        return (0..<3).map { CGPoint(x: Self.gridLeft + 110 + Double($0) * 190, y: content.bounds.height * 0.25) }
+    }
+
+    @Test func clicksWithCommandAndShiftSelectSeveralFiles() async throws {
+        let app = try await HostedApp(realOriginals: 3)
+        defer { app.close() }
+        let model = app.model
+        let points = try cells(in: app)
+
+        try app.click(points[0])
+        try await app.waitUntil("a click selects one file") { model.picked.ids.count == 1 }
+        let first = try #require(model.selectedIndex)
+        try app.click(points[2], modifiers: .command)
+        try await app.waitUntil("⌘-click adds a file") { model.picked.ids.count == 2 }
+        #expect(model.selectedIndex == first + 2)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        try app.click(points[2], modifiers: .command)
+        try await app.waitUntil("⌘-click removes it again") { model.picked.ids.count == 1 }
+        try app.click(points[0])
+        try app.click(points[1], modifiers: .shift)
+        try await app.waitUntil("⇧-click selects the range") { model.picked.ids.count == 2 }
+        try app.press(124, "\u{F703}", modifiers: .shift)
+        try await app.waitUntil("⇧→ extends the range") { model.picked.ids.count == 3 }
+
+        app.perform(#selector(NSResponder.selectAll(_:)))
+        try await app.waitUntil("⌘A selects every match") { model.picked.ids.count == model.page?.total && model.totals?.files == model.page?.total }
+        try await app.snapshot("selection")
+        try await app.snapshot("selection-summary", of: InspectorView(model: model), width: 340)
+
+        try app.press(53, "\u{1B}")
+        #expect(model.picked.ids.isEmpty)
+        try app.click(points[1], clicks: 2)
+        try await app.waitUntil("a double click opens the preview") { model.isPreviewing }
+    }
+
+    @Test func aClusterThatCannotSplitListsItsFiles() async throws {
+        let app = try await HostedApp(prepare: { home in
+            try Originals.execute([("files", home.catalogDatabase), ("photos", home.photosDatabase)].map { table, database in
+                (database, "UPDATE \(table) SET gps_lat = 50.0614, gps_lon = 19.9366 WHERE gps_lat IS NOT NULL")
+            })
+        })
+        defer { app.close() }
+        let model = app.model
+        let popover = { NSApp.windows.first { $0 !== app.window && $0.isVisible && $0.parent === app.window } }
+        model.showsInspector = false
+        model.show(.map)
+        try await app.waitUntil("map totals load") { model.mapTotals != nil }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(popover() == nil)
+
+        let area = try #require(app.window.contentView).bounds.size
+        try app.click(CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2))
+        try await app.waitUntil("the list of files opens") { popover() != nil }
+        #expect(model.selection == nil)
+        let list = try #require(popover())
+        try await app.waitUntil("every file is listed") {
+            HostedApp.first(NSTableView.self, in: list)?.numberOfRows == model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos }
+        }
+        try await app.snapshot("map-cluster", of: list)
+
+        try #require(HostedApp.first(NSTableView.self, in: list)).selectRowIndexes([2], byExtendingSelection: false)
+        try await app.waitUntil("the inspector shows the chosen file") { model.selection != nil && model.detail?.id == model.selection }
+    }
+
+    @Test func hiddenFilesShowTheirChipAndCount() async throws {
+        let app = try await HostedApp()
+        defer { app.close() }
+        let model = app.model
+        model.showsHidden = true
+        try await app.waitUntil("only hidden files are listed") { model.page?.total == model.hiddenCount && model.filterCounts[.hidden] != nil }
+        try await app.snapshot("hidden")
+        try await app.snapshot("hidden-sidebar", of: SidebarView(model: model).listStyle(.inset), width: 260)
+    }
+
+    @Test func polishTextsFitTheWindow() async throws {
+        let app = try await HostedApp(language: "pl")
+        defer { app.close() }
+        let model = app.model
+        #expect(model.title == "Kolekcja")
+        try app.press(124, "\u{F703}")
+        try await app.waitUntil("the inspector shows the selection") { model.detail?.id == model.selection }
+        try await app.snapshot("polish-library")
+        try await app.snapshot("polish-inspector", of: InspectorView(model: model), width: 340)
+        try await app.snapshot("polish-sidebar", of: SidebarView(model: model).listStyle(.inset), width: 260)
+        model.showsHidden = true
+        model.add(.rating(3))
+        await model.selectAll()
+        try await app.waitUntil("the filters apply") { model.filterCounts.count == 2 }
+        try await app.snapshot("polish-filters")
+        model.reset()
+        try await app.waitUntil("everything is listed") { model.page.map { $0.videoMatches > 0 } ?? false }
+        await model.selectAll()
+        try await app.waitUntil("the totals load") { model.totals?.files == model.picked.ids.count }
+        try await app.snapshot("polish-selection", of: InspectorView(model: model), width: 260)
+        model.show(.map)
+        try await app.waitUntil("map totals load") { model.mapTotals != nil }
+        try await app.snapshot("polish-map")
+    }
+
+    @Test func theWindowOpensWhereItWasLeft() async throws {
+        let scratch = try ScratchDirectory()
+        defer { withExtendedLifetime(scratch) {} }
+        let screen = try #require(NSScreen.main?.visibleFrame)
+        var state = SavedState()
+        state.windowFrame = CGRect(x: screen.minX + 20, y: screen.minY + 20, width: 980, height: 620)
+        (state.showsInspector, state.media) = (false, .photo)
+        let store = try SavedStateStore(in: scratch)
+        store.save(state)
+
+        let app = try await HostedApp(store: store)
+        defer { app.close() }
+        app.window.setFrameOrigin(CGPoint(x: screen.minX + 30, y: screen.minY + 25))
+        #expect(store.load().windowFrame?.origin == app.window.frame.origin)
+        #expect(app.model.items.allSatisfy { $0.media == .photo } && !app.model.showsInspector)
+        app.model.show(.map)
+        try await app.waitUntil("the change is saved") { store.load().section == .map }
+    }
+}
