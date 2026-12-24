@@ -47,6 +47,21 @@ struct SourcePager {
         return try orderedMatchPage(request, conditions, match: match)
     }
 
+    func fingerprints(_ conditions: SQLConditions, match: String?) throws -> [String] {
+        let select = "SELECT \(dialect.alias).fingerprint"
+        let required = [dialect.requiredClause].compactMap(\.self)
+        guard let match else {
+            return try reader.query(
+                "\(select) FROM \(dialect.table) \(dialect.alias) \(dialect.joins) \(conditions.whereClause(prefixedBy: required))",
+                conditions.parameters
+            ) { $0.string(0) }
+        }
+        return try reader.query(
+            "\(select) \(dialect.matchedFrom) \(conditions.whereClause(prefixedBy: ["\(dialect.searchIndex) MATCH $match"] + required))",
+            conditions.parameters(adding: ["$match": .text(match)])
+        ) { $0.string(0) }
+    }
+
     private func unmatchedPage(_ request: SourceRequest, _ conditions: SQLConditions) throws -> SourcePage {
         let leading = [dialect.requiredClause].compactMap(\.self)
         let needsDocument = request.sort == .nameAscending && dialect.displayName.contains("sd.")

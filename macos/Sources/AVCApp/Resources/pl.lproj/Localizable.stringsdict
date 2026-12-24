@@ -1,0 +1,226 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>%lld files</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>%lld plik</string>
+            <key>few</key>
+            <string>%lld pliki</string>
+            <key>many</key>
+            <string>%lld plików</string>
+            <key>other</key>
+            <string>%lld plików</string>
+        </dict>
+    </dict>
+    <key>%lld items</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>%lld plik</string>
+            <key>few</key>
+            <string>%lld pliki</string>
+            <key>many</key>
+            <string>%lld plików</string>
+            <key>other</key>
+            <string>%lld plików</string>
+        </dict>
+    </dict>
+    <key>%lld videos</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>%lld film</string>
+            <key>few</key>
+            <string>%lld filmy</string>
+            <key>many</key>
+            <string>%lld filmów</string>
+            <key>other</key>
+            <string>%lld filmów</string>
+        </dict>
+    </dict>
+    <key>%lld photos</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>%lld zdjęcie</string>
+            <key>few</key>
+            <string>%lld zdjęcia</string>
+            <key>many</key>
+            <string>%lld zdjęć</string>
+            <key>other</key>
+            <string>%lld zdjęć</string>
+        </dict>
+    </dict>
+    <key>%lld files in view</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>%lld plik w widoku</string>
+            <key>few</key>
+            <string>%lld pliki w widoku</string>
+            <key>many</key>
+            <string>%lld plików w widoku</string>
+            <key>other</key>
+            <string>%lld plików w widoku</string>
+        </dict>
+    </dict>
+    <key>%lld files at this place</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>%lld plik w tym miejscu</string>
+            <key>few</key>
+            <string>%lld pliki w tym miejscu</string>
+            <key>many</key>
+            <string>%lld plików w tym miejscu</string>
+            <key>other</key>
+            <string>%lld plików w tym miejscu</string>
+        </dict>
+    </dict>
+    <key>%lld files selected</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>Zaznaczono %lld plik</string>
+            <key>few</key>
+            <string>Zaznaczono %lld pliki</string>
+            <key>many</key>
+            <string>Zaznaczono %lld plików</string>
+            <key>other</key>
+            <string>Zaznaczono %lld plików</string>
+        </dict>
+    </dict>
+    <key>%lld+ stars</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>co najmniej %lld gwiazdka</string>
+            <key>few</key>
+            <string>co najmniej %lld gwiazdki</string>
+            <key>many</key>
+            <string>co najmniej %lld gwiazdek</string>
+            <key>other</key>
+            <string>co najmniej %lld gwiazdek</string>
+        </dict>
+    </dict>
+    <key>Open %lld Finder windows?</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>Otworzyć %lld okno Findera?</string>
+            <key>few</key>
+            <string>Otworzyć %lld okna Findera?</string>
+            <key>many</key>
+            <string>Otworzyć %lld okien Findera?</string>
+            <key>other</key>
+            <string>Otworzyć %lld okien Findera?</string>
+        </dict>
+    </dict>
+    <key>Skipped %lld files on drives that are not connected</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>Pominięto %lld plik na niepodłączonym dysku</string>
+            <key>few</key>
+            <string>Pominięto %lld pliki na niepodłączonych dyskach</string>
+            <key>many</key>
+            <string>Pominięto %lld plików na niepodłączonych dyskach</string>
+            <key>other</key>
+            <string>Pominięto %lld plików na niepodłączonych dyskach</string>
+        </dict>
+    </dict>
+    <key>Skipped %lld files missing from their folders</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@count@</string>
+        <key>count</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>lld</string>
+            <key>one</key>
+            <string>Pominięto %lld plik, którego nie ma w folderze</string>
+            <key>few</key>
+            <string>Pominięto %lld pliki, których nie ma w folderach</string>
+            <key>many</key>
+            <string>Pominięto %lld plików, których nie ma w folderach</string>
+            <key>other</key>
+            <string>Pominięto %lld plików, których nie ma w folderach</string>
+        </dict>
+    </dict>
+</dict>
+</plist>

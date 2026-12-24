@@ -14,7 +14,7 @@ struct LibraryModelTests {
         scratch = try ScratchDirectory()
         let home = CatalogHome(homeDirectory: scratch.url.path)
         try SyntheticCatalog.create(in: home, profile: .small)
-        model = LibraryModel(home: home)
+        model = LibraryModel(home: home, text: Localization(language: "en"))
         await model.open()
         await model.loadOverview()
         await model.reloadCollection()

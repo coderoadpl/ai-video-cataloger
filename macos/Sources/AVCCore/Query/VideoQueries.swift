@@ -38,14 +38,22 @@ struct VideoQueries {
         TagExpansion(reader: reader, tagsTable: "tags", aliasesTable: "tag_aliases") { [$0] }
     }
 
+    private var pager: SourcePager { SourcePager(database: database, dialect: Self.dialect, item: Self.item) }
+
     func collectionPage(_ request: SourceRequest) throws -> SourcePage {
-        let match = try request.search.map { search in
+        try pager.page(request, conditions: conditions(for: request), match: match(for: request))
+    }
+
+    func fingerprints(matching request: SourceRequest) throws -> [String] {
+        try pager.fingerprints(conditions(for: request), match: match(for: request))
+    }
+
+    private func match(for request: SourceRequest) throws -> String? {
+        try request.search.map { search in
             search.matchExpression(
                 equivalents: try tagExpansion.equivalents(for: search.rankingTerms), broad: request.broad
             )
         }
-        return try SourcePager(database: database, dialect: Self.dialect, item: Self.item)
-            .page(request, conditions: conditions(for: request), match: match)
     }
 
     private func conditions(for request: SourceRequest) throws -> SQLConditions {
@@ -134,7 +142,7 @@ struct VideoQueries {
         )
     }
 
-    private static func folder(_ row: borrowing SQLiteRow, from column: Int32) -> FolderReference {
+    static func folder(_ row: borrowing SQLiteRow, from column: Int32) -> FolderReference {
         FolderReference(
             folderID: row.string(column),
             path: row.string(column + 1).precomposedStringWithCanonicalMapping,
@@ -293,7 +301,7 @@ struct VideoQueries {
     }
 
     private static func variantLabel(configID: String, analyzer: String?, model: String?) -> String {
-        if configID == "legacy" { return "settings partly unknown" }
+        if configID == MediaVariant.legacyConfigID { return "settings partly unknown" }
         let parts = [analyzer, model].compactMap(\.self).filter { !$0.isEmpty }
         return parts.isEmpty ? configID : parts.joined(separator: " / ")
     }

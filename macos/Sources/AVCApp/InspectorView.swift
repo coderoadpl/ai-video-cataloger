@@ -3,10 +3,13 @@ import SwiftUI
 
 struct InspectorView: View {
     let model: LibraryModel
+    private var text: Localization { model.text }
     @State private var shownVariant: String?
 
     var body: some View {
-        if model.selection != nil, let detail = model.detail {
+        if model.picked.isMultiple {
+            SelectionSummary(model: model)
+        } else if model.selection != nil, let detail = model.detail {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) { content(detail) }
                     .padding(14)
@@ -15,7 +18,9 @@ struct InspectorView: View {
             .textSelection(.enabled)
             .onChange(of: detail.id) { shownVariant = nil }
         } else {
-            ContentUnavailableView("No Selection", systemImage: "sidebar.trailing", description: Text("Select a file to see its analysis."))
+            ContentUnavailableView(
+                text("No Selection"), systemImage: "sidebar.trailing", description: Text(text("Select a file to see its analysis."))
+            )
         }
     }
 
@@ -29,8 +34,8 @@ struct InspectorView: View {
             if variant?.finalName != nil { Text(detail.fileName).font(.caption).foregroundStyle(.secondary) }
         }
         if detail.variants.count > 1 {
-            Picker("Analysis", selection: Binding(get: { variant?.configID }, set: { shownVariant = $0 })) {
-                ForEach(detail.variants) { Text($0.isSelected ? "\($0.label) (selected)" : $0.label).tag(String?.some($0.configID)) }
+            Picker(text("Analysis"), selection: Binding(get: { variant?.configID }, set: { shownVariant = $0 })) {
+                ForEach(detail.variants) { Text(label(for: $0)).tag(String?.some($0.configID)) }
             }
         }
         if let error = detail.analysisError {
@@ -38,37 +43,42 @@ struct InspectorView: View {
         }
         if let variant { analysis(variant) }
         if !detail.people.isEmpty {
-            LabeledSection("People") {
-                chips(detail.people.map { ($0.label, .person($0.personID)) })
+            LabeledSection(text("People")) {
+                chips(detail.people.map { (text.label(for: $0), .person($0.personID)) })
             }
         }
         if let folder = model.folder(containing: detail.artwork) {
-            LabeledSection("Folder") { chips([(folder.displayName, .folder(folder.folderId))]) }
+            LabeledSection(text("Folder")) { chips([(folder.displayName, .folder(folder.folderId))]) }
         }
-        LabeledSection("File") { MetadataGrid(rows: rows(detail, variant)) }
+        LabeledSection(text("File")) { MetadataGrid(rows: rows(detail, variant)) }
         fileActions(detail)
     }
 
     @ViewBuilder private func analysis(_ variant: MediaVariant) -> some View {
         Text(variant.description)
         if !variant.tags.isEmpty {
-            LabeledSection("Tags") { chips(variant.tags.map { ($0, .tag($0)) }) }
+            LabeledSection(text("Tags")) { chips(variant.tags.map { ($0, .tag($0)) }) }
         }
         if let scene = variant.scene, !scene.isEmpty {
-            LabeledSection("Scene") { Text(scene) }
+            LabeledSection(text("Scene")) { Text(scene) }
         }
         if let transcript = variant.transcript, !transcript.isEmpty {
-            DisclosureGroup("Transcript") {
+            DisclosureGroup(text("Transcript")) {
                 Text(transcript).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func label(for variant: MediaVariant) -> String {
+        let name = text.label(for: variant)
+        return variant.isSelected ? text("\(name) (selected)") : name
     }
 
     private func chips(_ entries: [(title: String, filter: LibraryFilter)]) -> some View {
         FlowLayout(spacing: 6) {
             ForEach(entries, id: \.filter) { entry in
                 Button(entry.title) { model.add(entry.filter) }
-                    .help("Add to the active filters")
+                    .help(text("Add to the active filters"))
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
@@ -79,49 +89,53 @@ struct InspectorView: View {
     @ViewBuilder private func fileActions(_ detail: MediaDetail) -> some View {
         let original = model.images.artwork.original(of: detail.artwork)
         let path: String? = if case .available(let path) = original { path } else { nil }
-        Button("Reveal in Finder", systemImage: "folder") {
-            if let path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+        Button(text("Reveal in Finder"), systemImage: "folder") {
+            if let path { model.showInFinder([URL(fileURLWithPath: path)]) }
         }
         .disabled(path == nil || detail.isMissing)
         if original == .volumeOffline {
-            Label("The drive with this file is not connected", systemImage: "externaldrive.badge.xmark")
+            Label(text("The drive with this file is not connected"), systemImage: "externaldrive.badge.xmark")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
 
     private func rows(_ detail: MediaDetail, _ variant: MediaVariant?) -> [(String, String)] {
         var rows: [(String, String?)] = [
-            ("Captured", detail.capturedAt.map { String($0.prefix(16)).replacingOccurrences(of: "T", with: " ") }),
-            ("Duration", detail.durationSeconds.map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) }),
-            ("Size", Int64(detail.size).formatted(.byteCount(style: .file))),
-            ("Place", detail.place?.label),
-            ("Position", detail.coordinate.map { String(format: "%.5f, %.5f", $0.latitude, $0.longitude) }),
+            (text("Captured"), detail.capturedAt?.captureDate),
+            (text("Duration"), detail.durationSeconds.map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) }),
+            (text("Size"), text.bytes(detail.size)),
+            (text("Place"), detail.place?.label),
+            (text("Position"), detail.coordinate.map { String(format: "%.5f, %.5f", $0.latitude, $0.longitude) }),
         ]
-        if let width = detail.width, let height = detail.height { rows.append(("Dimensions", "\(width) × \(height)")) }
-        if model.playback.url?.path == detail.artwork.originalPath { rows.append(("Codec", model.playback.codec)) }
-        if let camera = detail.camera { rows += Self.cameraRows(camera) }
-        rows.append(("Model", variant?.model))
-        rows.append(("Status", detail.isMissing ? "Missing from its folder" : nil))
-        rows.append(("Location", detail.artwork.originalPath))
+        if let width = detail.width, let height = detail.height { rows.append((text("Dimensions"), "\(width) × \(height)")) }
+        if model.playback.url?.path == detail.artwork.originalPath { rows.append((text("Codec"), model.playback.codec)) }
+        if let camera = detail.camera { rows += cameraRows(camera) }
+        rows.append((text("Model"), variant?.model))
+        let status = [
+            detail.isMissing ? text("Missing from its folder") : nil,
+            detail.isHidden ? text("Hidden") : nil,
+        ].compactMap(\.self).joined(separator: " · ")
+        rows.append((text("Status"), status.isEmpty ? nil : status))
+        rows.append((text("Location"), detail.artwork.originalPath))
         return rows.compactMap { row in row.1.map { (row.0, $0) } }
     }
 
-    private static func cameraRows(_ camera: CameraMetadata) -> [(String, String?)] {
+    private func cameraRows(_ camera: CameraMetadata) -> [(String, String?)] {
         let body = [camera.make, camera.model].compactMap(\.self).joined(separator: " ")
         let exposure = [
-            camera.fNumber.map { "ƒ/" + $0.formatted() },
-            camera.exposureTime.map { $0 > 0 && $0 < 1 ? "1/\(Int((1 / $0).rounded())) s" : "\($0.formatted()) s" },
+            camera.fNumber.map { "ƒ/" + $0.formatted(.number.locale(text.locale)) },
+            camera.exposureTime.map { $0 > 0 && $0 < 1 ? "1/\(Int((1 / $0).rounded())) s" : "\($0.formatted(.number.locale(text.locale))) s" },
             camera.iso.map { "ISO \($0)" },
         ].compactMap(\.self).joined(separator: " · ")
         let rating = camera.rating.flatMap { (1...5).contains($0) ? String(repeating: "★", count: $0) : nil }
         return [
-            ("Camera", body.isEmpty ? nil : body), ("Lens", camera.lens),
-            ("Exposure", exposure.isEmpty ? nil : exposure), ("Rating", rating),
+            (text("Camera"), body.isEmpty ? nil : body), (text("Lens"), camera.lens),
+            (text("Exposure"), exposure.isEmpty ? nil : exposure), (text("Rating"), rating),
         ]
     }
 }
 
-private struct LabeledSection<Content: View>: View {
+struct LabeledSection<Content: View>: View {
     let title: String
     let content: Content
 
@@ -138,7 +152,7 @@ private struct LabeledSection<Content: View>: View {
     }
 }
 
-private struct MetadataGrid: View {
+struct MetadataGrid: View {
     let rows: [(String, String)]
 
     var body: some View {

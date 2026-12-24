@@ -30,9 +30,12 @@ Keys in the grid:
 | Key | Action |
 |---|---|
 | Arrows, Home, End | Move the selection, also while the preview is open |
+| ⌘-click | Add a file to the selection or remove it |
+| ⇧-click, ⇧ with arrows | Select a range |
+| ⌘A | Select every file that matches the current view |
 | Space | Open the preview; play or pause when it shows a video |
 | Return | Open or close the preview |
-| Esc | Close the preview, then clear the search, then the selection |
+| Esc | Close the preview, then clear a selection of several files, then the search, then the selection |
 | ⌘F | Search |
 | ⌘R | Reload the catalog |
 

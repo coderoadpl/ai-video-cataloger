@@ -19,6 +19,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>pl</string></array>
     <key>CFBundleIdentifier</key><string>com.ai-video-cataloger.native-preview</string>
     <key>CFBundleName</key><string>$name</string>
     <key>CFBundleExecutable</key><string>AVCApp</string>

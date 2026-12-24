@@ -10,6 +10,9 @@ actor VideoStore {
     private var locations: LocationQueries {
         get throws { LocationQueries(database: try connection.current(), media: .video) }
     }
+    private var selected: SelectionQueries {
+        get throws { SelectionQueries(database: try connection.current(), media: .video) }
+    }
 
     init(source: CatalogSource, label: String) throws {
         queue = DispatchSerialQueue(label: "avc.catalog.\(label)", qos: .userInitiated)
@@ -22,6 +25,7 @@ actor VideoStore {
     }
 
     func page(_ request: SourceRequest) throws -> SourcePage { try read { try $0.collectionPage(request) } }
+    func fingerprints(matching request: SourceRequest) throws -> [String] { try read { try $0.fingerprints(matching: request) } }
     func facets(photos: PhotoFacets?) throws -> LibraryFacets { try read { try $0.facets(photos: photos) } }
     func prepareFacets() throws { _ = try read { try $0.videoFacets() } }
     func detail(_ fingerprint: String) throws -> MediaDetail? { try read { try $0.detail(fingerprint) } }
@@ -32,6 +36,9 @@ actor VideoStore {
     func photoFingerprints(forPeople people: [String]) throws -> [String] { try queries.photoFingerprints(forPeople: people) }
     func points() throws -> [MapPoint] { try locations.points() }
     func points(in bounds: MapBounds) throws -> [MapPoint] { try locations.points(in: bounds) }
+    func files(in bounds: MapBounds) throws -> [MapFile] { try locations.videos(in: bounds) }
+    func totals(of fingerprints: [String]) throws -> FileTotals { try selected.totals(of: fingerprints) }
+    func originals(of fingerprints: [String]) throws -> [OriginalFile] { try selected.originals(of: fingerprints) }
     func total() throws -> Int { try locations.total() }
     func dropCachedResults() { connection.dropCachedResults() }
     func revision() throws -> [Int] { try connection.revision() }
@@ -47,6 +54,9 @@ actor PhotoStore {
     private var locations: LocationQueries {
         get throws { LocationQueries(database: try connection.current(), media: .photo) }
     }
+    private var selected: SelectionQueries {
+        get throws { SelectionQueries(database: try connection.current(), media: .photo) }
+    }
 
     init(source: CatalogSource, label: String) throws {
         queue = DispatchSerialQueue(label: "avc.photos.\(label)", qos: .userInitiated)
@@ -59,11 +69,15 @@ actor PhotoStore {
     }
 
     func page(_ request: SourceRequest) throws -> SourcePage { try read { try $0.collectionPage(request) } }
+    func fingerprints(matching request: SourceRequest) throws -> [String] { try read { try $0.fingerprints(matching: request) } }
     func hiddenFingerprints() throws -> [String] { try queries.hiddenFingerprints() }
     func facets() throws -> PhotoFacets { try read { try $0.facets() } }
     func detail(_ fingerprint: String) throws -> MediaDetail? { try read { try $0.detail(fingerprint) } }
     func points() throws -> [MapPoint] { try locations.points() }
     func points(in bounds: MapBounds) throws -> [MapPoint] { try locations.points(in: bounds) }
+    func files(in bounds: MapBounds) throws -> [MapFile] { try locations.photos(in: bounds) }
+    func totals(of fingerprints: [String]) throws -> FileTotals { try selected.totals(of: fingerprints) }
+    func originals(of fingerprints: [String]) throws -> [OriginalFile] { try selected.originals(of: fingerprints) }
     func total() throws -> Int { try locations.total() }
     func dropCachedResults() { connection.dropCachedResults() }
     func revision() throws -> [Int] { try connection.revision() }

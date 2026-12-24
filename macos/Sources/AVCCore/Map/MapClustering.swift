@@ -9,6 +9,11 @@ public struct MapCluster: Sendable, Hashable, Identifiable {
     public struct Cell: Sendable, Hashable {
         let x: Int
         let y: Int
+
+        init(containing point: WorldPoint, worldSize: Double) {
+            x = Int((point.x * worldSize / MapViewport.cellSize).rounded(.down))
+            y = Int((point.y * worldSize / MapViewport.cellSize).rounded(.down))
+        }
     }
 
     public let id: Cell
@@ -21,6 +26,23 @@ public struct MapCluster: Sendable, Hashable, Identifiable {
 public struct MapSnapshot: Sendable {
     public let clusters: [MapCluster]
     public let pointsInView: Int
+}
+
+public struct MapFile: Sendable, Hashable, Identifiable {
+    public let id: MediaID
+    public let displayName: String
+    public let capturedAt: String?
+    public let isMissing: Bool
+    public let artwork: ArtworkReference
+
+    static func newestFirst(_ left: MapFile, _ right: MapFile) -> Bool {
+        switch (left.capturedAt, right.capturedAt) {
+        case (nil, _?): false
+        case (_?, nil): true
+        case (let leftDate, let rightDate) where leftDate != rightDate: (leftDate ?? "") > (rightDate ?? "")
+        default: (left.displayName, left.id.fingerprint) < (right.displayName, right.id.fingerprint)
+        }
+    }
 }
 
 public struct MapTotals: Sendable, Hashable {
@@ -50,10 +72,7 @@ enum MapClustering {
         var inView = 0
         for point in points {
             let projected = WebMercator.project(point.coordinate)
-            let cell = MapCluster.Cell(
-                x: Int((projected.x * world / MapViewport.cellSize).rounded(.down)),
-                y: Int((projected.y * world / MapViewport.cellSize).rounded(.down))
-            )
+            let cell = MapCluster.Cell(containing: projected, worldSize: world)
             guard cells.x.contains(cell.x), cells.y.contains(cell.y) else { continue }
             inView += 1
             let (latitude, longitude) = (point.coordinate.latitude, point.coordinate.longitude)
@@ -88,6 +107,7 @@ struct LocationQueries {
     hidden_at IS NULL AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
       AND NOT (ABS(gps_lat) < 0.000001 AND ABS(gps_lon) < 0.000001)
     """
+    private static let inside = "\(located) AND gps_lat BETWEEN $south AND $north AND gps_lon BETWEEN $west AND $east"
 
     let database: CatalogDatabase
     let media: MediaKind
@@ -103,13 +123,61 @@ struct LocationQueries {
 
     func points(in bounds: MapBounds) throws -> [MapPoint] {
         try database.reader.query(
-            """
-            SELECT fingerprint, gps_lat, gps_lon FROM \(table)
-            WHERE \(Self.located) AND gps_lat BETWEEN $south AND $north AND gps_lon BETWEEN $west AND $east
-            """,
-            ["$south": .real(bounds.south), "$north": .real(bounds.north), "$west": .real(bounds.west), "$east": .real(bounds.east)],
-            point
+            "SELECT fingerprint, gps_lat, gps_lon FROM \(table) WHERE \(Self.inside)", Self.parameters(bounds), point
         )
+    }
+
+    func videos(in bounds: MapBounds) throws -> [MapFile] {
+        try database.reader.query(
+            """
+            SELECT f.fingerprint, f.file_name, NULLIF(sd.final_name, ''), f.captured_at, f.missing_at,
+              fo.folder_id, fo.current_path, fo.display_name
+            FROM files f JOIN folders fo ON fo.folder_id = f.folder_id
+            LEFT JOIN search_documents sd ON sd.fingerprint = f.fingerprint
+            WHERE \(Self.inside)
+            """,
+            Self.parameters(bounds)
+        ) { row in
+            let (fileName, finalName) = (row.string(1), row.optionalString(2))
+            return MapFile(
+                id: MediaID(media: .video, fingerprint: row.string(0)),
+                displayName: finalName ?? fileName,
+                capturedAt: row.optionalString(3),
+                isMissing: !row.isNull(4),
+                artwork: .video(folder: VideoQueries.folder(row, from: 5), fileName: fileName, finalName: finalName)
+            )
+        }
+    }
+
+    func photos(in bounds: MapBounds) throws -> [MapFile] {
+        try database.reader.query(
+            """
+            SELECT fingerprint, file_name, current_path, captured_at, missing_at, thumb_state = 'done', proxy_state = 'done'
+            FROM photos WHERE \(Self.inside)
+            """,
+            Self.parameters(bounds)
+        ) { row in
+            let fingerprint = row.string(0)
+            return MapFile(
+                id: MediaID(media: .photo, fingerprint: fingerprint),
+                displayName: row.string(1),
+                capturedAt: row.optionalString(3),
+                isMissing: !row.isNull(4),
+                artwork: .photo(
+                    fingerprint: fingerprint,
+                    originalPath: row.string(2).precomposedStringWithCanonicalMapping,
+                    hasThumbnail: row.int(5) == 1,
+                    hasProxy: row.int(6) == 1
+                )
+            )
+        }
+    }
+
+    private static func parameters(_ bounds: MapBounds) -> [String: SQLiteValue] {
+        [
+            "$south": .real(bounds.south), "$north": .real(bounds.north),
+            "$west": .real(bounds.west), "$east": .real(bounds.east),
+        ]
     }
 
     func total() throws -> Int {

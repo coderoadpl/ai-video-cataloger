@@ -70,7 +70,7 @@ struct LibraryWindowTests {
             }
         }
         model.show(.person(person.personID))
-        try await app.waitUntil("a person filter loads") { model.page.map { $0.total > 0 } ?? false && model.title == person.label }
+        try await app.waitUntil("a person filter loads") { model.page.map { $0.total > 0 } ?? false && model.title == model.text.label(for: person) }
     }
 
     @Test func changesMadeByAnotherProcessAppear() async throws {

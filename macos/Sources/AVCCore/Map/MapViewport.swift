@@ -49,6 +49,16 @@ public struct MapViewport: Sendable, Hashable {
         scale = min(max(fitted, Self.scaleRange.lowerBound), maximumScale)
     }
 
+    public func canSplit(_ cluster: MapCluster) -> Bool {
+        guard cluster.count > 1, scale < Self.scaleRange.upperBound else { return false }
+        let closest = Self.scaleRange.upperBound * min(width, height)
+        let corners = [
+            Coordinate(latitude: cluster.bounds.north, longitude: cluster.bounds.west),
+            Coordinate(latitude: cluster.bounds.south, longitude: cluster.bounds.east),
+        ]
+        return Set(corners.map { MapCluster.Cell(containing: WebMercator.project($0), worldSize: closest) }).count > 1
+    }
+
     struct CellRange {
         let x: ClosedRange<Int>
         let y: ClosedRange<Int>
