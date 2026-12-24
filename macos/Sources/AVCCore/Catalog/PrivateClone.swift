@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 final class PrivateClone: Sendable {
     typealias CopyFile = @Sendable (_ source: String, _ destination: String) throws -> Void
@@ -7,6 +8,7 @@ final class PrivateClone: Sendable {
     static let copyOnWrite: CopyFile = { try FileManager.default.copyItem(atPath: $0, toPath: $1) }
     private static let retryDelay: TimeInterval = 0.05
     private static let readAheadChunk = 8 << 20
+    private static let damageCodes = [SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_FORMAT]
 
     let source: SourceSignature
     let database: String
@@ -35,7 +37,7 @@ final class PrivateClone: Sendable {
     }
 
     private static func copyFiles(of source: SourceSignature, to database: String, _ copyFile: CopyFile) throws {
-        try copyFile(source.resolvedPath, database)
+        try copyFile(source.databasePath, database)
         if let log = source.logPath {
             try copyFile(log, database + "-wal")
         } else {
@@ -45,9 +47,17 @@ final class PrivateClone: Sendable {
 
     private static func verify(_ database: String, name: String) throws {
         try loadIntoPageCache(database)
-        let report = try SQLiteReader(path: database).query("PRAGMA quick_check(1)") { $0.string(0) }
+        let report = try quickCheck(database, name: name)
         guard report == ["ok"] else {
             throw CatalogError.snapshotDamaged(database: name, detail: report.first ?? "")
+        }
+    }
+
+    private static func quickCheck(_ database: String, name: String) throws -> [String] {
+        do {
+            return try SQLiteReader(path: database).query("PRAGMA quick_check(1)") { $0.string(0) }
+        } catch CatalogError.sqlite(let code, let message) where damageCodes.contains(code & 0xFF) {
+            throw CatalogError.snapshotDamaged(database: name, detail: message)
         }
     }
 

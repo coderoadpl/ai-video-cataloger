@@ -1,15 +1,17 @@
 import Foundation
 
 struct SourceSignature: Equatable, Sendable {
-    private struct File: Equatable {
+    private struct RegularFile: Equatable {
+        let path: String
         let inode: UInt64
         let size: Int64
         let modifiedSeconds: Int
         let modifiedNanoseconds: Int
 
-        init?(path: String) {
+        init?(resolving link: String) {
+            path = URL(fileURLWithPath: link).resolvingSymlinksInPath().path
             var info = stat()
-            guard stat(path, &info) == 0 else { return nil }
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
             inode = info.st_ino
             size = info.st_size
             modifiedSeconds = info.st_mtimespec.tv_sec
@@ -17,16 +19,23 @@ struct SourceSignature: Equatable, Sendable {
         }
     }
 
-    let resolvedPath: String
-    private let database: File
-    private let log: File?
+    private let database: RegularFile
+    private let log: RegularFile?
 
-    var logPath: String? { log == nil ? nil : resolvedPath + "-wal" }
+    var databasePath: String { database.path }
+    var logPath: String? { log?.path }
 
     init?(path: String) {
-        resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        guard let database = File(path: resolvedPath) else { return nil }
+        guard let database = RegularFile(resolving: path) else { return nil }
+        let logPath = database.path + "-wal"
+        let log = RegularFile(resolving: logPath)
+        guard log != nil || Self.isAbsent(logPath) else { return nil }
         self.database = database
-        log = File(path: resolvedPath + "-wal")
+        self.log = log
+    }
+
+    private static func isAbsent(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == -1 && errno == ENOENT
     }
 }

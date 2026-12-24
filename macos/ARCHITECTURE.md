@@ -55,7 +55,8 @@ would add a dependency without removing work.
 |---|---|
 | Any catalog, open elsewhere or closed | Read from a private clone, never from the source. See below. |
 | Source changes while it is being cloned | Up to three attempts. After that, `sourceKeepsChanging` on first open; a library that is already open keeps its previous snapshot and tries again. |
-| Clone fails its integrity check | `snapshotDamaged`; the clone is removed. |
+| `-wal` is a link to nothing, or to something other than a file | Handled as a source that keeps changing, because reading without the log would hide commits. |
+| Clone fails its integrity check, or SQLite reports it as corrupt or not a database | `snapshotDamaged`; the clone is removed. Other SQLite errors and cancellation are reported as they are. |
 | Schema older than supported | `migrationRequired`: the user is asked to open Electron or run the CLI once. The native app never migrates. |
 | Schema newer than supported | `snapshotIncompatible`, the same meaning as in [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md). |
 | `photos.db` missing | Video-only library. |
@@ -67,8 +68,9 @@ home: it updates read marks in `-shm`, and creates that file when it is missing.
 results if a writer is active. The reader therefore never opens the source. It
 works in four steps:
 
-1. Resolve symbolic links and record the inode, size and modification time of
-   the database and its `-wal`, or that there is no `-wal`.
+1. Resolve symbolic links for the database and for its `-wal`, and record the
+   path, inode, size and modification time of both files, or that there is no
+   `-wal`.
 2. Copy both files into a private temporary directory. `-shm` is not copied;
    SQLite rebuilds it there.
 3. Record the signature again. If it differs, a commit or checkpoint may have

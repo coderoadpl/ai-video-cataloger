@@ -1,6 +1,7 @@
 @testable import AVCCore
 import AVCSynthetic
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 
@@ -35,6 +36,15 @@ struct PrivateCloneTests {
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: Data([0]))
+    }
+
+    private func primaryCode(_ body: () throws -> Void) throws -> Int32? {
+        do {
+            try body()
+        } catch CatalogError.sqlite(let code, _) {
+            return code & 0xFF
+        }
+        return nil
     }
 
     @Test func unchangedSourceIsCopiedOnceAndPassesItsCheck() throws {
@@ -108,6 +118,88 @@ struct PrivateCloneTests {
         guard case .snapshotDamaged(database: "catalog.db", _) = error else {
             Issue.record("unexpected error: \(String(describing: error))")
             return
+        }
+        #expect(log.leftovers.isEmpty)
+    }
+
+    @Test(arguments: [
+        (SQLITE_NOTADB, UInt64(0), Data(repeating: 0xFF, count: 16)),
+        (SQLITE_CORRUPT, UInt64(100), Data(repeating: 0xFF, count: 8)),
+    ])
+    func copyThatSQLiteCannotReadIsReportedAsDamaged(code: Int32, offset: UInt64, garbage: Data) throws {
+        let damage: PrivateClone.CopyFile = { [log] source, destination in
+            try log.copy(source, destination)
+            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: destination))
+            defer { try? handle.close() }
+            try handle.seek(toOffset: offset)
+            try handle.write(contentsOf: garbage)
+        }
+        let probe = fixture.home.root + "/probe.db"
+        try damage(path, probe)
+        try Data().write(to: URL(fileURLWithPath: probe + "-wal"))
+        #expect(try primaryCode { _ = try SQLiteReader(path: probe).count("PRAGMA quick_check(1)") } == code)
+
+        let error = #expect(throws: CatalogError.self) { _ = try PrivateClone(of: path, copyFile: damage) }
+        guard case .snapshotDamaged(database: "catalog.db", _) = error else {
+            Issue.record("unexpected error: \(String(describing: error))")
+            return
+        }
+        #expect(log.databases.count == 2)
+        #expect(log.leftovers == [fixture.home.root])
+    }
+
+    @Test func copyThatCannotBeOpenedIsNotReportedAsDamaged() throws {
+        try Data().write(to: URL(fileURLWithPath: path + "-wal"))
+        let code = try primaryCode {
+            _ = try PrivateClone(of: path) { source, destination in
+                guard destination.hasSuffix("-wal") else { return try log.copy(source, destination) }
+                try FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: false)
+            }
+        }
+        #expect(code == SQLITE_CANTOPEN)
+        #expect(log.leftovers.isEmpty)
+    }
+
+    @Test func cancelledCheckIsNotReportedAsDamaged() async throws {
+        try CatalogWriter(path: path).execute("""
+            CREATE TABLE filler AS
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 200000) SELECT i FROM n
+            """)
+        let check = Task { [path, log] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try PrivateClone(of: path, copyFile: log.copy)
+        }
+        await #expect(throws: CancellationError.self) { try await check.value }
+        #expect(log.leftovers.isEmpty)
+    }
+
+    @Test func symlinkedLogIsCopiedAsARegularFile() throws {
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET hidden_at = 'x'")
+        let live = try SyntheticHome()
+        let (linked, target) = (live.home.catalogDatabase, live.home.root + "/moved.log")
+        try FileManager.default.removeItem(atPath: linked)
+        try FileManager.default.copyItem(atPath: path, toPath: linked)
+        try FileManager.default.copyItem(atPath: path + "-wal", toPath: target)
+        try FileManager.default.createSymbolicLink(atPath: linked + "-wal", withDestinationPath: target)
+        let before = try live.footprint()
+
+        let clone = try PrivateClone(of: linked, copyFile: log.copy)
+        for file in [clone.database, clone.database + "-wal"] {
+            #expect(try FileManager.default.attributesOfItem(atPath: file)[.type] as? FileAttributeType == .typeRegular)
+        }
+        #expect(try visibleFiles(clone) == 0)
+        #expect(try live.footprint() == before)
+
+        try touch(target)
+        #expect(SourceSignature(path: linked) != clone.source)
+    }
+
+    @Test(arguments: ["missing.log", "."])
+    func logLinkedToAnythingButAFileIsRefused(_ target: String) throws {
+        try FileManager.default.createSymbolicLink(atPath: path + "-wal", withDestinationPath: target)
+        #expect(throws: CatalogError.sourceKeepsChanging(database: "catalog.db")) {
+            _ = try PrivateClone(of: path, copyFile: log.copy)
         }
         #expect(log.leftovers.isEmpty)
     }
