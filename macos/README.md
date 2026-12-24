@@ -25,8 +25,19 @@ swift run avc-bench seed --home /tmp/avc-demo --size small --artwork 160
 swift run AVCApp --home /tmp/avc-demo
 ```
 
-Arrow keys move the selection, Space or Return opens the preview, Esc closes it,
-⌘F searches and ⌘R reloads the catalog.
+Keys in the grid:
+
+| Key | Action |
+|---|---|
+| Arrows, Home, End | Move the selection, also while the preview is open |
+| Space | Open the preview; play or pause when it shows a video |
+| Return | Open or close the preview |
+| Esc | Close the preview, then clear the search, then the selection |
+| ⌘F | Search |
+| ⌘R | Reload the catalog |
+
+⌘-click in the sidebar combines filters. Every active filter is a chip above the
+grid with its own count; click it to remove the filter, or Reset to remove all.
 
 ## Test
 
@@ -43,9 +54,17 @@ Set `AVC_SNAPSHOT_DIR` to an existing directory to save window screenshots from
 swift run -c release avc-bench run
 ```
 
-This seeds a temporary catalog with 65,000 files (about 1 GB), measures 30 warm
-runs and one cold run per scenario, and deletes the catalog. Add `--home <dir>`
-to measure an existing catalog without changing it.
+This seeds a temporary catalog with 65,000 files (about 1 GB), measures every
+scenario and deletes the catalog. Add `--home <dir>` to measure an existing
+catalog without changing it, and `--only <text>` to run the scenarios whose name
+contains that text.
+
+| Column | Measured with |
+|---|---|
+| Cold | A library opened right after the database files were evicted from the page cache |
+| First | A newly opened library, files in the page cache |
+| Uncached | The same library, with the results kept in memory dropped before each run |
+| Warm | Repeated on the same library, as in the app |
 
 To time Electron's own queries on the same data, seed a large catalog and run
 from the repository root:

@@ -28,11 +28,13 @@ public struct CollectionFilters: Sendable, Hashable {
     public var folderID: String?
     public var hideUnavailable = false
     public var hidden = HiddenScope.exclude
+    public var minimumRating: Int?
 
     public init() {}
 
     // The Electron collection drops photos whenever a place or GPS filter is active.
     var supportsPhotos: Bool { place == nil && hasGps == nil }
+    var supportsVideos: Bool { minimumRating == nil }
 }
 
 public struct CollectionQuery: Sendable, Hashable {

@@ -1,7 +1,7 @@
 # Native macOS app — architecture and migration plan
 
-Status: v0 prototype. It reads the catalog and never writes to it. The Electron
-app and the CLI remain the product until Phase 3 is accepted.
+Status: Phase 1, read-only step. It reads the catalog and never writes to it. The
+Electron app and the CLI remain the product until Phase 3 is accepted.
 
 The rules in [`docs/architecture.md`](../docs/architecture.md) and the ADRs stay
 in force. [ADR-0023](../docs/decisions/0023-native-macos-read-only-prototype.md)
@@ -21,7 +21,7 @@ specific to `macos/`.
 4. **Same answers, not similar answers.** Queries are checked against fixtures
    exported from the TypeScript use-cases, not against a reading of the code.
 5. **Local first.** No remote map tiles ([ADR-0013](../docs/decisions/0013-map-view-and-tile-privacy.md)),
-   no telemetry, no network access in v0.
+   no telemetry, no network access.
 
 ## Isolation from the TypeScript workspace
 
@@ -39,10 +39,10 @@ hand.
 | Target | Role |
 |---|---|
 | `AVCCore` | Read-only catalog library: SQLite wrapper, queries, search grammar, map clustering, artwork paths, image decoding. No UI imports. |
-| `AVCApp` | SwiftUI app: sidebar, grid, inspector, preview, people, offline map. |
+| `AVCApp` | SwiftUI app: sidebar, filter bar, grid, inspector, photo preview, video playback, people, offline map. |
 | `AVCSynthetic` | Builds synthetic catalogs from the exported real schema. Used by tests and the benchmark only. |
 | `avc-bench` | Seeds synthetic catalogs and measures latency. |
-| `AVCCoreTests`, `AVCAppTests` | Parity, read-only, offline-storage and in-process window tests. |
+| `AVCCoreTests`, `AVCAppTests` | Parity, filter, read-only, offline-storage, image cache, playback, model and in-process window tests. |
 
 There are no third-party dependencies. `AVCCore` links the system `libsqlite3`
 through a small typed wrapper. The app needs one connection type and about a
@@ -75,7 +75,9 @@ works in four steps:
    SQLite rebuilds it there.
 3. Record the signature again. If it differs, a commit or checkpoint may have
    fallen between the two copies, so the clone is discarded and copied again.
-4. Run `PRAGMA quick_check` on the clone.
+4. Check the integrity of the clone before any query reads it. The result is that
+   of `PRAGMA quick_check`: one connection verifies the pages, and one more per
+   full-text index has it re-tokenise its content, all in parallel.
 
 All connections to one database share a clone. It is removed when the last of
 them closes or the process exits, and a clone left by a crash is removed by the
@@ -83,9 +85,10 @@ next launch.
 
 On APFS a clone is copy-on-write and takes no extra space. If the temporary
 directory is on another volume or file system, it is a full copy. The check reads
-the whole database: opening a 930 MB catalog to the first page takes about 1.3 s,
-nearly all of it in the check, and a large library pays that again after each
-change made by another process.
+the whole database: opening a 930 MB catalog to the first page takes about 0.9 s,
+nearly all of it in the check of the largest full-text index, and a large library
+pays that again after each change made by another process. Electron opens the
+catalog without a check, so its repeated openings are faster.
 
 Supported versions are `catalog.db` 19 and `photos.db` 7. A test compares them
 with the exported TypeScript schema, so a schema bump there has to be followed by
@@ -93,6 +96,40 @@ a re-export here.
 
 **Live updates.** The app compares the source signature every two seconds and
 before each query, and reads from a new clone when another process commits.
+
+## Query speed
+
+- **Filters start from the smaller side.** A folder, tag, person or search first
+  yields its set of files. Up to 2,000 rows are then sorted in memory; larger
+  sets are read in index order and tested row by row.
+- **Results are kept until the next commit.** Facets and total counts belong to
+  one clone and are dropped with it, so they cannot describe older data. Video
+  and photo facets are computed in parallel and merged once.
+- **Pages use keyset cursors**, so the hundredth page costs as much as the first.
+
+`avc-bench` reports each scenario with and without kept results.
+
+## Preview and playback
+
+- A photo shows its cached proxy at once and the decoded original after the
+  selection has rested for 150 ms. Formats are those ImageIO can decode; when it
+  cannot, the proxy stays.
+- A video plays in the window through one `AVPlayer`. The item is released when
+  the selection changes, the preview closes, or its volume is about to unmount,
+  so no file stays open. The volume's path is compared in memory with the
+  original path, resolved path and volume recorded when the file was opened, so
+  an original opened through a symbolic link is released too and an unmounting
+  share is never read from the main thread. The file's paths are resolved on
+  their own queue because a stalled share can block it; a volume that
+  unmounts before the path is known cancels the opening, and the preview retries
+  once the mounts have changed. References from a movie to other files are not
+  followed.
+- Decoded images live in an `NSCache` limited to 256 MB and 2,000 images. A
+  request whose cell scrolled away is cancelled before it decodes. A proxy shown
+  in place of an unreadable original is never stored as the original, so the next
+  request tries the original again.
+- A file on a disconnected drive, a missing file and a video that cannot be played each show
+  their own message over the stored thumbnail.
 
 ## Offline and network storage
 
@@ -109,14 +146,16 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 
 Tests verify the first three with a recording file-system probe.
 
-## Deliberate differences from Electron in v0
+## Deliberate differences from Electron
 
-| Area | Electron | Native v0 |
+| Area | Electron | Native |
 |---|---|---|
 | Hide unavailable files | Probes each folder | Mount table plus the stored `missing_at` |
 | Map | Sends all points, clusters in the renderer | Queries by viewport and clusters natively |
 | People page | Hidden when `faces_enabled` is off | Always listed |
 | Language | English and Polish | English |
+| Rating filter | None | Minimum star rating from the photo's EXIF data; leaves videos out |
+| Codec in the inspector | Not shown | Read from the video while it is previewed, because the catalog does not store it |
 
 Two behaviours that may look like bugs are kept on purpose, because Electron has
 them too: tag, year and place counts in the sidebar cover videos only, and
@@ -124,7 +163,7 @@ photos are left out when a place or GPS filter is active.
 
 ## Phases
 
-### Phase 0 — read-only browser (this prototype)
+### Phase 0 — read-only browser
 
 Folders and facets, unified video and photo grid, full-text search, inspector,
 preview and playback, people, offline map, live refresh.
@@ -133,8 +172,13 @@ To close the phase: Polish localisation, honouring `ui_language` and
 `faces_enabled`, a check on a real catalog and a real NAS, a VoiceOver pass, and
 a macOS CI job.
 
-### Phase 1 — edits through the existing engine
+### Phase 1 — fast browsing, then edits through the existing engine
 
+**Step 1, read-only (done).** Faster folder, tag, person and facet queries,
+photo originals and video playback in the window, combined filters, and work from
+the keyboard. This step writes nothing, so it needs no engine.
+
+**Step 2, edits (not started).**
 Tags, aliases, variant selection, hide and unhide, move to Trash, person names
 and merges, GPS backfill, settings.
 
@@ -188,7 +232,7 @@ equivalent, and one release has shipped with both apps available as a way back.
 
 ## Parity checklist
 
-`[x]` works in v0, `[~]` works partly, `[ ]` not started. The behavioural detail
+`[x]` works, `[~]` works partly, `[ ]` not started. The behavioural detail
 behind each row is in
 [`tasks/parity-inventory.md`](../tasks/parity-inventory.md).
 
@@ -199,7 +243,7 @@ behind each row is in
 - [x] Full-text search with the same grammar, aliases and ranking
 - [x] Optional broad (prefix) matching
 - [x] Filters: folder, tag, year, place, person, media type, unavailable files
-- [~] Combining several filters: supported by `AVCCore`, one sidebar filter at a time in the UI
+- [x] Combining several filters, with a count for each and one reset
 - [~] Hidden files: `AVCCore` can list them, no UI yet
 - [x] Missing and offline files are marked
 - [ ] Hide, unhide and move to Trash — Phase 1
@@ -210,8 +254,8 @@ behind each row is in
 - [x] Description, tags, transcript, scene, camera data, place, people
 - [x] View all analysis variants
 - [ ] Select, delete, translate or set a default variant — Phase 1
-- [x] Preview of images and of MP4, MOV and M4V video
-- [~] Other video formats open in the default app
+- [x] Preview of photo originals and in-window playback of the video formats macOS supports
+- [~] Other video formats show their thumbnail and open in the default app
 - [x] Reveal in Finder
 
 ### Map

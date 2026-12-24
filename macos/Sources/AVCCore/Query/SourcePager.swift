@@ -31,6 +31,8 @@ struct SourceDialect {
 }
 
 struct SourcePager {
+    static let sortedInMemoryLimit = 2000
+
     let database: CatalogDatabase
     let dialect: SourceDialect
     let item: (borrowing SQLiteRow) -> CollectionItem
@@ -48,13 +50,26 @@ struct SourcePager {
     private func unmatchedPage(_ request: SourceRequest, _ conditions: SQLConditions) throws -> SourcePage {
         let leading = [dialect.requiredClause].compactMap(\.self)
         let needsDocument = request.sort == .nameAscending && dialect.displayName.contains("sd.")
-        let source = "FROM \(dialect.table) \(dialect.alias) \(dialect.joins)"
+        let scan = (source: "FROM \(dialect.table) \(dialect.alias) \(dialect.joins)", conditions: conditions)
+        let lookup = conditions.drivenByFirstSet().map { driver in
+            (
+                source: """
+                FROM (\(driver.select)) matching
+                CROSS JOIN \(dialect.table) \(dialect.alias) ON \(dialect.alias).fingerprint = matching.fingerprint
+                \(dialect.joins)
+                """,
+                conditions: driver.remaining
+            )
+        }
+        let counted = lookup ?? scan
         let total = try database.cachedCount(
-            "SELECT COUNT(*) \(source) \(conditions.whereClause(prefixedBy: leading))", conditions.parameters
+            "SELECT COUNT(*) \(counted.source) \(counted.conditions.whereClause(prefixedBy: leading))",
+            conditions.parameters
         )
         guard request.limit > 0, total > 0 else { return SourcePage(total: total) }
 
-        let window = window(for: request, conditions)
+        let (source, listed) = total <= Self.sortedInMemoryLimit ? counted : scan
+        let window = window(for: request, listed)
         let document = "LEFT JOIN \(dialect.searchDocuments) sd ON sd.fingerprint = \(dialect.alias).fingerprint"
         let fingerprints = try reader.query(
             """

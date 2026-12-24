@@ -3,6 +3,13 @@ import Foundation
 public enum ArtworkSize: Sendable, Hashable {
     case grid
     case preview
+    case original
+}
+
+public enum OriginalAvailability: Sendable, Hashable {
+    case available(path: String)
+    case volumeOffline
+    case missing
 }
 
 public struct ArtworkResolver: Sendable {
@@ -23,12 +30,20 @@ public struct ArtworkResolver: Sendable {
     // Candidates next to the original are returned unprobed: the decoder opens them in order,
     // so a slow network folder costs one background open instead of a stat per grid cell.
     public func candidates(for artwork: ArtworkReference, size: ArtworkSize) -> [String] {
+        if size == .original {
+            let original = if case .photo = artwork { originalPath(for: artwork) } else { String?.none }
+            return [original].compactMap(\.self) + candidates(for: artwork, size: .preview)
+        }
         let local = localCandidates(for: artwork, size: size).filter(fileExists)
         if !local.isEmpty { return local }
         guard case .video(let folder, let fileName, let finalName) = artwork,
               mounts().state(ofPath: folder.path) != .offline
         else { return [] }
         return Self.thumbnails(in: folder.path + "/" + CatalogHome.directoryName, fileName, finalName, size)
+    }
+
+    public func original(of artwork: ArtworkReference) -> OriginalAvailability {
+        availability(ofPath: artwork.originalPath)
     }
 
     public func originalPath(for artwork: ArtworkReference) -> String? {
@@ -40,10 +55,14 @@ public struct ArtworkResolver: Sendable {
     }
 
     private func readablePath(_ path: String) -> String? {
+        if case .available(let path) = availability(ofPath: path) { path } else { nil }
+    }
+
+    private func availability(ofPath path: String) -> OriginalAvailability {
         switch mounts().state(ofPath: path) {
-        case .local: fileExists(path) ? path : nil
-        case .remote: path
-        case .offline: nil
+        case .local: fileExists(path) ? .available(path: path) : .missing
+        case .remote: .available(path: path)
+        case .offline: .volumeOffline
         }
     }
 

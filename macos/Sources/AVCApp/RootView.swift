@@ -17,6 +17,7 @@ struct RootView: View {
         let generation: Int
     }
 
+    private static let workspace = NSWorkspace.shared.notificationCenter
     private static let typingPause = Duration.milliseconds(90)
 
     @Bindable var model: LibraryModel
@@ -33,6 +34,11 @@ struct RootView: View {
             }
             .task(id: DetailKey(selection: model.selection, generation: model.generation)) { await model.loadDetail() }
             .task(id: model.library.map(ObjectIdentifier.init)) { await model.followChanges() }
+            .onReceive(Self.workspace.publisher(for: NSWorkspace.willUnmountNotification)) { notification in
+                if let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL { model.volumeWillUnmount(volume) }
+            }
+            .onReceive(Self.workspace.publisher(for: NSWorkspace.didUnmountNotification)) { _ in model.volumesChanged() }
+            .onReceive(Self.workspace.publisher(for: NSWorkspace.didMountNotification)) { _ in model.volumesChanged() }
     }
 
     @ViewBuilder private var content: some View {
@@ -58,10 +64,10 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
         } detail: {
             Group {
-                switch model.sidebar {
+                switch model.section {
                 case .people: PeopleView(model: model)
                 case .map: MapBrowserView(model: model, library: library)
-                default: CollectionView(model: model)
+                case .collection: CollectionView(model: model)
                 }
             }
             .navigationTitle(model.title)

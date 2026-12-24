@@ -35,14 +35,16 @@ struct CollectionView: View {
         .focused($isFocused)
         .onAppear { isFocused = true }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end], action: move)
-        .onKeyPress(keys: [.return, .space]) { _ in togglePreview() }
-        .onKeyPress(.escape) { closePreview() }
+        .onKeyPress(keys: [.space], phases: .down) { _ in model.pressSpace() ? .handled : .ignored }
+        .onKeyPress(keys: [.return], phases: .down) { _ in model.pressReturn() ? .handled : .ignored }
+        .onKeyPress(keys: [.escape], phases: .down) { _ in model.pressEscape() ? .handled : .ignored }
         .overlay { emptyState }
+        .safeAreaInset(edge: .top, spacing: 0) { FilterBar(model: model) }
         .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
         .searchable(text: $model.searchText, prompt: "Search descriptions, transcripts, tags, places")
         .searchFocused($isSearching)
         .onSubmit(of: .search) { isFocused = true }
-        .background { Button("Find") { isSearching = true }.keyboardShortcut("f").hidden() }
+        .background { Button("Find", action: find).keyboardShortcut("f").hidden() }
         .toolbar { filters }
     }
 
@@ -76,14 +78,6 @@ struct CollectionView: View {
 
     @ToolbarContentBuilder private var filters: some ToolbarContent {
         ToolbarItem {
-            Picker("Media", selection: $model.media) {
-                Text("All").tag(MediaScope.all)
-                Text("Videos").tag(MediaScope.video)
-                Text("Photos").tag(MediaScope.photo)
-            }
-            .pickerStyle(.segmented)
-        }
-        ToolbarItem {
             Menu("Sort and Filter", systemImage: "line.3.horizontal.decrease") {
                 Picker("Sort", selection: $model.sort) {
                     Text("Automatic").tag(CollectionSort?.none)
@@ -93,6 +87,14 @@ struct CollectionView: View {
                     Text("Name").tag(CollectionSort?.some(.nameAscending))
                 }
                 .pickerStyle(.inline)
+                if let ratings = model.facets?.ratings, !ratings.isEmpty {
+                    Picker("Rating", selection: Binding(get: { model.minimumRating }, set: model.setMinimumRating)) {
+                        Text("Any").tag(Int?.none)
+                        ForEach(ratings, id: \.self) { rating in
+                            Text("\(model.label(for: .rating(rating.minimum))) (\(rating.count))").tag(Int?.some(rating.minimum))
+                        }
+                    }
+                }
                 Toggle("Match Word Beginnings", isOn: $model.isBroadSearch)
                 Toggle("Hide Unavailable Files", isOn: $model.hidesUnavailable)
             }
@@ -121,15 +123,8 @@ struct CollectionView: View {
         return .handled
     }
 
-    private func togglePreview() -> KeyPress.Result {
-        guard model.selection != nil else { return .ignored }
-        model.isPreviewing.toggle()
-        return .handled
-    }
-
-    private func closePreview() -> KeyPress.Result {
-        guard model.isPreviewing else { return .ignored }
+    private func find() {
         model.isPreviewing = false
-        return .handled
+        isSearching = true
     }
 }

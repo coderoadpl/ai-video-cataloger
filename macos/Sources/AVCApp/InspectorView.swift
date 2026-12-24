@@ -39,8 +39,11 @@ struct InspectorView: View {
         if let variant { analysis(variant) }
         if !detail.people.isEmpty {
             LabeledSection("People") {
-                chips(detail.people.map { ($0.label, SidebarItem.person($0.personID)) })
+                chips(detail.people.map { ($0.label, .person($0.personID)) })
             }
+        }
+        if let folder = model.folder(containing: detail.artwork) {
+            LabeledSection("Folder") { chips([(folder.displayName, .folder(folder.folderId))]) }
         }
         LabeledSection("File") { MetadataGrid(rows: rows(detail, variant)) }
         fileActions(detail)
@@ -49,7 +52,7 @@ struct InspectorView: View {
     @ViewBuilder private func analysis(_ variant: MediaVariant) -> some View {
         Text(variant.description)
         if !variant.tags.isEmpty {
-            LabeledSection("Tags") { chips(variant.tags.map { ($0, SidebarItem.tag($0)) }) }
+            LabeledSection("Tags") { chips(variant.tags.map { ($0, .tag($0)) }) }
         }
         if let scene = variant.scene, !scene.isEmpty {
             LabeledSection("Scene") { Text(scene) }
@@ -61,10 +64,11 @@ struct InspectorView: View {
         }
     }
 
-    private func chips(_ entries: [(title: String, target: SidebarItem)]) -> some View {
+    private func chips(_ entries: [(title: String, filter: LibraryFilter)]) -> some View {
         FlowLayout(spacing: 6) {
-            ForEach(entries, id: \.target) { entry in
-                Button(entry.title) { model.sidebar = entry.target }
+            ForEach(entries, id: \.filter) { entry in
+                Button(entry.title) { model.add(entry.filter) }
+                    .help("Add to the active filters")
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
@@ -73,12 +77,16 @@ struct InspectorView: View {
     }
 
     @ViewBuilder private func fileActions(_ detail: MediaDetail) -> some View {
-        let path = model.images.artwork.originalPath(for: detail.artwork)
+        let original = model.images.artwork.original(of: detail.artwork)
+        let path: String? = if case .available(let path) = original { path } else { nil }
         Button("Reveal in Finder", systemImage: "folder") {
             if let path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
         }
         .disabled(path == nil || detail.isMissing)
-        .help(path == nil ? "The file is missing or its volume is not connected" : "")
+        if original == .volumeOffline {
+            Label("The drive with this file is not connected", systemImage: "externaldrive.badge.xmark")
+                .font(.callout).foregroundStyle(.secondary)
+        }
     }
 
     private func rows(_ detail: MediaDetail, _ variant: MediaVariant?) -> [(String, String)] {
@@ -90,6 +98,7 @@ struct InspectorView: View {
             ("Position", detail.coordinate.map { String(format: "%.5f, %.5f", $0.latitude, $0.longitude) }),
         ]
         if let width = detail.width, let height = detail.height { rows.append(("Dimensions", "\(width) × \(height)")) }
+        if model.playback.url?.path == detail.artwork.originalPath { rows.append(("Codec", model.playback.codec)) }
         if let camera = detail.camera { rows += Self.cameraRows(camera) }
         rows.append(("Model", variant?.model))
         rows.append(("Status", detail.isMissing ? "Missing from its folder" : nil))
@@ -104,7 +113,11 @@ struct InspectorView: View {
             camera.exposureTime.map { $0 > 0 && $0 < 1 ? "1/\(Int((1 / $0).rounded())) s" : "\($0.formatted()) s" },
             camera.iso.map { "ISO \($0)" },
         ].compactMap(\.self).joined(separator: " · ")
-        return [("Camera", body.isEmpty ? nil : body), ("Lens", camera.lens), ("Exposure", exposure.isEmpty ? nil : exposure)]
+        let rating = camera.rating.flatMap { (1...5).contains($0) ? String(repeating: "★", count: $0) : nil }
+        return [
+            ("Camera", body.isEmpty ? nil : body), ("Lens", camera.lens),
+            ("Exposure", exposure.isEmpty ? nil : exposure), ("Rating", rating),
+        ]
     }
 }
 

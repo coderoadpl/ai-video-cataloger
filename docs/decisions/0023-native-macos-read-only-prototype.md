@@ -20,19 +20,20 @@ to measure.
    standalone SwiftPM package outside the pnpm workspace. The Electron app and
    the CLI remain the product, and ADR-0001 stays in force for them.
 2. **It may read `catalog.db` and `photos.db` with SQL, without
-   `core/contract`.** The exception covers reading these two databases and the
-   artwork files they refer to. It does not extend to TypeScript code.
+   `core/contract`.** The exception covers reading these two databases, the
+   artwork files they refer to and, for preview and playback, the original media
+   files. It does not extend to TypeScript code.
 3. **It never writes to the catalog home, sidecars included.** SQLite updates
    the `-shm` file even for a read-only connection, so the app never opens the
    source. It copies the database and its `-wal` into a private temporary
    directory, accepts the copy only if the inode, size and modification time of
-   both files are the same before and after, runs `PRAGMA quick_check` on it, and
-   queries only that copy.
+   both files are the same before and after and `PRAGMA quick_check`, which may
+   run in parallel parts, finds no damage, and queries only that copy.
 4. **It owns no schema.** It has no migrations and refuses a schema version it
    does not support. Its queries are tested against answers exported from the
    TypeScript use-cases.
-5. **Writes stay in the existing engine.** If the prototype continues to its
-   Phase 1, edits go through the CLI, with its use-cases, `catalog.lock`, NDJSON
+5. **Writes stay in the existing engine.** The first step of Phase 1 is read-only.
+   If the prototype continues to edits, they go through the CLI, with its use-cases, `catalog.lock`, NDJSON
    events and exit codes. A Swift writer needs a new ADR.
 
 The design and the migration phases are in
