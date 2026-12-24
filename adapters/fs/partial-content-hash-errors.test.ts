@@ -49,6 +49,14 @@ describe('NodeFileSystemPort.partialContentHash read errors', () => {
     });
   };
 
+  const rejectCloseAfterReleasing = (handle: Awaited<ReturnType<typeof open>>): void => {
+    const close = handle.close.bind(handle);
+    vi.spyOn(handle, 'close').mockImplementationOnce(async () => {
+      await close();
+      throw Object.assign(new Error('ENXIO: device not configured, close'), { code: 'ENXIO' });
+    });
+  };
+
   it('completes a short read instead of hashing a zero-filled tail', async () => {
     const shortReadBytes = 4096;
     const content = fill(3 * CHUNK);
@@ -78,6 +86,27 @@ describe('NodeFileSystemPort.partialContentHash read errors', () => {
   it('fails read_error on an I/O error instead of reporting the file as missing', async () => {
     openWithFirstRead((handle) => {
       vi.spyOn(handle, 'read').mockRejectedValueOnce(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+    });
+
+    const result = await fs.partialContentHash(filePath);
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'read_error', details: { code: 'EIO' } } });
+  });
+
+  it('keeps the computed hash when closing the file rejects', async () => {
+    const expected = await fs.partialContentHash(filePath);
+    openWithFirstRead(rejectCloseAfterReleasing);
+
+    const result = await fs.partialContentHash(filePath);
+
+    expect(expected.ok && expected.value).toMatch(/^[0-9a-f]{16}$/);
+    expect(result).toEqual(expected);
+  });
+
+  it('keeps the earlier read_error when closing the file also rejects', async () => {
+    openWithFirstRead((handle) => {
+      vi.spyOn(handle, 'read').mockRejectedValueOnce(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+      rejectCloseAfterReleasing(handle);
     });
 
     const result = await fs.partialContentHash(filePath);

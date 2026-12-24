@@ -255,7 +255,7 @@ export class NodeFileSystemPort implements FileSystemPort {
       if (isMissingPath(cause)) return ok(null);
       return failure('read_error', cause, `Failed to hash file: ${value}`);
     } finally {
-      await handle?.close();
+      await handle?.close().catch(() => undefined);
     }
   }
 

@@ -27,7 +27,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - `electron-builder.config.js` pins `dmg.artifactName` to `AI-Video-Cataloger-${arch}.dmg` so release DMG uploads keep the stable download filename expected by the website and in-app update checker.
 - `photos scan` no longer wipes the sightings of an unplugged drive: the job re-checks its root at start and right before reconciling, failing `folder_not_found` for a vanished root and `target_offline` for a `/Volumes` root whose volume is unmounted (missing mount point or a bare stub directory on the same device as `/Volumes`); a subfolder that vanishes mid-walk is reported as `photo-folder-skipped` instead of read as empty; and a new circuit breaker skips the reconcile pass — `photo-reconcile-skipped` event, summary `reconcileSkipped: no_candidates | mass_disappearance` — when the walk finds no photo under a root that has sightings, or when folders failed to read and more than half of the root's sightings would vanish.
-- The partial content fingerprint completes short reads instead of hashing a zero-filled tail, and reports an I/O error (`EIO`, a file truncated after its size was read) as `read_error` instead of an unavailable fingerprint; only a missing path still yields none.
+- The partial content fingerprint completes short reads instead of hashing a zero-filled tail, and reports an I/O error (`EIO`, a file truncated after its size was read) as `read_error` instead of an unavailable fingerprint; only a missing path still yields none, and an error while closing the file no longer discards the fingerprint or hides the original read error.
 
 ## [0.6.48] - 2026-12-17
 
