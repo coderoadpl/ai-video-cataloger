@@ -2,7 +2,7 @@ import { onDiskVideoPath } from './canonical-reachability.js';
 import { appError, ok, type AppError, type CatalogPlace, type Result } from '@core/domain/index.js';
 
 import type { CatalogFilePerson, CatalogSearchInput, CatalogSearchRow, CatalogSearchSort, FileSystemPort, GlobalCatalogStore, MediaPort } from '../ports.js';
-import { artifactPaths, classifyOfflineFolder, formatDuration, formatSize, readRichSegments, variantProvenanceLabel, type OfflineReason } from './shared.js';
+import { artifactPaths, classifyOfflineFolder, formatDuration, formatSize, isNonEmptyFile, readRichSegments, variantProvenanceLabel, type OfflineReason } from './shared.js';
 import { discoverArtifactRoot, prepareArtifactRootForWrite, type ArtifactRoot } from './artifact-root.js';
 import { batchFoldersOnline, type DirectoryListingIndex, type FolderProbeCache } from './folder-probe-cache.js';
 import { ensureGridThumbnail, generateThumbnail, storedAnalysisFramePath } from './thumbnail.js';
@@ -352,7 +352,7 @@ export const resolveThumbnailPath = async (
     : discovered;
   if (!root.ok) return root;
   const { thumbnailPath } = artifactPaths(deps.fs, root.value, videoPath.value, null);
-  const exists = await deps.fs.exists(thumbnailPath);
+  const exists = await isNonEmptyFile(deps.fs, thumbnailPath);
   if (!exists.ok) return exists;
   if (exists.value) return ok(thumbnailPath);
   if (thumbnails === 'existing') return ok(null);
@@ -389,7 +389,7 @@ export const resolveGridThumbnailPath = async (
     : discovered;
   if (!root.ok) return root;
   const { gridThumbnailPath, framesDir } = artifactPaths(deps.fs, root.value, videoPath.value, null);
-  const exists = await deps.fs.exists(gridThumbnailPath);
+  const exists = await isNonEmptyFile(deps.fs, gridThumbnailPath);
   if (!exists.ok) return exists;
   if (exists.value) return ok(gridThumbnailPath);
   if (thumbnails === 'existing') return ok(null);

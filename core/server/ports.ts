@@ -1052,12 +1052,38 @@ export interface MediaProbe {
   createdAtUtc: string | null;
 }
 
+export class MediaStoppedError extends Error {
+  override readonly name = 'MediaStoppedError';
+
+  constructor(message: string, readonly reason: 'cancelled' | 'timeout') {
+    super(message);
+  }
+}
+
+export const mediaStopReason = (error: AppError): MediaStoppedError['reason'] | null =>
+  error.details instanceof MediaStoppedError ? error.details.reason : null;
+
+export interface MediaProbeInput {
+  videoPath: string;
+  signal?: AbortSignal | undefined;
+}
+
 export interface ExtractFramesInput {
   videoPath: string;
   outputDirectory: string;
   frameCount: number;
   durationSeconds?: number | null | undefined;
   signal?: AbortSignal | undefined;
+}
+
+export interface MissingFrame {
+  frame: number;
+  reason: string;
+}
+
+export interface FrameExtraction {
+  framePaths: string[];
+  missingFrames?: MissingFrame[] | undefined;
 }
 
 export interface ExtractAudioInput {
@@ -1080,6 +1106,7 @@ export interface ThumbnailInput {
   force: boolean;
   fit?: 'inside' | 'cover' | undefined;
   priority?: 'foreground' | 'background' | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export interface ThumbnailGeneration {
@@ -1096,6 +1123,7 @@ export interface ThumbnailFromFrameInput {
   force: boolean;
   fit?: 'inside' | 'cover' | undefined;
   priority?: 'foreground' | 'background' | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export interface FaceDetection {
@@ -1118,10 +1146,18 @@ export interface AlignedFaceCrop {
 
 export interface FaceEnginePort {
   load(): Promise<Result<void, AppError>>;
-  detect(frame: FaceFrameInput | string): Promise<Result<FaceDetection[], AppError>>;
-  align(frame: FaceFrameInput | string, detection: FaceDetection): Promise<Result<AlignedFaceCrop, AppError>>;
-  embed(alignedCrop: AlignedFaceCrop): Promise<Result<Float32Array, AppError>>;
-  writeCrop(alignedCrop: AlignedFaceCrop, outputPath: string): Promise<Result<void, AppError>>;
+  detect(frame: FaceFrameInput | string, signal?: AbortSignal | undefined): Promise<Result<FaceDetection[], AppError>>;
+  align(
+    frame: FaceFrameInput | string,
+    detection: FaceDetection,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<AlignedFaceCrop, AppError>>;
+  embed(alignedCrop: AlignedFaceCrop, signal?: AbortSignal | undefined): Promise<Result<Float32Array, AppError>>;
+  writeCrop(
+    alignedCrop: AlignedFaceCrop,
+    outputPath: string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<void, AppError>>;
   dispose(): Promise<Result<void, AppError>>;
   dependency(): Promise<Result<DependencyStatus, AppError>>;
 }
@@ -1133,8 +1169,8 @@ export interface CliPathPort {
 }
 
 export interface MediaPort {
-  probe(input: { videoPath: string }): Promise<Result<MediaProbe, AppError>>;
-  extractFrames(input: ExtractFramesInput): Promise<Result<{ framePaths: string[] }, AppError>>;
+  probe(input: MediaProbeInput): Promise<Result<MediaProbe, AppError>>;
+  extractFrames(input: ExtractFramesInput): Promise<Result<FrameExtraction, AppError>>;
   extractAudio(input: ExtractAudioInput): Promise<Result<AudioExtraction, AppError>>;
   thumbnail(input: ThumbnailInput): Promise<Result<ThumbnailGeneration, AppError>>;
   thumbnailFromFrame(input: ThumbnailFromFrameInput): Promise<Result<ThumbnailGeneration, AppError>>;

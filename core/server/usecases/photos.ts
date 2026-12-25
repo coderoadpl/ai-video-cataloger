@@ -65,7 +65,7 @@ import { resolveConfigValues } from './config-resolution.js';
 import { photoArtifactsRoot, photoGridThumbPath, photoProxyPath, photoThumbPath } from './photo-artifacts.js';
 import { reportStep as report } from './process-drive-batch.js';
 import { buildSearchMatch, sanitizeSearchQuery } from './search.js';
-import { isUnderExcludedDirectory, shouldSkipDirectory } from './shared.js';
+import { isNonEmptyFile, isUnderExcludedDirectory, shouldSkipDirectory } from './shared.js';
 import { GRID_THUMBNAIL_GENERATION_VERSION, generateGridThumbnail, type GridThumbnailCandidate } from './thumbnail.js';
 import { faceArtifactsInstalled, facesEnabled, runPhotoFacesIndexPass } from './faces.js';
 
@@ -290,6 +290,9 @@ export const runPhotoScan = async (
 };
 
 const isAborted = (progress: JobExecutionContext | undefined): boolean => progress?.signal.aborted === true;
+
+const cancelledPass = (): Result<never, AppError> =>
+  ({ ok: false, error: appError('processing_error', JOB_CANCELLED_ERROR_MESSAGE) });
 
 const runChainedProxiesPass = async (
   deps: PhotosDeps,
@@ -683,6 +686,7 @@ export const runPhotoProxiesPass = async (
       let cursor = 0;
       const runWorker = async (): Promise<Result<void, AppError>> => {
         for (;;) {
+          if (isAborted(progress)) return cancelledPass();
           const index = cursor;
           cursor += 1;
           if (index >= batch.length) return ok(undefined);
@@ -788,7 +792,9 @@ const processProxyCandidate = async (
       gridThumbnailPath: gridThumbPath,
       force,
       priority: 'background',
+      signal: progress?.signal,
     });
+    if (isAborted(progress)) return cancelledPass();
     if (!grid.ok) counters.gridFailed += 1;
     return ok(undefined);
   }
@@ -879,12 +885,8 @@ export const runPhotoGridThumbsPass = async (
     }
     const proxyPath = photoProxyPath(deps.fs, artifactsRoot, fingerprint);
     const gridThumbnailPath = photoGridThumbPath(deps.fs, artifactsRoot, fingerprint);
-    if (!input.force && existingThumbFiles !== null && existingThumbFiles.has(`${fingerprint}.grid.jpg`)) {
-      skipped += 1;
-      continue;
-    }
-    if (!stalePaths.has(gridThumbnailPath)) {
-      const cached = await deps.fs.isFile(gridThumbnailPath);
+    if (existingThumbFiles === null ? !stalePaths.has(gridThumbnailPath) : existingThumbFiles.has(`${fingerprint}.grid.jpg`)) {
+      const cached = await isNonEmptyFile(deps.fs, gridThumbnailPath);
       if (!cached.ok) return cached;
       if (cached.value) { skipped += 1; continue; }
     }
@@ -897,7 +899,9 @@ export const runPhotoGridThumbsPass = async (
       gridThumbnailPath,
       force: input.force,
       priority: 'background',
+      signal: progress?.signal,
     });
+    if (isAborted(progress)) return cancelledPass();
     if (!grid.ok) {
       failed += 1;
       await report(progress, 'photo-grid-thumb-failed', { fingerprint, code: grid.error.code });
@@ -991,7 +995,7 @@ const resolveGridThumbPath = async (
   fingerprint: string,
 ): Promise<Result<string | null, AppError>> => {
   const gridThumbPath = photoGridThumbPath(deps.fs, artifactsRoot, fingerprint);
-  const exists = await deps.fs.exists(gridThumbPath);
+  const exists = await isNonEmptyFile(deps.fs, gridThumbPath);
   if (!exists.ok) return exists;
   return ok(exists.value ? gridThumbPath : null);
 };

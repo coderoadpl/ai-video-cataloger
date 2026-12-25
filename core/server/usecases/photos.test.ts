@@ -30,6 +30,7 @@ import {
   enqueuePhotoProcess,
   enqueuePhotoProxies,
   enqueuePhotoScan,
+  PHOTO_PROXY_CONCURRENCY,
   photosDetail,
   photosFolderTree,
   photosForget,
@@ -883,6 +884,37 @@ describe('runPhotoGridThumbsPass', () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it('regenerates an empty .grid.jpg found in the directory listing', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+    const gridPath = `/home/.ai-video-cataloger/photo-artifacts/thumbs/${fingerprintOf('a')}.grid.jpg`;
+    fs.addFile(gridPath, { size: 0 });
+
+    const pass = await runPhotoGridThumbsPass(deps, { force: false });
+
+    expect(pass).toMatchObject({ ok: true, value: { candidates: 1, generated: 1, skipped: 0, failed: 0 } });
+    expect(await fs.stat(gridPath)).toMatchObject({ ok: true, value: { size: 9 } });
+  });
+
+  it('reports a cancellation instead of a failed photo when the last grid thumb is aborted', async () => {
+    const { deps, fs, media } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+    const controller = new AbortController();
+    vi.spyOn(media, 'thumbnailFromFrame').mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+    });
+
+    const pass = await runPhotoGridThumbsPass(deps, { force: true }, {
+      signal: controller.signal,
+      reportProgress: () => Promise.resolve(ok(undefined)),
+    });
+
+    expect(pass).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+  });
+
   it('reports zero candidates when no proxies exist yet, instead of an error', async () => {
     const { deps } = buildDeps();
 
@@ -961,6 +993,32 @@ describe('enqueuePhotoGridThumbs', () => {
     if (!enqueued.ok) return;
     const record = await jobs.get(enqueued.value.jobId);
     expect(record).toMatchObject({ ok: true, value: { status: 'completed', kind: 'photo_grid_thumbs' } });
+  });
+});
+
+describe('cancelling the proxies pass', () => {
+  it.each([1, 20])('stops inside the last batch when the run is cancelled at photo %i of 20', async (cancelledPhoto) => {
+    const { deps, fs, photoMedia, media } = buildDeps();
+    for (let index = 0; index < 20; index += 1) fs.addFile(`/work/photos/${String(index)}.jpg`, { content: String(index) });
+    await runPhotoScan(deps, { root: '/work/photos' });
+    const proxiesBefore = photoMedia.calls.length;
+    const controller = new AbortController();
+    let started = 0;
+    vi.spyOn(media, 'thumbnailFromFrame').mockImplementation(() => {
+      started += 1;
+      if (started === cancelledPhoto) controller.abort();
+      return Promise.resolve(controller.signal.aborted
+        ? { ok: false, error: appError('processing_error', 'FFmpeg was cancelled') }
+        : ok({ path: '/thumb.jpg', generated: true, skipped: false }));
+    });
+
+    const pass = await runPhotoProxiesPass(deps, { root: '/work/photos', force: true }, {
+      signal: controller.signal,
+      reportProgress: () => Promise.resolve(ok(undefined)),
+    });
+
+    expect(pass).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+    expect(photoMedia.calls.length - proxiesBefore).toBeLessThan(cancelledPhoto + PHOTO_PROXY_CONCURRENCY);
   });
 });
 

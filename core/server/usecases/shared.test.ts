@@ -1,6 +1,8 @@
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { appError } from '@core/domain/index.js';
 
 import { InMemoryFileSystem } from '../../../test/server/usecases/test-fakes.js';
 
@@ -8,6 +10,7 @@ import {
   artifactPaths,
   classifyOfflineFolder,
   gridThumbnailArtifactPath,
+  isNonEmptyFile,
   parseSummary,
   summaryDataSchema,
   thumbnailArtifactPath,
@@ -21,6 +24,26 @@ const summary = {
   fullAnalysis: 'DESCRIPTION: A useful description\nFILENAME: useful-description',
   analyzedAt: '2026-07-14T12:00:00.000Z',
 } as const;
+
+describe('isNonEmptyFile', () => {
+  it('accepts only a file with content', async () => {
+    const fs = new InMemoryFileSystem('/work');
+    fs.addFile('/work/full.jpg', { size: 1 });
+    fs.addFile('/work/empty.jpg', { size: 0 });
+
+    expect(await isNonEmptyFile(fs, '/work/full.jpg')).toEqual({ ok: true, value: true });
+    expect(await isNonEmptyFile(fs, '/work/empty.jpg')).toEqual({ ok: true, value: false });
+    expect(await isNonEmptyFile(fs, '/work/absent.jpg')).toEqual({ ok: true, value: false });
+  });
+
+  it('passes on any error other than a missing file', async () => {
+    const fs = new InMemoryFileSystem('/work');
+    const failure = { ok: false, error: appError('read_error', 'EIO') } as const;
+    vi.spyOn(fs, 'stat').mockResolvedValue(failure);
+
+    expect(await isNonEmptyFile(fs, '/work/full.jpg')).toEqual(failure);
+  });
+});
 
 describe('shared summary data contract', () => {
   it('validates and parses the persisted summary shape through the same contract', () => {

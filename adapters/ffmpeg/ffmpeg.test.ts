@@ -1,9 +1,9 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { appError, ok, type AppError, type Result } from '@core/domain/index.js';
 
@@ -26,7 +26,9 @@ import {
   type FfmpegCommand,
   type FfmpegMetadata,
   type FfmpegRuntime,
+  type SupervisionOptions,
 } from './index.js';
+import { DEFAULT_PROCESS_LIMITS, supervise, type ProcessLimits } from './supervise.js';
 
 const tempRoots: string[] = [];
 
@@ -242,6 +244,30 @@ describe('FfmpegMediaAdapter', () => {
         path.join(outputDirectory, 'frame-003.jpg'),
         path.join(outputDirectory, 'frame-004.jpg'),
       ],
+      missingFrames: [
+        { frame: 5, reason: 'FFmpeg wrote no picture at 71.429 s' },
+        { frame: 6, reason: 'FFmpeg wrote no picture at 85.714 s' },
+      ],
+    }));
+  });
+
+  it('names the ffmpeg error of a frame it had to leave out', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
+    const outputDirectory = path.join(root, 'frames', 'clip');
+    runtime.failedOutputs.add(path.join(outputDirectory, 'frame-002.jpg'));
+    const adapter = adapterWithFakeRuntime(runtime);
+
+    const extracted = await adapter.extractFrames({
+      videoPath: path.join(root, 'clip.mp4'),
+      outputDirectory,
+      frameCount: 3,
+    });
+
+    expect(extracted).toEqual(ok({
+      framePaths: [path.join(outputDirectory, 'frame-001.jpg'), path.join(outputDirectory, 'frame-003.jpg')],
+      missingFrames: [{ frame: 2, reason: 'corrupt packet' }],
     }));
   });
 
@@ -341,7 +367,7 @@ describe('FfmpegMediaAdapter', () => {
       outputPath: path.join(root, 'clip.wav'),
       signal: controller.signal,
     });
-    await Promise.resolve();
+    await expect.poll(() => runtime.commands.length).toBe(1);
 
     controller.abort();
     const result = await extracting;
@@ -350,9 +376,341 @@ describe('FfmpegMediaAdapter', () => {
     expect(runtime.commands[0]?.operations).toContainEqual({ name: 'kill', value: 'SIGTERM' });
   });
 
+  it('kills ffmpeg once it has spawned when the abort came before that', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    runtime.autoStart = false;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const controller = new AbortController();
+    const extracting = adapter.extractFrames({
+      videoPath: path.join(root, 'clip.mp4'),
+      outputDirectory: path.join(root, 'frames'),
+      frameCount: 4,
+      signal: controller.signal,
+    });
+    await expect.poll(() => runtime.commands.length).toBe(1);
+
+    controller.abort();
+    runtime.commands[0]?.spawned();
+    const result = await extracting;
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'FFmpeg was cancelled' } });
+    expect(runtime.commands).toHaveLength(1);
+    expect(runtime.commands[0]?.operations).toContainEqual({ name: 'kill', value: 'SIGTERM' });
+  });
+
+  it('escalates to SIGKILL and gives up on a command that never exits', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    runtime.diesOnKill = false;
+    const adapter = adapterWithFakeRuntime(runtime, { frameTimeoutMs: 20, terminateGraceMs: 20, killGraceMs: 20 });
+
+    const result = await adapter.extractFrames({
+      videoPath: path.join(root, 'clip.mp4'),
+      outputDirectory: path.join(root, 'frames'),
+      frameCount: 4,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'processing_error', message: 'FFmpeg did not respond within 0.02 s and was stopped' },
+    });
+    expect(runtime.commands).toHaveLength(2);
+    for (const command of runtime.commands) {
+      expect(command.operations.filter((operation) => operation.name === 'kill')).toEqual([
+        { name: 'kill', value: 'SIGTERM' },
+        { name: 'kill', value: 'SIGKILL' },
+      ]);
+      expect(command.child.released).toEqual(['stdin', 'stdout', 'stderr', 'unref']);
+    }
+  });
+
+  it('kills and releases a child that spawns only after its command was given up', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    runtime.autoStart = false;
+    runtime.diesOnKill = false;
+    const adapter = adapterWithFakeRuntime(runtime, { frameTimeoutMs: 20, terminateGraceMs: 20, killGraceMs: 20 });
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(root, 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: false,
+    });
+    const command = runtime.commands[0];
+    if (command === undefined) throw new Error('Expected an ffmpeg command');
+    const killsBeforeSpawn = command.operations.filter((operation) => operation.name === 'kill');
+    command.spawned();
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 0.02 s and was stopped' } });
+    expect(killsBeforeSpawn).toEqual([]);
+    expect(command.operations.at(-1)).toEqual({ name: 'kill', value: 'SIGKILL' });
+    expect(command.child.released).toEqual(['stdin', 'stdout', 'stderr', 'unref']);
+  });
+
+  it('hands its limits and the abort signal to the probes for system binaries', async () => {
+    const probe = new FakeCommandProbe({ ffmpeg: 'ffmpeg version 6.1', ffprobe: 'ffprobe version 6.1' });
+    const adapter = new FfmpegMediaAdapter({
+      runtime: new FakeFfmpegRuntime(),
+      binaryResolver: emptyResolver,
+      commandProbe: probe,
+      limits: { versionTimeoutMs: 7 },
+    });
+    const { signal } = new AbortController();
+
+    await adapter.probe({ videoPath: '/work/clip.mp4', signal });
+
+    expect(probe.options).toHaveLength(2);
+    for (const options of probe.options) {
+      expect(options?.limits.versionTimeoutMs).toBe(7);
+      expect(options?.signal).toBe(signal);
+    }
+  });
+
+  it('reports a cancelled version probe as a cancellation, not as a missing binary', async () => {
+    const controller = new AbortController();
+    const runtime = new FakeFfmpegRuntime();
+    const adapter = new FfmpegMediaAdapter({
+      runtime,
+      binaryResolver: emptyResolver,
+      commandProbe: {
+        run: () => {
+          controller.abort();
+          return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+        },
+      },
+    });
+
+    const decoded = await adapter.decodeFrameRgb({ kind: 'image-path', imagePath: '/work/frame.jpg' }, controller.signal);
+
+    expect(decoded).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'FFmpeg was cancelled' } });
+    expect(runtime.configurations).toEqual([]);
+  });
+
+  it('reports a single timed-out frame as missing, removes its partial file and keeps the rest', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
+    const outputDirectory = path.join(root, 'frames');
+    const frame = (index: number): string => frameOutputPath(outputDirectory, index);
+    runtime.hangingOutputs.add(frame(1)).add(frame(3));
+    const adapter = adapterWithFakeRuntime(runtime, { frameTimeoutMs: 100 });
+
+    const result = await adapter.extractFrames({ videoPath: path.join(root, 'clip.mp4'), outputDirectory, frameCount: 4 });
+
+    const reason = 'FFmpeg did not respond within 0.1 s and was stopped';
+    expect(result).toEqual(ok({
+      framePaths: [frame(2), frame(4)],
+      missingFrames: [{ frame: 1, reason }, { frame: 3, reason }],
+    }));
+    expect(readdirSync(outputDirectory).sort()).toEqual(['frame-002.jpg', 'frame-004.jpg']);
+  });
+
+  it('fails the extraction after two timed-out frames in a row', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
+    const outputDirectory = path.join(root, 'frames');
+    runtime.hangingOutputs.add(frameOutputPath(outputDirectory, 2)).add(frameOutputPath(outputDirectory, 3));
+    const adapter = adapterWithFakeRuntime(runtime, { frameTimeoutMs: 100 });
+
+    const result = await adapter.extractFrames({ videoPath: path.join(root, 'clip.mp4'), outputDirectory, frameCount: 6 });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 0.1 s and was stopped' } });
+    expect(runtime.commands).toHaveLength(3);
+  });
+
+  it('releases a queued thumbnail as soon as it is cancelled, without waiting for a slot', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const request = (name: string, signal?: AbortSignal): Parameters<FfmpegMediaAdapter['thumbnail']>[0] => ({
+      videoPath: path.join(root, `${name}.mp4`),
+      thumbnailPath: path.join(root, `${name}.jpg`),
+      seekPercent: 0.25,
+      width: 128,
+      height: 72,
+      force: true,
+      signal,
+    });
+    const running = Array.from({ length: THUMBNAIL_CONCURRENCY }, (_value, index) => adapter.thumbnail(request(`running-${String(index)}`)));
+    await expect.poll(() => runtime.commands.length).toBe(THUMBNAIL_CONCURRENCY);
+    const controller = new AbortController();
+    const queued = adapter.thumbnail(request('queued', controller.signal));
+    const next = adapter.thumbnail(request('next'));
+
+    controller.abort();
+    const cancelled = await Promise.race([queued, new Promise((resolve) => setTimeout(() => resolve('still queued'), 500))]);
+
+    expect(cancelled).toMatchObject({ ok: false, error: { message: 'Thumbnail generation was cancelled' } });
+    runtime.commands[0]?.complete();
+    await expect.poll(() => runtime.commands.length).toBe(THUMBNAIL_CONCURRENCY + 1);
+    expect(runtime.commands[THUMBNAIL_CONCURRENCY]?.videoPath).toBe(path.join(root, 'next.mp4'));
+    for (const command of runtime.commands.slice(1)) command.complete();
+    await Promise.all([...running, next]);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the original failure when the temporary thumbnail cannot be removed', async () => {
+    const root = await tempRoot();
+    const thumbnailsDirectory = path.join(root, 'thumbnails');
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    runtime.writesOutputs = true;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const generation = adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(thumbnailsDirectory, 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: true,
+    });
+    await expect.poll(() => runtime.commands.length).toBe(1);
+
+    chmodSync(thumbnailsDirectory, 0o500);
+    runtime.commands[0]?.fail(new Error('drive went away'));
+    const result = await generation.finally(() => chmodSync(thumbnailsDirectory, 0o700));
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'drive went away' } });
+  });
+
+  it('settles a stopped process even when killing and abandoning it throw', async () => {
+    const refuse = (): never => {
+      throw new Error('kill EPERM');
+    };
+
+    const result = await supervise({
+      label: 'FFmpeg',
+      timeoutMs: 10,
+      limits: { ...DEFAULT_PROCESS_LIMITS, terminateGraceMs: 10, killGraceMs: 10 },
+      start: () => ({ kill: refuse, abandon: refuse }),
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 0.01 s and was stopped' } });
+  });
+
+  it('lets a long audio extraction run while its output grows, and stops it once the status only repeats', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    const stallMs = 400;
+    const adapter = adapterWithFakeRuntime(runtime, { audioStallTimeoutMs: stallMs });
+    let settled = false;
+    const extracting = adapter.extractAudio({
+      videoPath: path.join(root, 'clip.mp4'),
+      outputPath: path.join(root, 'clip.wav'),
+    }).finally(() => {
+      settled = true;
+    });
+    await expect.poll(() => runtime.commands.length).toBe(1);
+    const reportFor = async (durationMs: number, statusAt: (tick: number) => string): Promise<void> => {
+      const startedAt = Date.now();
+      for (let tick = 0; !settled && Date.now() - startedAt < durationMs; tick += 1) {
+        runtime.commands[0]?.stderr(statusAt(tick));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    await reportFor(stallMs * 2, (tick) => ffmpegStatus(tick));
+    expect(settled).toBe(false);
+
+    await reportFor(stallMs * 5, () => ffmpegStatus(0));
+
+    expect(settled).toBe(true);
+    expect(await extracting).toMatchObject({ ok: false, error: { code: 'processing_error' } });
+    expect(runtime.commands[0]?.operations).toContainEqual({ name: 'kill', value: 'SIGTERM' });
+  });
+
+  it('resolves a queued thumbnail without starting ffmpeg once its signal is aborted', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    const adapter = adapterWithFakeRuntime(runtime);
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(root, 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: false,
+      signal: controller.signal,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error' } });
+    expect(runtime.commands).toEqual([]);
+  });
+
+  it('regenerates an empty thumbnail an interrupted run left behind', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const thumbnailPath = path.join(root, 'clip.jpg');
+    await writeFile(thumbnailPath, '');
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath,
+      width: 128,
+      height: 72,
+      force: false,
+    });
+
+    expect(result).toEqual(ok({ path: thumbnailPath, generated: true, skipped: false }));
+    expect(statSync(thumbnailPath).size).toBeGreaterThan(0);
+  });
+
+  it('keeps the previous thumbnail and no partial file when ffmpeg fails after writing', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    runtime.writesOutputs = true;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const thumbnailPath = path.join(root, 'clip.jpg');
+    await writeFile(thumbnailPath, 'previous');
+
+    const generating = adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath,
+      width: 128,
+      height: 72,
+      force: true,
+    });
+    await expect.poll(() => runtime.commands.length).toBe(1);
+    expect(readFileSync(thumbnailPath, 'utf8')).toBe('previous');
+    runtime.commands[0]?.fail(new Error('interrupted'));
+
+    expect(await generating).toMatchObject({ ok: false, error: { message: 'interrupted' } });
+    expect(readFileSync(thumbnailPath, 'utf8')).toBe('previous');
+    expect(readdirSync(root)).toEqual(['clip.jpg']);
+  });
+
+  it('fails when ffmpeg succeeds without writing a thumbnail', async () => {
+    const root = await tempRoot();
+    const adapter = adapterWithFakeRuntime(new FakeFfmpegRuntime());
+    const thumbnailPath = path.join(root, 'clip.jpg');
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath,
+      width: 128,
+      height: 72,
+      force: false,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error' } });
+    expect(readdirSync(root)).toEqual([]);
+  });
+
   it('generates a 128x72 thumbnail at 25 percent duration and skips existing thumbnails without force', async () => {
     const root = await tempRoot();
     const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
     const adapter = adapterWithFakeRuntime(runtime);
     const videoPath = path.join(root, 'clip.mp4');
     const thumbnailPath = path.join(root, '.ai-video-cataloger', 'thumbnails', 'clip.jpg');
@@ -365,8 +723,6 @@ describe('FfmpegMediaAdapter', () => {
       height: 72,
       force: false,
     });
-    await mkdir(path.dirname(thumbnailPath), { recursive: true });
-    await writeFile(thumbnailPath, 'existing');
     const skipped = await adapter.thumbnail({
       videoPath,
       thumbnailPath,
@@ -382,7 +738,7 @@ describe('FfmpegMediaAdapter', () => {
       { name: 'seekInput', value: 25 },
       { name: 'frames', value: 1 },
       { name: 'videoFilters', value: thumbnailScaleFilter(128, 72) },
-      { name: 'output', value: thumbnailPath },
+      { name: 'output', value: expect.stringMatching(/\/\.thumbnail-[0-9a-f-]+\.jpg$/) },
       { name: 'run' },
     ]);
     expect(runtime.commands).toHaveLength(1);
@@ -391,6 +747,7 @@ describe('FfmpegMediaAdapter', () => {
   it('generates a thumbnail from a stored frame without seeking, and skips existing thumbnails without force', async () => {
     const root = await tempRoot();
     const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
     const adapter = adapterWithFakeRuntime(runtime);
     const framePath = path.join(root, 'frames', 'clip', 'frame-001.jpg');
     const thumbnailPath = path.join(root, '.ai-video-cataloger', 'thumbnails', 'clip.jpg');
@@ -402,8 +759,6 @@ describe('FfmpegMediaAdapter', () => {
       height: 72,
       force: false,
     });
-    await mkdir(path.dirname(thumbnailPath), { recursive: true });
-    await writeFile(thumbnailPath, 'existing');
     const skipped = await adapter.thumbnailFromFrame({
       framePath,
       thumbnailPath,
@@ -417,7 +772,7 @@ describe('FfmpegMediaAdapter', () => {
     expect(runtime.commands[0]?.operations).toEqual([
       { name: 'frames', value: 1 },
       { name: 'videoFilters', value: thumbnailScaleFilter(128, 72) },
-      { name: 'output', value: thumbnailPath },
+      { name: 'output', value: expect.stringMatching(/\/\.thumbnail-[0-9a-f-]+\.jpg$/) },
       { name: 'run' },
     ]);
     expect(runtime.commands).toHaveLength(1);
@@ -427,6 +782,7 @@ describe('FfmpegMediaAdapter', () => {
   it('generates a cover-fit thumbnail from a stored frame with a center crop', async () => {
     const root = await tempRoot();
     const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
     const adapter = adapterWithFakeRuntime(runtime);
     const framePath = path.join(root, 'frames', 'clip', 'frame-001.jpg');
     const thumbnailPath = path.join(root, '.ai-video-cataloger', 'thumbnails', 'clip.grid.jpg');
@@ -444,7 +800,7 @@ describe('FfmpegMediaAdapter', () => {
     expect(runtime.commands[0]?.operations).toEqual([
       { name: 'frames', value: 1 },
       { name: 'videoFilters', value: "scale=w=512:h=512:force_original_aspect_ratio=increase,crop=512:512" },
-      { name: 'output', value: thumbnailPath },
+      { name: 'output', value: expect.stringMatching(/\/\.thumbnail-[0-9a-f-]+\.jpg$/) },
       { name: 'run' },
     ]);
   });
@@ -600,6 +956,18 @@ describe('FfmpegMediaAdapter', () => {
       gpsLon: null,
       createdAtUtc: null,
     }));
+  });
+
+  it('reads the rotation from the display matrix when there is no rotate tag', async () => {
+    const runtime = new FakeFfmpegRuntime();
+    runtime.metadata = {
+      format: { duration: 100 },
+      streams: [{ codec_type: 'video', width: 1920, height: 1080, side_data_list: [{}, { rotation: -90 }] }],
+    };
+
+    const result = await adapterWithFakeRuntime(runtime).probe({ videoPath: '/video/portrait.mov' });
+
+    expect(result.ok && result.value.rotation).toBe(90);
   });
 
   it('extracts creation_time from the container tags and normalises it to UTC', async () => {
@@ -864,14 +1232,340 @@ describe('FfmpegMediaAdapter optional real-binary smoke', () => {
   }, scaledTimeout(30_000));
 });
 
+describe.skipIf(process.platform === 'win32')('FfmpegMediaAdapter with misbehaving binaries', () => {
+  afterEach(async () => {
+    await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
+    tempRoots.length = 0;
+  });
+
+  it('kills an ffprobe that hangs and ignores SIGTERM', async () => {
+    const root = await tempRoot();
+    const pidPath = path.join(root, 'pid');
+    const ffprobe = script(root, 'ffprobe', `trap '' TERM\necho $$ > '${pidPath}'\nwhile :; do sleep 0.05; done`);
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => '/usr/bin/false', bundledFfprobePath: () => ffprobe },
+      limits: { probeTimeoutMs: 1_000, terminateGraceMs: 100, killGraceMs: 5_000 },
+    });
+
+    const result = await adapter.probe({ videoPath: path.join(root, 'clip.mp4') });
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'processing_error',
+        message: 'ffprobe did not respond within 1 s and was stopped',
+        details: expect.any(Error),
+      },
+    });
+    const pid = Number(readFileSync(pidPath, 'utf8'));
+    expect(() => process.kill(pid, 0)).toThrow('ESRCH');
+  }, scaledTimeout(15_000));
+
+  it('stops a running ffprobe when the probe is aborted', async () => {
+    const root = await tempRoot();
+    const ffprobe = script(root, 'ffprobe', 'exec sleep 30');
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => '/usr/bin/false', bundledFfprobePath: () => ffprobe },
+    });
+
+    const result = await adapter.probe({ videoPath: path.join(root, 'clip.mp4'), signal: AbortSignal.timeout(100) });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'ffprobe was cancelled' } });
+  }, scaledTimeout(15_000));
+
+  it('stops a running RGB decode without falling back to the stored frame when it is aborted', async () => {
+    const root = await tempRoot();
+    const logPath = path.join(root, 'decodes');
+    const fallbackImagePath = path.join(root, 'frame-001.jpg');
+    writeFileSync(fallbackImagePath, 'f');
+    const controller = new AbortController();
+    const ffmpeg = script(root, 'ffmpeg', `echo "$*" >> '${logPath}'\nexec sleep 30`);
+    const ffprobe = script(root, 'ffprobe', `echo '{"streams":[{"codec_type":"video","width":2,"height":2}]}'`);
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => ffprobe },
+    });
+
+    const decoding = adapter.decodeFrameRgb({
+      kind: 'video-timestamp',
+      videoPath: path.join(root, 'clip.mp4'),
+      timestampS: 1,
+      fallbackImagePath,
+    }, controller.signal);
+    await vi.waitFor(() => expect(existsSync(logPath)).toBe(true), { timeout: scaledTimeout(10_000) });
+    controller.abort();
+
+    expect(await decoding).toMatchObject({ ok: false, error: { message: 'ffmpeg was cancelled' } });
+    expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(1);
+  }, scaledTimeout(15_000));
+
+  it.each([
+    { name: 'no earlier crop', earlierCrop: null },
+    { name: 'an earlier valid crop', earlierCrop: 'earlier crop' },
+  ])('leaves $name as it was when a JPEG encode is aborted after partial output', async ({ earlierCrop }) => {
+    const root = await tempRoot();
+    const cropDirectory = path.join(root, 'faces', 'obs', 'fp-a');
+    const cropPath = path.join(cropDirectory, '1-1.jpg');
+    mkdirSync(cropDirectory, { recursive: true });
+    if (earlierCrop !== null) writeFileSync(cropPath, earlierCrop);
+    const startedPath = path.join(root, 'started');
+    const controller = new AbortController();
+    const adapter = encoderAdapter(root, `printf partial > "$output"\ntouch '${startedPath}'\nexec sleep 30`);
+
+    const encoding = adapter.encodeRgbJpeg(onePixel, cropPath, controller.signal);
+    await vi.waitFor(() => expect(existsSync(startedPath)).toBe(true), { timeout: scaledTimeout(10_000) });
+    const filesWhileEncoding = readdirSync(cropDirectory);
+    controller.abort();
+
+    expect(await encoding).toMatchObject({ ok: false, error: { message: 'ffmpeg was cancelled' } });
+    expect(filesWhileEncoding).toHaveLength(earlierCrop === null ? 1 : 2);
+    expect(readdirSync(cropDirectory)).toEqual(earlierCrop === null ? [] : ['1-1.jpg']);
+    if (earlierCrop !== null) expect(readFileSync(cropPath, 'utf8')).toBe(earlierCrop);
+  }, scaledTimeout(15_000));
+
+  it.each([
+    { name: 'fails after partial output', body: 'printf partial > "$output"\necho broken >&2\nexit 1', message: 'broken' },
+    { name: 'reports success with an empty file', body: ': > "$output"', message: 'FFmpeg wrote no crop' },
+  ])('keeps the earlier crop when the encoder $name', async ({ body, message }) => {
+    const root = await tempRoot();
+    const cropDirectory = path.join(root, 'crops');
+    const cropPath = path.join(cropDirectory, '1-1.jpg');
+    mkdirSync(cropDirectory);
+    writeFileSync(cropPath, 'earlier crop');
+
+    const result = await encoderAdapter(root, body).encodeRgbJpeg(onePixel, cropPath);
+
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(message) } });
+    expect(readdirSync(cropDirectory)).toEqual(['1-1.jpg']);
+    expect(readFileSync(cropPath, 'utf8')).toBe('earlier crop');
+  }, scaledTimeout(15_000));
+
+  it('replaces an earlier crop once the encoder has finished', async () => {
+    const root = await tempRoot();
+    const cropDirectory = path.join(root, 'crops');
+    const cropPath = path.join(cropDirectory, '1-1.jpg');
+    mkdirSync(cropDirectory);
+    writeFileSync(cropPath, 'earlier crop');
+
+    const result = await encoderAdapter(root, 'printf complete > "$output"').encodeRgbJpeg(onePixel, cropPath);
+
+    expect(result.ok).toBe(true);
+    expect(readdirSync(cropDirectory)).toEqual(['1-1.jpg']);
+    expect(readFileSync(cropPath, 'utf8')).toBe('complete');
+  }, scaledTimeout(15_000));
+
+  it.skipIf(!canRunRealBinaries)('closes the pipes of a real ffmpeg that a surviving process still holds open', async () => {
+    const root = await tempRoot();
+    const pidPath = path.join(root, 'pid');
+    const ffmpeg = script(root, 'ffmpeg', [
+      `case "$*" in *-i*) ;; *) exec '${realBinaries.ffmpeg.path}' "$@";; esac`,
+      '(while echo tick >&2; do sleep 0.05; done) &',
+      `echo $! > '${pidPath}'`,
+      'exec sleep 30',
+    ].join('\n'));
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => realBinaries.ffprobe.path },
+      limits: { frameTimeoutMs: 3_000, terminateGraceMs: 100, killGraceMs: 100 },
+    });
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(root, 'thumbnails', 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: false,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 3 s and was stopped' } });
+    const survivor = Number(readFileSync(pidPath, 'utf8'));
+    try {
+      await vi.waitFor(() => expect(() => process.kill(survivor, 0)).toThrow('ESRCH'), { timeout: scaledTimeout(5_000) });
+    } finally {
+      try {
+        process.kill(survivor, 'SIGKILL');
+      } catch (cause) {
+        expect(cause).toMatchObject({ code: 'ESRCH' });
+      }
+    }
+  }, scaledTimeout(20_000));
+
+  it.skipIf(!canRunRealBinaries)('kills a real ffmpeg process that hangs', async () => {
+    const root = await tempRoot();
+    const pidPath = path.join(root, 'pid');
+    const ffmpeg = script(root, 'ffmpeg', [
+      `case "$*" in *-i*) ;; *) exec '${realBinaries.ffmpeg.path}' "$@";; esac`,
+      `echo $$ > '${pidPath}'`,
+      'exec sleep 30',
+    ].join('\n'));
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => realBinaries.ffprobe.path },
+      limits: { frameTimeoutMs: 3_000 },
+    });
+    const thumbnailPath = path.join(root, 'thumbnails', 'clip.jpg');
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath,
+      width: 128,
+      height: 72,
+      force: false,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 3 s and was stopped' } });
+    expect(readdirSync(path.dirname(thumbnailPath))).toEqual([]);
+    const pid = Number(readFileSync(pidPath, 'utf8'));
+    expect(() => process.kill(pid, 0)).toThrow('ESRCH');
+  }, scaledTimeout(30_000));
+
+  it.skipIf(!canRunRealBinaries)('stops a frame command on time however much it reports, without a second ffprobe', async () => {
+    const root = await tempRoot();
+    const probeLogPath = path.join(root, 'probes');
+    const ffmpeg = script(root, 'ffmpeg', [
+      `case "$*" in *-i*) ;; *) exec '${realBinaries.ffmpeg.path}' "$@";; esac`,
+      'tick=0',
+      'while :; do',
+      '  tick=$((tick + 1))',
+      '  echo "frame=$tick fps=25 q=1.0 size=${tick}KiB time=00:00:01.$tick bitrate=1.0kbits/s speed=1x" >&2',
+      '  sleep 0.05',
+      'done',
+    ].join('\n'));
+    const ffprobe = script(root, 'ffprobe', `echo "$*" >> '${probeLogPath}'\nexit 1`);
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => ffprobe },
+      limits: { frameTimeoutMs: 3_000 },
+    });
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(root, 'thumbnails', 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: false,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 3 s and was stopped' } });
+    expect(existsSync(probeLogPath)).toBe(false);
+  }, scaledTimeout(15_000));
+
+  it.skipIf(!canRunRealBinaries)('starts no ffprobe of its own while extracting frames from a clip of known length', async () => {
+    const root = await tempRoot();
+    const clip = path.join(root, 'clip.mp4');
+    synthesizeVideo(clip, '64x36');
+    const probeLogPath = path.join(root, 'probes');
+    const ffprobe = script(root, 'ffprobe', `echo "$*" >> '${probeLogPath}'\nexec '${realBinaries.ffprobe.path}' "$@"`);
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => realBinaries.ffmpeg.path, bundledFfprobePath: () => ffprobe },
+    });
+
+    const extracted = await adapter.extractFrames({
+      videoPath: clip,
+      outputDirectory: path.join(root, 'frames'),
+      frameCount: 3,
+      durationSeconds: 2,
+    });
+    const requested = await adapter.probe({ videoPath: clip });
+
+    expect(extracted.ok && extracted.value.framePaths.length).toBe(3);
+    expect(requested.ok).toBe(true);
+    expect(readFileSync(probeLogPath, 'utf8').trim().split('\n')).toHaveLength(1);
+  }, scaledTimeout(30_000));
+
+  it.each([
+    { rotation: '"-90"', expected: 90 },
+    { rotation: 'null', expected: null },
+  ])('accepts ffprobe output that reports the rotation as $rotation', async ({ rotation, expected }) => {
+    const root = await tempRoot();
+    const metadata = `{"format":{"duration":"2.0"},"streams":[{"codec_type":"video","width":64,"height":36,"side_data_list":[{"rotation":${rotation}}]}]}`;
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: {
+        bundledFfmpegPath: () => '/usr/bin/false',
+        bundledFfprobePath: () => script(root, 'ffprobe', `echo '${metadata}'`),
+      },
+    });
+
+    const result = await adapter.probe({ videoPath: path.join(root, 'clip.mp4') });
+
+    expect(result).toMatchObject({ ok: true, value: { duration: 2, width: 64, height: 36, rotation: expected } });
+  });
+
+  it('survives a child that closes stdin before reading its input', async () => {
+    const root = await tempRoot();
+    const ffmpeg = script(root, 'ffmpeg', 'exec 0<&-\necho rejected >&2\nexit 1');
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => '/usr/bin/false' },
+    });
+
+    const result = await adapter.encodeRgbJpeg(
+      { width: 1_500, height: 1_500, data: new Uint8Array(1_500 * 1_500 * 3) },
+      path.join(root, 'crop.jpg'),
+    );
+
+    expect(result).toEqual({ ok: false, error: appError('processing_error', 'rejected') });
+  }, scaledTimeout(15_000));
+
+  it.skipIf(!canRunRealBinaries)('reads duration, rotation, location and creation time from real ffprobe output', async () => {
+    const root = await tempRoot();
+    const upright = path.join(root, 'upright.mp4');
+    const rotated = path.join(root, 'rotated.mp4');
+    synthesizeVideo(upright, '64x36');
+    execFileSync(realBinaries.ffmpeg.path, [
+      '-y', '-v', 'error',
+      '-display_rotation', '90',
+      '-i', upright,
+      '-c', 'copy',
+      '-metadata', 'creation_time=2025-09-01T09:35:11Z',
+      '-metadata', 'location=+10.0000+020.0000/',
+      rotated,
+    ]);
+
+    const result = await new FfmpegMediaAdapter().probe({ videoPath: rotated });
+
+    expect(result).toEqual(ok({
+      duration: 2,
+      width: 64,
+      height: 36,
+      rotation: 270,
+      gpsLat: 10,
+      gpsLon: 20,
+      createdAtUtc: '2025-09-01T09:35:11.000Z',
+    }));
+  }, scaledTimeout(30_000));
+});
+
+const script = (root: string, name: string, body: string): string => {
+  const scriptPath = path.join(root, name);
+  writeFileSync(scriptPath, `#!/bin/sh\n${body}\n`);
+  chmodSync(scriptPath, 0o755);
+  return scriptPath;
+};
+
+const onePixel = { width: 1, height: 1, data: new Uint8Array(3) };
+
+const encoderAdapter = (root: string, body: string): FfmpegMediaAdapter => {
+  const ffmpeg = script(root, 'ffmpeg', [
+    'case "$*" in *-i*) ;; *) exit 0;; esac',
+    'for output; do :; done',
+    body,
+  ].join('\n'));
+  return new FfmpegMediaAdapter({
+    binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => '/usr/bin/false' },
+  });
+};
+
 const emptyResolver: BinaryResolver = {
   bundledFfmpegPath: () => null,
   bundledFfprobePath: () => null,
 };
 
-const adapterWithFakeRuntime = (runtime: FakeFfmpegRuntime): FfmpegMediaAdapter =>
+const ffmpegStatus = (tick: number): string =>
+  `size=${String(tick * 32).padStart(8)}KiB time=00:00:${String(tick).padStart(2, '0')}.00 bitrate= 256.0kbits/s speed= 100x`;
+
+const adapterWithFakeRuntime = (
+  runtime: FakeFfmpegRuntime,
+  limits: Partial<ProcessLimits> = DEFAULT_PROCESS_LIMITS,
+): FfmpegMediaAdapter =>
   new FfmpegMediaAdapter({
     runtime,
+    limits,
     binaryResolver: emptyResolver,
     commandProbe: new FakeCommandProbe({
       ffmpeg: 'ffmpeg version 6.1',
@@ -892,11 +1586,17 @@ interface ProbeCommand {
 
 class FakeCommandProbe implements CommandProbe {
   readonly commands: ProbeCommand[] = [];
+  readonly options: Array<SupervisionOptions | undefined> = [];
 
   constructor(private readonly stdoutByCommand: Record<string, string> = {}) {}
 
-  run(command: string, args: readonly string[]): Promise<Result<{ stdout: string }, AppError>> {
+  run(
+    command: string,
+    args: readonly string[],
+    options?: SupervisionOptions,
+  ): Promise<Result<{ stdout: string }, AppError>> {
     this.commands.push({ command, args: [...args] });
+    this.options.push(options);
     const stdout = this.stdoutByCommand[command];
     if (stdout === undefined) return Promise.resolve({ ok: false, error: appError('processing_error', `missing ${command}`) });
     return Promise.resolve(ok({ stdout }));
@@ -917,10 +1617,14 @@ class FakeFfmpegRuntime implements FfmpegRuntime {
     streams: [{ codec_type: 'video' }, { codec_type: 'audio' }],
   };
   autoComplete = true;
+  autoStart = true;
+  diesOnKill = true;
   activeCommands = 0;
   maxActiveCommands = 0;
   writesOutputs = false;
   readonly suppressedOutputs = new Set<string>();
+  readonly failedOutputs = new Set<string>();
+  readonly hangingOutputs = new Set<string>();
 
   setFfmpegPath(ffmpegPath: string): void {
     const last = this.configurations[this.configurations.length - 1];
@@ -939,15 +1643,15 @@ class FakeFfmpegRuntime implements FfmpegRuntime {
     last.ffprobePath = ffprobePath;
   }
 
-  ffprobe(videoPath: string, callback: (error: Error | null, metadata: FfmpegMetadata | null) => void): void {
+  ffprobe(videoPath: string): Promise<Result<FfmpegMetadata, AppError>> {
     this.probes.push(videoPath);
-    callback(null, this.metadata);
+    return Promise.resolve(ok(this.metadata));
   }
 
   command(videoPath: string): FfmpegCommand {
     const command = new FakeFfmpegCommand(
       videoPath,
-      this.autoComplete,
+      this,
       () => {
         this.activeCommands += 1;
         this.maxActiveCommands = Math.max(this.maxActiveCommands, this.activeCommands);
@@ -979,15 +1683,38 @@ type CommandOperation =
   | { name: 'kill'; value: string | undefined }
   | { name: 'run' };
 
+type FfmpegCommandListener =
+  | [event: 'start' | 'end', listener: () => void]
+  | [event: 'stderr', listener: (line: string) => void]
+  | [event: 'error', listener: (error: Error) => void];
+
+class FakeChild {
+  readonly released: string[] = [];
+  readonly stdin = this.stream('stdin');
+  readonly stdout = this.stream('stdout');
+  readonly stderr = this.stream('stderr');
+
+  unref(): void {
+    this.released.push('unref');
+  }
+
+  private stream(name: string): { destroy(): void } {
+    return { destroy: () => void this.released.push(name) };
+  }
+}
+
 class FakeFfmpegCommand implements FfmpegCommand {
+  readonly child = new FakeChild();
+  ffmpegProc: FakeChild | undefined;
   readonly operations: CommandOperation[] = [];
-  private endListener: (() => void) | null = null;
+  private readonly listeners = new Map<string, () => void>();
+  private stderrListener: ((line: string) => void) | null = null;
   private errorListener: ((error: Error) => void) | null = null;
   private finished = false;
 
   constructor(
     readonly videoPath: string,
-    private readonly autoComplete: boolean,
+    private readonly behaviour: Pick<FakeFfmpegRuntime, 'autoComplete' | 'autoStart' | 'diesOnKill' | 'failedOutputs' | 'hangingOutputs'>,
     private readonly onStart: () => void,
     private readonly onFinish: () => void,
     private readonly onWriteOutput: (outputPath: string) => void,
@@ -1038,32 +1765,40 @@ class FakeFfmpegCommand implements FfmpegCommand {
     return this;
   }
 
-  on(event: 'end' | 'error', listener: (error?: Error) => void): FfmpegCommand {
-    if (event === 'end') {
-      this.endListener = () => listener();
-    } else {
-      this.errorListener = (error) => {
-        listener(error);
-      };
-    }
+  on(...[event, listener]: FfmpegCommandListener): FfmpegCommand {
+    if (event === 'error') this.errorListener = listener;
+    else if (event === 'stderr') this.stderrListener = listener;
+    else this.listeners.set(event, listener);
     return this;
   }
 
   kill(signal?: string): FfmpegCommand {
     this.operations.push({ name: 'kill', value: signal });
-    this.fail(new Error('killed'));
+    if (this.behaviour.diesOnKill) this.fail(new Error('killed'));
     return this;
+  }
+
+  spawned(): void {
+    this.ffmpegProc = this.child;
+    this.listeners.get('start')?.();
+  }
+
+  stderr(line: string): void {
+    this.stderrListener?.(line);
   }
 
   run(): void {
     this.operations.push({ name: 'run' });
     this.onStart();
+    if (this.behaviour.autoStart) this.spawned();
     const output = this.operations.find((operation) => operation.name === 'output');
-    if (output !== undefined) this.onWriteOutput(output.value);
-    if (this.autoComplete && this.endListener !== null) {
-      this.finish();
-      this.endListener();
+    if (output !== undefined && this.behaviour.failedOutputs.has(output.value)) {
+      this.fail(new Error('corrupt packet'));
+      return;
     }
+    if (output !== undefined) this.onWriteOutput(output.value);
+    if (output !== undefined && this.behaviour.hangingOutputs.has(output.value)) return;
+    if (this.behaviour.autoComplete) this.complete();
   }
 
   fail(error: Error): void {
@@ -1073,7 +1808,7 @@ class FakeFfmpegCommand implements FfmpegCommand {
 
   complete(): void {
     this.finish();
-    if (this.endListener !== null) this.endListener();
+    this.listeners.get('end')?.();
   }
 
   private finish(): void {

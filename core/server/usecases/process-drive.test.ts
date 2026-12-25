@@ -528,6 +528,24 @@ describe('drive processing', () => {
     expect(status.ok && status.value.latestRun).toMatchObject({ runId: 'run-failures', filesFailed: 1 });
   });
 
+  it('does not record the file that was being processed when the run was cancelled as failed', async () => {
+    const deps = makeDeps();
+    addVideo(deps.fs, '/drive/one.mp4', 'hash-one');
+    const controller = new AbortController();
+    deps.media.extractFrames = () => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'FFmpeg was cancelled') });
+    };
+
+    const result = await processDrive(deps, baseInput, {
+      signal: controller.signal,
+      reportProgress: () => Promise.resolve(ok(undefined)),
+    }, { runId: 'run-cancelled', sleep: () => Promise.resolve() });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'Job cancelled' } });
+    expect(await deps.globalCatalog.latestDriveRun()).toMatchObject({ ok: true, value: { filesFailed: 0 } });
+  });
+
   it('retries transient analyzer failures with fake backoff and aborts after five consecutive failed files', async () => {
     const analyzer = new PathResponseAnalyzer();
     const deps = makeDeps(new InMemoryFileSystem('/drive'), analyzer);

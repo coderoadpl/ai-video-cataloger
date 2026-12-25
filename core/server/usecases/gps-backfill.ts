@@ -179,7 +179,9 @@ export const runGpsBackfill = async (
       summary.skipped.manualGps += 1;
     } else {
       summary.filesConsidered += 1;
-      const matched = await matchCandidate(deps, input, candidate, parsedTimeline.value.intervals, onlineFolders, summary, accuracySamples);
+      const matched = await matchCandidate(deps, input, candidate, parsedTimeline.value.intervals, onlineFolders, summary, accuracySamples, progress?.signal);
+      const afterMatch = cancelled(progress);
+      if (!afterMatch.ok) return afterMatch;
       if (matched !== null) coordinates = matched;
     }
 
@@ -223,6 +225,7 @@ const matchCandidate = async (
   onlineFolders: Map<string, boolean>,
   summary: GpsBackfillSummary,
   accuracySamples: number[],
+  signal: AbortSignal | undefined,
 ): Promise<{ lat: number; lon: number } | null> => {
   let capturedAt = candidate.capturedAt;
 
@@ -243,7 +246,7 @@ const matchCandidate = async (
       summary.skipped.offline += 1;
       return null;
     }
-    const probe = await deps.media.probe({ videoPath });
+    const probe = await deps.media.probe({ videoPath, signal });
     if (probe.ok && probe.value.createdAtUtc !== null) {
       capturedAt = probe.value.createdAtUtc;
       summary.capturedAtProbed += 1;

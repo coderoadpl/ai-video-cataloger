@@ -388,6 +388,35 @@ describe('OnnxFaceEngineAdapter with fake ort sessions', () => {
     expect(decodedInputs).toEqual(['/tmp/video.mp4@2']);
   });
 
+  it('hands the abort signal of every call to image IO', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const imageIO: FaceImageIO = {
+      decodeFrameRgb: (_input, signal) => {
+        signals.push(signal);
+        return Promise.resolve(ok({ width: 160, height: 160, data: new Uint8Array(160 * 160 * 3).fill(12) }));
+      },
+      encodeJpeg: (_frame, _outputPath, signal) => {
+        signals.push(signal);
+        return Promise.resolve(ok(undefined));
+      },
+    };
+    const adapter = new OnnxFaceEngineAdapter({
+      downloads: new StubDownloads(),
+      sessionFactory: fakeSessionFactory(() => Promise.resolve(detectorOutputs())),
+      imageIO,
+    });
+    const { signal } = new AbortController();
+
+    await adapter.detect('/tmp/detected.jpg', signal);
+    const aligned = await adapter.align('/tmp/aligned.jpg', centeredDetection(), signal);
+    if (!aligned.ok) throw new Error(aligned.error.message);
+    await adapter.embed({ ...aligned.value, frame: { kind: 'image-path', frameJpegPath: '/tmp/embedded.jpg' }, data: undefined }, signal);
+    await adapter.writeCrop(aligned.value, '/tmp/crop.jpg', signal);
+
+    expect(signals).toHaveLength(4);
+    expect(signals.every((received) => received === signal)).toBe(true);
+  });
+
   it('aligns to a real 112x112 RGB crop and writes it through image IO', async () => {
     const writes: string[] = [];
     const imageIO: FaceImageIO = {
