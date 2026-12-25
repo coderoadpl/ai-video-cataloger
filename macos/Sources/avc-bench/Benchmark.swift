@@ -90,7 +90,7 @@ struct Benchmark {
         return start.duration(to: .now) / .milliseconds(1)
     }
 
-    private static func percentile(_ share: Double, of sorted: [Double]) -> Double {
+    static func percentile(_ share: Double, of sorted: [Double]) -> Double {
         sorted[max(0, Int((share * Double(sorted.count)).rounded(.up)) - 1)]
     }
 }

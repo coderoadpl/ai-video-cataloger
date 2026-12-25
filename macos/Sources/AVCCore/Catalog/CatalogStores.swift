@@ -14,9 +14,9 @@ actor VideoStore {
         get throws { SelectionQueries(database: try connection.current(), media: .video) }
     }
 
-    init(source: CatalogSource, label: String) throws {
+    init(source: CatalogSource, label: String) {
         queue = DispatchSerialQueue(label: "avc.catalog.\(label)", qos: .userInitiated)
-        connection = try CatalogConnection(source: source)
+        connection = CatalogConnection(source: source)
     }
 
     private func read<Value>(_ body: (VideoQueries) throws -> Value) throws -> Value {
@@ -41,7 +41,6 @@ actor VideoStore {
     func originals(of fingerprints: [String]) throws -> [OriginalFile] { try selected.originals(of: fingerprints) }
     func total() throws -> Int { try locations.total() }
     func dropCachedResults() { connection.dropCachedResults() }
-    func revision() throws -> [Int] { try connection.revision() }
 }
 
 actor PhotoStore {
@@ -58,9 +57,9 @@ actor PhotoStore {
         get throws { SelectionQueries(database: try connection.current(), media: .photo) }
     }
 
-    init(source: CatalogSource, label: String) throws {
+    init(source: CatalogSource, label: String) {
         queue = DispatchSerialQueue(label: "avc.photos.\(label)", qos: .userInitiated)
-        connection = try CatalogConnection(source: source)
+        connection = CatalogConnection(source: source)
     }
 
     private func read<Value>(_ body: (PhotoQueries) throws -> Value) throws -> Value {
@@ -80,5 +79,4 @@ actor PhotoStore {
     func originals(of fingerprints: [String]) throws -> [OriginalFile] { try selected.originals(of: fingerprints) }
     func total() throws -> Int { try locations.total() }
     func dropCachedResults() { connection.dropCachedResults() }
-    func revision() throws -> [Int] { try connection.revision() }
 }

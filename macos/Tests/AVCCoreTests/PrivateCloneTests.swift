@@ -222,31 +222,18 @@ struct PrivateCloneTests {
         #expect(!FileManager.default.fileExists(atPath: abandoned.path))
     }
 
-    @Test func connectionsToOneSourceShareItsClone() throws {
+    @Test func connectionsToOneSourceShareItsClone() async throws {
         let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion, copyFile: log.copy)
-        let connections = try [CatalogConnection(source: source), CatalogConnection(source: source)]
+        try await source.open()
+        let connections = [CatalogConnection(source: source), CatalogConnection(source: source)]
+        for connection in connections { _ = try connection.current() }
         #expect(log.databases.count == 1)
         try CatalogWriter(path: path).execute("UPDATE files SET hidden_at = 'x'")
+        await source.refresh(immediately: true)
         for connection in connections {
             #expect(try connection.current().reader.count("SELECT COUNT(*) FROM files WHERE hidden_at IS NULL") == 0)
         }
         #expect(log.databases.count == 2)
         #expect(log.leftovers.count == 1)
-    }
-
-    @Test func connectionKeepsItsSnapshotWhileTheSourceIsBusy() throws {
-        let isBusy = Mutex(false)
-        let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion) { [log] source, destination in
-            try log.copy(source, destination)
-            if isBusy.withLock({ $0 }) { try touch(source) }
-        }
-        let connection = try CatalogConnection(source: source)
-        let revision = try connection.revision()
-        isBusy.withLock { $0 = true }
-        try touch(path)
-        #expect(try connection.revision() == revision)
-        #expect(try connection.current().reader.count("SELECT COUNT(*) FROM files") > 0)
-        isBusy.withLock { $0 = false }
-        #expect(try connection.revision() != revision)
     }
 }

@@ -59,6 +59,8 @@
 "People" = "Osoby";
 "Person %lld" = "Osoba %lld";
 "Person" = "Osoba";
+"Photos are unavailable. %@" = "Zdjęcia są niedostępne. %@";
+"Photos may be out of date. %@" = "Zdjęcia mogą być nieaktualne. %@";
 "Photos" = "Zdjęcia";
 "Place" = "Miejsce";
 "Places" = "Miejsca";
@@ -77,6 +79,7 @@
 "settings partly unknown" = "ustawienia częściowo nieznane";
 "Show All" = "Pokaż wszystko";
 "Show the whole library" = "Pokaż całą kolekcję";
+"Showing an earlier version of the library. %@" = "Widzisz wcześniejszą wersję biblioteki. %@";
 "Size" = "Rozmiar";
 "Sort and Filter" = "Sortowanie i filtry";
 "Sort" = "Sortuj";

@@ -57,6 +57,7 @@ final class LibraryModel {
     private(set) var mapTotals: MapTotals?
     private(set) var hiddenCount: Int?
     private(set) var filterCounts: [LibraryFilter: Int] = [:]
+    private(set) var status: CatalogStatus?
     private(set) var generation = 0
     private(set) var mountGeneration = 0
     private var loadedQuery: CollectionQuery?
@@ -209,11 +210,30 @@ final class LibraryModel {
     func open() async {
         phase = .opening
         do {
-            phase = .ready(try await CatalogLibrary(home: home, mounts: MountMonitor.shared.current))
+            let library = try await CatalogLibrary(home: home, mounts: MountMonitor.shared.current)
+            phase = .ready(library)
+            status = library.status
             generation += 1
         } catch {
             phase = .failed(text.description(of: error))
         }
+    }
+
+    func reload() async {
+        guard let library else { return await open() }
+        status = await library.refresh(immediately: true)
+        generation += 1
+    }
+
+    var notices: [String] {
+        guard let status else { return [] }
+        let photosNotice = { (reason: String) in
+            status.hasPhotos ? self.text("Photos may be out of date. \(reason)") : self.text("Photos are unavailable. \(reason)")
+        }
+        return [
+            status.catalogFailure.map { text("Showing an earlier version of the library. \(text.description(of: $0))") },
+            status.photosFailure.map { photosNotice(text.description(of: $0)) },
+        ].compactMap(\.self)
     }
 
     func loadOverview() async {
@@ -333,12 +353,11 @@ final class LibraryModel {
 
     func followChanges() async {
         guard let library else { return }
-        var known = try? await library.revision()
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.revisionPollInterval)
-            guard let current = try? await library.revision(), current != known else { continue }
-            known = current
-            generation += 1
+            let known = status?.revision
+            status = await library.refresh()
+            if status?.revision != known { generation += 1 }
         }
     }
 

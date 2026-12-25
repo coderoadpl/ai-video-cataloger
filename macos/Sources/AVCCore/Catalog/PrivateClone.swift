@@ -14,11 +14,11 @@ final class PrivateClone: Sendable {
     let database: String
     private let directory: CloneDirectory
 
-    init(of path: String, copyFile: CopyFile = copyOnWrite) throws {
+    init(of path: String, qos: DispatchQoS.QoSClass = .userInitiated, copyFile: CopyFile = copyOnWrite) throws {
         let name = (path as NSString).lastPathComponent
         (source, directory) = try Self.copyWhileUnchanged(path, name: name, copyFile: copyFile)
         database = directory.url.appendingPathComponent(name).path
-        try Self.verify(database, name: name)
+        try Self.verify(database, name: name, qos: qos)
     }
 
     private static func copyWhileUnchanged(
@@ -45,11 +45,11 @@ final class PrivateClone: Sendable {
         }
     }
 
-    private static func verify(_ database: String, name: String) throws {
+    private static func verify(_ database: String, name: String, qos: DispatchQoS.QoSClass) throws {
         try loadIntoPageCache(database)
         let reports: [String]
         do {
-            reports = try CloneCheck.run(on: database)
+            reports = try CloneCheck.run(on: database, qos: qos)
         } catch CatalogError.sqlite(let code, let message) where damageCodes.contains(code & 0xFF) {
             throw CatalogError.snapshotDamaged(database: name, detail: message)
         }

@@ -79,6 +79,7 @@ struct RootView: View {
                 case .collection: CollectionView(model: model)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { notices }
             .navigationTitle(model.title)
             .overlay {
                 if model.isPreviewing, let item = previewedArtwork {
@@ -94,6 +95,23 @@ struct RootView: View {
                     Button(text("Inspector"), systemImage: "sidebar.trailing") { model.showsInspector.toggle() }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        let notices = model.notices
+        if !notices.isEmpty {
+            HStack {
+                VStack(alignment: .leading) {
+                    ForEach(notices, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
+                }
+                Spacer()
+                Button(text("Try Again")) { Task { await model.reload() } }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.yellow.opacity(0.2), ignoresSafeAreaEdges: [])
+            .background(.bar)
         }
     }
 

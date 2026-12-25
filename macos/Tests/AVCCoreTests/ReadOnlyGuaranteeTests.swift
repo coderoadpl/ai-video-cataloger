@@ -21,7 +21,7 @@ struct ReadOnlyGuaranteeTests {
         let everything = try await library.identifiers(matching: CollectionQuery())
         _ = try await library.totals(of: everything)
         _ = try await library.originals(of: everything)
-        _ = try await library.revision()
+        await library.refresh(immediately: true)
     }
 
     @Test func closedCatalogKeepsItsFilesAndBytes() async throws {
@@ -107,21 +107,21 @@ struct LiveCatalogTests {
         let writer = try CatalogWriter(path: fixture.home.catalogDatabase)
         try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET size = size + 1")
         let library = try await fixture.library()
-        let (before, revision) = (try await library.page(CollectionQuery()), try await library.revision())
+        let (before, revision) = (try await library.page(CollectionQuery()), library.status.revision)
         try writer.execute("UPDATE files SET hidden_at = '2024-01-01T00:00:00.000Z' WHERE hidden_at IS NULL")
-        #expect(try await library.revision() != revision)
+        #expect(await library.refresh(immediately: true).revision != revision)
         #expect(before.videoTotal > 0)
         #expect(try await library.page(CollectionQuery()).videoTotal == 0)
     }
 
     @Test func catalogOpenedWhileElectronWasClosedFollowsLaterWrites() async throws {
         let library = try await fixture.library()
-        let (before, revision) = (try await library.page(CollectionQuery()), try await library.revision())
+        let (before, revision) = (try await library.page(CollectionQuery()), library.status.revision)
         let writer = try CatalogWriter(path: fixture.home.catalogDatabase)
         try writer.execute("UPDATE files SET hidden_at = '2024-01-01T00:00:00.000Z' WHERE hidden_at IS NULL")
+        #expect(await library.refresh(immediately: true).revision != revision)
         #expect(before.videoTotal > 0)
         #expect(try await library.page(CollectionQuery()).videoTotal == 0)
-        #expect(try await library.revision() != revision)
     }
 
     @Test func catalogReplacedByRestoreIsReopened() async throws {
@@ -137,6 +137,7 @@ struct LiveCatalogTests {
         _ = try FileManager.default.replaceItemAt(
             URL(fileURLWithPath: fixture.home.catalogDatabase), withItemAt: URL(fileURLWithPath: replacement.home.catalogDatabase)
         )
+        await library.refresh(immediately: true)
         #expect(try await library.page(CollectionQuery()).videoTotal == 0)
     }
 }

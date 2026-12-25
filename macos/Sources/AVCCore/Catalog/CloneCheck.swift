@@ -6,7 +6,7 @@ import Synchronization
 enum CloneCheck {
     private static let cancellationPollInterval: DispatchTimeInterval = .milliseconds(20)
 
-    static func run(on database: String) throws -> [String] {
+    static func run(on database: String, qos: DispatchQoS.QoSClass = .userInitiated) throws -> [String] {
         let pages = try SQLiteReader(path: database)
         let indexes = try pages.query(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'"
@@ -17,7 +17,7 @@ enum CloneCheck {
         let results = Mutex<[Result<[String], any Error>]>([])
         let group = DispatchGroup()
         for index in indexes {
-            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+            DispatchQueue.global(qos: qos).async(group: group) {
                 let result = Result {
                     try SQLiteReader(path: database, cancellation: cancellation).check(index)
                 }
