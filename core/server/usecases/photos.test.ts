@@ -883,6 +883,37 @@ describe('runPhotoGridThumbsPass', () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it('regenerates an empty .grid.jpg found in the directory listing', async () => {
+    const { deps, fs } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+    const gridPath = `/home/.ai-video-cataloger/photo-artifacts/thumbs/${fingerprintOf('a')}.grid.jpg`;
+    fs.addFile(gridPath, { size: 0 });
+
+    const pass = await runPhotoGridThumbsPass(deps, { force: false });
+
+    expect(pass).toMatchObject({ ok: true, value: { candidates: 1, generated: 1, skipped: 0, failed: 0 } });
+    expect(await fs.stat(gridPath)).toMatchObject({ ok: true, value: { size: 9 } });
+  });
+
+  it('reports a cancellation instead of a failed photo when the last grid thumb is aborted', async () => {
+    const { deps, fs, media } = buildDeps();
+    fs.addFile('/work/photos/a.jpg', { content: 'a' });
+    await runPhotoScan(deps, { root: '/work/photos' });
+    const controller = new AbortController();
+    vi.spyOn(media, 'thumbnailFromFrame').mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+    });
+
+    const pass = await runPhotoGridThumbsPass(deps, { force: true }, {
+      signal: controller.signal,
+      reportProgress: () => Promise.resolve(ok(undefined)),
+    });
+
+    expect(pass).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+  });
+
   it('reports zero candidates when no proxies exist yet, instead of an error', async () => {
     const { deps } = buildDeps();
 

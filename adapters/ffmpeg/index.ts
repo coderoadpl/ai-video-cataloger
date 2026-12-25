@@ -1,12 +1,11 @@
 import ffmpeg from 'fluent-ffmpeg';
-import { execFile } from 'node:child_process';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { z } from 'zod';
 
 import {
@@ -19,21 +18,47 @@ import type {
   DependencyStatus,
   ExtractAudioInput,
   ExtractFramesInput,
+  FrameExtraction,
   MediaPort,
   MediaProbe,
+  MediaProbeInput,
+  MissingFrame,
   ThumbnailFromFrameInput,
   ThumbnailGeneration,
   ThumbnailInput,
 } from '@core/server/index.js';
 
+import {
+  DEFAULT_PROCESS_LIMITS,
+  isProcessStopped,
+  processAborted,
+  supervise,
+  type ProcessLimits,
+  type StopSignal,
+} from './supervise.js';
+
 const require = createRequire(import.meta.url);
-const execFileAsync = promisify(execFile);
 const ffprobeInstallerSchema = z.object({ path: z.string() });
 const ffprobeDimensionsSchema = z.object({
   streams: z.array(z.object({
     width: z.number().int().positive().optional(),
     height: z.number().int().positive().optional(),
   })),
+});
+const finiteOrNull = (value: number): number | null => (Number.isFinite(value) ? value : null);
+const ffprobeTagsSchema = z.record(z.string(), z.string());
+const ffprobeMetadataSchema = z.object({
+  format: z.object({
+    duration: z.string().transform((value) => finiteOrNull(Number.parseFloat(value))).optional(),
+    tags: ffprobeTagsSchema.optional(),
+  }).default({}),
+  streams: z.array(z.object({
+    codec_type: z.string().optional(),
+    width: z.number().optional(),
+    height: z.number().optional(),
+    tags: ffprobeTagsSchema.optional(),
+    side_data_list: z.array(z.object({ rotation: z.number().optional() })).optional(),
+  })).default([]),
 });
 const configuredRuntimes = new WeakMap<FfmpegRuntime, string>();
 
@@ -47,7 +72,7 @@ export interface FfmpegMetadata {
     width?: number | undefined;
     height?: number | undefined;
     tags?: Record<string, string | number | null | undefined> | undefined;
-    side_data_list?: Array<Record<string, string | number | null | undefined>> | undefined;
+    side_data_list?: Array<{ rotation?: number | undefined }> | undefined;
   }>;
 }
 
@@ -61,15 +86,21 @@ export interface FfmpegCommand {
   audioFrequency(frequency: number): FfmpegCommand;
   audioChannels(channels: number): FfmpegCommand;
   output(outputPath: string): FfmpegCommand;
-  on(event: 'end' | 'error', listener: (error?: Error) => void): FfmpegCommand;
+  on(event: 'start' | 'progress' | 'end', listener: () => void): FfmpegCommand;
+  on(event: 'error', listener: (error: Error) => void): FfmpegCommand;
   kill(signal?: string): FfmpegCommand;
   run(): void;
+}
+
+export interface FfprobeOptions {
+  limits: ProcessLimits;
+  signal?: AbortSignal | undefined;
 }
 
 export interface FfmpegRuntime {
   setFfmpegPath(ffmpegPath: string): void;
   setFfprobePath(ffprobePath: string): void;
-  ffprobe(videoPath: string, callback: (error: Error | null, metadata: FfmpegMetadata | null) => void): void;
+  ffprobe(videoPath: string, options: FfprobeOptions): Promise<Result<FfmpegMetadata, AppError>>;
   command(videoPath: string): FfmpegCommand;
 }
 
@@ -86,6 +117,7 @@ export interface FfmpegMediaAdapterOptions {
   runtime?: FfmpegRuntime | undefined;
   binaryResolver?: BinaryResolver | undefined;
   commandProbe?: CommandProbe | undefined;
+  limits?: Partial<ProcessLimits> | undefined;
 }
 
 type ThumbnailJob =
@@ -125,6 +157,7 @@ export class FfmpegMediaAdapter implements MediaPort {
   private readonly runtime: FfmpegRuntime;
   private readonly binaryResolver: BinaryResolver;
   private readonly commandProbe: CommandProbe;
+  private readonly limits: ProcessLimits;
   private readonly foregroundThumbnails: ThumbnailTask[] = [];
   private readonly backgroundThumbnails: ThumbnailTask[] = [];
   private activeThumbnails = 0;
@@ -133,12 +166,13 @@ export class FfmpegMediaAdapter implements MediaPort {
     this.runtime = options.runtime ?? fluentFfmpegRuntime;
     this.binaryResolver = options.binaryResolver ?? nodeModuleBinaryResolver;
     this.commandProbe = options.commandProbe ?? childProcessCommandProbe;
+    this.limits = { ...DEFAULT_PROCESS_LIMITS, ...options.limits };
   }
 
-  async probe(input: { videoPath: string }): Promise<Result<MediaProbe, AppError>> {
+  async probe(input: MediaProbeInput): Promise<Result<MediaProbe, AppError>> {
     const configured = await this.configure();
     if (!configured.ok) return configured;
-    const metadata = await probeMetadata(this.runtime, input.videoPath);
+    const metadata = await this.runtime.ffprobe(input.videoPath, this.supervision(input.signal));
     if (!metadata.ok) return metadata;
     const gps = gpsFromMetadata(metadata.value);
     const dimensions = videoDimensionsFromMetadata(metadata.value);
@@ -153,12 +187,12 @@ export class FfmpegMediaAdapter implements MediaPort {
     });
   }
 
-  async extractFrames(input: ExtractFramesInput): Promise<Result<{ framePaths: string[] }, AppError>> {
+  async extractFrames(input: ExtractFramesInput): Promise<Result<FrameExtraction, AppError>> {
     const configured = await this.configure();
     if (!configured.ok) return configured;
     if (input.frameCount < 1) return { ok: false, error: appError('validation', 'Frame count must be at least 1') };
     const duration = input.durationSeconds === undefined
-      ? await probeDuration(this.runtime, input.videoPath)
+      ? await this.probeDuration(input.videoPath, input.signal)
       : validateExtractionDuration(input.durationSeconds);
     if (!duration.ok) return duration;
 
@@ -166,11 +200,12 @@ export class FfmpegMediaAdapter implements MediaPort {
       mkdirSync(input.outputDirectory, { recursive: true });
       clearStaleFrames(input.outputDirectory);
       const framePaths: string[] = [];
+      const missingFrames: MissingFrame[] = [];
       let firstCommandError: AppError | null = null;
       for (let index = 1; index <= input.frameCount; index += 1) {
         const timestamp = duration.value * (index / (input.frameCount + 1));
         const framePath = frameOutputPath(input.outputDirectory, index);
-        const extracted = await runCommand(
+        const extracted = await this.runFrameCommand(
           this.runtime
             .command(input.videoPath)
             .seekInput(timestamp)
@@ -179,10 +214,13 @@ export class FfmpegMediaAdapter implements MediaPort {
           input.signal,
         );
         if (!extracted.ok) {
+          if (isProcessStopped(extracted.error)) return extracted;
           firstCommandError ??= extracted.error;
+          missingFrames.push({ frame: index, reason: extracted.error.message });
           continue;
         }
-        if (frameMaterialized(framePath)) framePaths.push(framePath);
+        if (hasContent(framePath)) framePaths.push(framePath);
+        else missingFrames.push({ frame: index, reason: `FFmpeg wrote no picture at ${timestamp.toFixed(3)} s` });
       }
       if (framePaths.length === 0) {
         return {
@@ -190,7 +228,7 @@ export class FfmpegMediaAdapter implements MediaPort {
           error: firstCommandError ?? appError('processing_error', `No frames could be extracted from ${input.videoPath}`),
         };
       }
-      return ok({ framePaths });
+      return ok(missingFrames.length === 0 ? { framePaths } : { framePaths, missingFrames });
     } catch (cause) {
       return mediaFailure(cause, 'Failed to extract frames');
     }
@@ -201,7 +239,7 @@ export class FfmpegMediaAdapter implements MediaPort {
     if (!configured.ok) return configured;
 
     try {
-      const metadata = await probeMetadata(this.runtime, input.videoPath);
+      const metadata = await this.runtime.ffprobe(input.videoPath, this.supervision(input.signal));
       if (!metadata.ok) return metadata;
       if (!metadata.value.streams.some((stream) => stream.codec_type === 'audio')) {
         return ok({ hasAudio: false, audioPath: null });
@@ -215,7 +253,7 @@ export class FfmpegMediaAdapter implements MediaPort {
           .audioFrequency(16000)
           .audioChannels(1)
           .output(input.outputPath),
-        input.signal,
+        { label: 'FFmpeg audio extraction', timeoutMs: this.limits.audioStallTimeoutMs, ...this.supervision(input.signal) },
       );
       if (!extracted.ok) return extracted;
       return ok({ hasAudio: true, audioPath: input.outputPath });
@@ -264,58 +302,70 @@ export class FfmpegMediaAdapter implements MediaPort {
   }
 
   private async generateThumbnail(input: ThumbnailInput): Promise<Result<ThumbnailGeneration, AppError>> {
-    const configured = await this.configure();
-    if (!configured.ok) return configured;
-    if (existsSync(input.thumbnailPath) && !input.force) {
-      return ok({ path: input.thumbnailPath, generated: false, skipped: true });
-    }
-    const duration = await probeDuration(this.runtime, input.videoPath);
-    if (!duration.ok) return duration;
-
-    try {
-      mkdirSync(path.dirname(input.thumbnailPath), { recursive: true });
-      const filter = input.fit === 'cover'
-        ? thumbnailCoverFilter(input.width, input.height)
-        : thumbnailScaleFilter(input.width, input.height);
-      const generated = await runCommand(
-        this.runtime
-          .command(input.videoPath)
-          .seekInput(duration.value * input.seekPercent)
-          .frames(1)
-          .videoFilters(filter)
-          .output(input.thumbnailPath),
-      );
-      if (!generated.ok) return generated;
-      return ok({ path: input.thumbnailPath, generated: true, skipped: false });
-    } catch (cause) {
-      return mediaFailure(cause, 'Failed to generate thumbnail');
-    }
+    return this.writeThumbnail(input, async () => {
+      const duration = await this.probeDuration(input.videoPath, input.signal);
+      if (!duration.ok) return duration;
+      return ok(this.runtime.command(input.videoPath).seekInput(duration.value * input.seekPercent));
+    });
   }
 
   private async generateThumbnailFromFrame(input: ThumbnailFromFrameInput): Promise<Result<ThumbnailGeneration, AppError>> {
+    return this.writeThumbnail(input, () => Promise.resolve(ok(this.runtime.command(input.framePath))));
+  }
+
+  private async writeThumbnail(
+    input: ThumbnailInput | ThumbnailFromFrameInput,
+    openSource: () => Promise<Result<FfmpegCommand, AppError>>,
+  ): Promise<Result<ThumbnailGeneration, AppError>> {
+    if (input.signal?.aborted === true) return processAborted('Thumbnail generation');
     const configured = await this.configure();
     if (!configured.ok) return configured;
-    if (existsSync(input.thumbnailPath) && !input.force) {
+    if (!input.force && hasContent(input.thumbnailPath)) {
       return ok({ path: input.thumbnailPath, generated: false, skipped: true });
     }
+    const source = await openSource();
+    if (!source.ok) return source;
 
+    const directory = path.dirname(input.thumbnailPath);
+    const stagedPath = path.join(directory, `.thumbnail-${randomUUID()}.jpg`);
+    const filter = input.fit === 'cover'
+      ? thumbnailCoverFilter(input.width, input.height)
+      : thumbnailScaleFilter(input.width, input.height);
     try {
-      mkdirSync(path.dirname(input.thumbnailPath), { recursive: true });
-      const filter = input.fit === 'cover'
-        ? thumbnailCoverFilter(input.width, input.height)
-        : thumbnailScaleFilter(input.width, input.height);
-      const generated = await runCommand(
-        this.runtime
-          .command(input.framePath)
-          .frames(1)
-          .videoFilters(filter)
-          .output(input.thumbnailPath),
+      mkdirSync(directory, { recursive: true });
+      const generated = await this.runFrameCommand(
+        source.value.frames(1).videoFilters(filter).output(stagedPath),
+        input.signal,
       );
       if (!generated.ok) return generated;
+      if (!hasContent(stagedPath)) {
+        return { ok: false, error: appError('processing_error', `FFmpeg wrote no thumbnail for ${input.thumbnailPath}`) };
+      }
+      renameSync(stagedPath, input.thumbnailPath);
       return ok({ path: input.thumbnailPath, generated: true, skipped: false });
     } catch (cause) {
-      return mediaFailure(cause, 'Failed to generate thumbnail from frame');
+      return mediaFailure(cause, 'Failed to generate thumbnail');
+    } finally {
+      rmSync(stagedPath, { force: true });
     }
+  }
+
+  private supervision(signal?: AbortSignal | undefined): FfprobeOptions {
+    return { limits: this.limits, signal };
+  }
+
+  private runFrameCommand(command: FfmpegCommand, signal: AbortSignal | undefined): Promise<Result<void, AppError>> {
+    return runCommand(command, {
+      label: 'FFmpeg',
+      timeoutMs: this.limits.frameTimeoutMs,
+      ...this.supervision(signal),
+    });
+  }
+
+  private async probeDuration(videoPath: string, signal: AbortSignal | undefined): Promise<Result<number, AppError>> {
+    const metadata = await this.runtime.ffprobe(videoPath, this.supervision(signal));
+    if (!metadata.ok) return metadata;
+    return validateExtractionDuration(metadata.value.format.duration);
   }
 
   async dependencies(): Promise<Result<DependencyStatus[], AppError>> {
@@ -332,10 +382,10 @@ export class FfmpegMediaAdapter implements MediaPort {
     if (!binaries.ffmpeg.available || !binaries.ffprobe.available) {
       return { ok: false, error: appError('prerequisites_failed', 'FFmpeg and ffprobe are required to decode RGB frames') };
     }
-    const primary = await decodeSource(input, this.runtime, binaries);
+    const primary = await decodeSource(input, this.runtime, binaries, this.limits);
     if (primary.ok) return primary;
     if (input.kind === 'video-timestamp' && input.fallbackImagePath !== undefined && existsSync(input.fallbackImagePath)) {
-      return decodeSource({ kind: 'image-path', imagePath: input.fallbackImagePath }, this.runtime, binaries);
+      return decodeSource({ kind: 'image-path', imagePath: input.fallbackImagePath }, this.runtime, binaries, this.limits);
     }
     return primary;
   }
@@ -361,7 +411,7 @@ export class FfmpegMediaAdapter implements MediaPort {
         '-y',
         outputPath,
       ],
-      frame.data,
+      { timeoutMs: this.limits.frameTimeoutMs, limits: this.limits, input: frame.data },
     );
     if (!encoded.ok) return encoded;
     return ok(undefined);
@@ -397,9 +447,9 @@ const clearStaleFrames = (outputDirectory: string): void => {
   }
 };
 
-const frameMaterialized = (framePath: string): boolean => {
-  if (!existsSync(framePath)) return false;
-  return statSync(framePath).size > 0;
+const hasContent = (filePath: string): boolean => {
+  const stats = statSync(filePath, { throwIfNoEntry: false });
+  return stats !== undefined && stats.isFile() && stats.size > 0;
 };
 
 export const tempAudioPathForVideo = (videoPath: string, tempRoot = tmpdir()): string =>
@@ -449,27 +499,6 @@ const configureRuntimeOnce = (runtime: FfmpegRuntime, binaries: ResolvedFfmpegBi
   configuredRuntimes.set(runtime, key);
 };
 
-const probeMetadata = (runtime: FfmpegRuntime, videoPath: string): Promise<Result<FfmpegMetadata, AppError>> =>
-  new Promise((resolve) => {
-    runtime.ffprobe(videoPath, (error, metadata) => {
-      if (error !== null) {
-        resolve(mediaFailure(error, 'Failed to probe video'));
-        return;
-      }
-      if (metadata === null) {
-        resolve({ ok: false, error: appError('processing_error', 'Failed to probe video') });
-        return;
-      }
-      resolve(ok(metadata));
-    });
-  });
-
-const probeDuration = async (runtime: FfmpegRuntime, videoPath: string): Promise<Result<number, AppError>> => {
-  const metadata = await probeMetadata(runtime, videoPath);
-  if (!metadata.ok) return metadata;
-  return validateExtractionDuration(metadata.value.format.duration);
-};
-
 const validateExtractionDuration = (duration: number | null | undefined): Result<number, AppError> => {
   if (typeof duration !== 'number' || !Number.isFinite(duration)) {
     return { ok: false, error: appError('processing_error', 'Could not determine video duration') };
@@ -497,18 +526,14 @@ const videoDimensionsFromMetadata = (metadata: FfmpegMetadata): {
 const rotationFromStream = (stream: FfmpegMetadata['streams'][number]): number | null => {
   const tagged = numericMetadataValue(stream.tags?.rotate);
   if (tagged !== null) return normalizeRotation(tagged);
-  for (const item of stream.side_data_list ?? []) {
-    const rotation = numericMetadataValue(item.rotation);
-    if (rotation !== null) return normalizeRotation(rotation);
-  }
-  return null;
+  const displayMatrix = stream.side_data_list?.find((item) => item.rotation !== undefined)?.rotation;
+  // ffprobe reports the display matrix counter-clockwise, the legacy rotate tag clockwise
+  return displayMatrix === undefined ? null : normalizeRotation(360 - displayMatrix);
 };
 
 const numericMetadataValue = (value: string | number | null | undefined): number | null => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value !== 'string') return null;
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === 'number') return finiteOrNull(value);
+  return typeof value === 'string' ? finiteOrNull(Number.parseFloat(value)) : null;
 };
 
 const normalizeRotation = (value: number): number => {
@@ -520,10 +545,11 @@ const decodeSource = async (
   source: DecodeFrameRgbInput,
   runtime: FfmpegRuntime,
   binaries: ResolvedFfmpegBinaries,
+  limits: ProcessLimits,
 ): Promise<Result<RgbFrame, AppError>> => {
-  const dimensions = await frameDimensions(source, runtime, binaries.ffprobe.path);
+  const dimensions = await frameDimensions(source, runtime, binaries.ffprobe.path, limits);
   if (!dimensions.ok) return dimensions;
-  const decoded = await decodeRawRgb(source, binaries.ffmpeg.path);
+  const decoded = await decodeRawRgb(source, binaries.ffmpeg.path, limits);
   if (!decoded.ok) return decoded;
   const expected = dimensions.value.width * dimensions.value.height * 3;
   if (decoded.value.length !== expected) {
@@ -536,10 +562,11 @@ const frameDimensions = async (
   input: DecodeFrameRgbInput,
   runtime: FfmpegRuntime,
   ffprobePath: string,
+  limits: ProcessLimits,
 ): Promise<Result<{ width: number; height: number }, AppError>> => {
-  if (input.kind === 'jpeg-buffer') return probeBufferDimensions(ffprobePath, input.jpegBuffer);
+  if (input.kind === 'jpeg-buffer') return probeBufferDimensions(ffprobePath, input.jpegBuffer, limits);
   const mediaPath = input.kind === 'image-path' ? input.imagePath : input.videoPath;
-  const metadata = await probeMetadata(runtime, mediaPath);
+  const metadata = await runtime.ffprobe(mediaPath, { limits });
   if (!metadata.ok) return metadata;
   const stream = metadata.value.streams.find((candidate) =>
     candidate.codec_type === 'video' && typeof candidate.width === 'number' && typeof candidate.height === 'number');
@@ -552,6 +579,7 @@ const frameDimensions = async (
 const probeBufferDimensions = async (
   ffprobePath: string,
   jpegBuffer: Uint8Array,
+  limits: ProcessLimits,
 ): Promise<Result<{ width: number; height: number }, AppError>> => {
   const probed = await runProcess(
     ffprobePath,
@@ -563,7 +591,7 @@ const probeBufferDimensions = async (
       '-show_entries', 'stream=width,height',
       '-of', 'json',
     ],
-    jpegBuffer,
+    { timeoutMs: limits.probeTimeoutMs, limits, input: jpegBuffer },
   );
   if (!probed.ok) return probed;
   try {
@@ -578,12 +606,16 @@ const probeBufferDimensions = async (
   }
 };
 
-const decodeRawRgb = async (input: DecodeFrameRgbInput, ffmpegPath: string): Promise<Result<Uint8Array, AppError>> => {
-  const args = decodeArgs(input);
-  const decoded = await runProcess(ffmpegPath, args, input.kind === 'jpeg-buffer' ? input.jpegBuffer : undefined);
-  if (!decoded.ok) return decoded;
-  return ok(decoded.value);
-};
+const decodeRawRgb = (
+  input: DecodeFrameRgbInput,
+  ffmpegPath: string,
+  limits: ProcessLimits,
+): Promise<Result<Uint8Array, AppError>> =>
+  runProcess(ffmpegPath, decodeArgs(input), {
+    timeoutMs: limits.frameTimeoutMs,
+    limits,
+    input: input.kind === 'jpeg-buffer' ? input.jpegBuffer : undefined,
+  });
 
 const decodeArgs = (input: DecodeFrameRgbInput): string[] => {
   const outputArgs = ['-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'];
@@ -634,49 +666,93 @@ const gpsFromTags = (tagsValue: Record<string, string | number | null | undefine
   return null;
 };
 
-const runCommand = (command: FfmpegCommand, signal?: AbortSignal): Promise<Result<void, AppError>> =>
-  new Promise((resolve) => {
-    let settled = false;
-    const finish = (result: Result<void, AppError>): void => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener('abort', abort);
-      resolve(result);
-    };
-    const abort = (): void => {
-      command.kill('SIGTERM');
-    };
-    command
-      .on('end', () => finish(ok(undefined)))
-      .on('error', (error) => finish(mediaFailure(error, 'FFmpeg command failed')))
-      .run();
-    if (signal?.aborted === true) abort();
-    else signal?.addEventListener('abort', abort, { once: true });
+const runCommand = (
+  command: FfmpegCommand,
+  options: FfprobeOptions & { label: string; timeoutMs: number },
+): Promise<Result<void, AppError>> =>
+  supervise({
+    ...options,
+    start: ({ settle, recordActivity }) => {
+      let spawned = false;
+      let pendingSignal: StopSignal | null = null;
+      command
+        .on('start', () => {
+          spawned = true;
+          if (pendingSignal !== null) command.kill(pendingSignal);
+        })
+        .on('progress', recordActivity)
+        .on('end', () => settle(ok(undefined)))
+        .on('error', (error) => settle(mediaFailure(error, 'FFmpeg command failed')))
+        .run();
+      return {
+        // fluent-ffmpeg spawns asynchronously and silently drops a kill sent before that
+        kill: (signal) => {
+          if (spawned) command.kill(signal);
+          else pendingSignal = signal;
+        },
+      };
+    },
   });
 
 const runProcess = (
   command: string,
   args: readonly string[],
-  input?: Uint8Array | undefined,
+  options: FfprobeOptions & { timeoutMs: number; input?: Uint8Array | undefined },
 ): Promise<Result<Uint8Array, AppError>> =>
-  new Promise((resolve) => {
-    const child = spawn(command, [...args], { stdio: ['pipe', 'pipe', 'pipe'] });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
-    child.on('error', (error) => resolve(mediaFailure(error, `Failed to run ${command}`)));
-    child.on('close', (code) => {
-      if (code === 0) {
-        resolve(ok(new Uint8Array(Buffer.concat(stdout))));
-        return;
-      }
-      const message = Buffer.concat(stderr).toString('utf8').trim();
-      resolve({ ok: false, error: appError('processing_error', message.length === 0 ? `Failed to run ${command}` : message) });
-    });
-    if (input !== undefined) child.stdin.end(Buffer.from(input));
-    else child.stdin.end();
+  supervise({
+    label: path.basename(command),
+    timeoutMs: options.timeoutMs,
+    limits: options.limits,
+    signal: options.signal,
+    start: ({ settle }) => {
+      const child = spawn(command, [...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+      child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+      // a child may exit before reading all of its input; its exit code decides the outcome, not the EPIPE
+      child.stdin.on('error', () => undefined);
+      child.on('error', (error) => settle(mediaFailure(error, `Failed to run ${command}`)));
+      child.on('close', (code) => {
+        if (code === 0) {
+          settle(ok(new Uint8Array(Buffer.concat(stdout))));
+          return;
+        }
+        const message = Buffer.concat(stderr).toString('utf8').trim();
+        settle({ ok: false, error: appError('processing_error', message.length === 0 ? `Failed to run ${command}` : message) });
+      });
+      child.stdin.end(options.input === undefined ? undefined : Buffer.from(options.input));
+      return {
+        kill: (signal) => {
+          child.kill(signal);
+        },
+        abandon: () => {
+          child.stdin.destroy();
+          child.stdout.destroy();
+          child.stderr.destroy();
+          child.unref();
+        },
+      };
+    },
   });
+
+const probeWithFfprobe = async (
+  ffprobePath: string,
+  videoPath: string,
+  options: FfprobeOptions,
+): Promise<Result<FfmpegMetadata, AppError>> => {
+  const probed = await runProcess(
+    ffprobePath,
+    ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', videoPath],
+    { ...options, timeoutMs: options.limits.probeTimeoutMs },
+  );
+  if (!probed.ok) return probed;
+  try {
+    return ok(ffprobeMetadataSchema.parse(JSON.parse(Buffer.from(probed.value).toString('utf8'))));
+  } catch (cause) {
+    return { ok: false, error: appError('processing_error', 'Could not parse ffprobe output', cause) };
+  }
+};
 
 const pathHash = (value: string): string => {
   let hash = 2_166_136_261;
@@ -795,26 +871,25 @@ export const anchoredNodeModulesPath = (
 
 const childProcessCommandProbe: CommandProbe = {
   run: async (command, args) => {
-    try {
-      const { stdout } = await execFileAsync(command, [...args]);
-      return ok({ stdout });
-    } catch (cause) {
-      return mediaFailure(cause, `Failed to run ${command}`);
-    }
+    const result = await runProcess(command, args, {
+      timeoutMs: DEFAULT_PROCESS_LIMITS.versionTimeoutMs,
+      limits: DEFAULT_PROCESS_LIMITS,
+    });
+    if (!result.ok) return result;
+    return ok({ stdout: Buffer.from(result.value).toString('utf8') });
   },
 };
+
+let configuredFfprobePath = 'ffprobe';
 
 const fluentFfmpegRuntime: FfmpegRuntime = {
   setFfmpegPath: (ffmpegPath) => {
     ffmpeg.setFfmpegPath(ffmpegPath);
   },
   setFfprobePath: (ffprobePath) => {
+    configuredFfprobePath = ffprobePath;
     ffmpeg.setFfprobePath(ffprobePath);
   },
-  ffprobe: (videoPath, callback) => {
-    ffmpeg.ffprobe(videoPath, (error: Error | null, metadata: FfmpegMetadata) => {
-      callback(error, metadata);
-    });
-  },
+  ffprobe: (videoPath, options) => probeWithFfprobe(configuredFfprobePath, videoPath, options),
   command: (videoPath) => ffmpeg(videoPath),
 };

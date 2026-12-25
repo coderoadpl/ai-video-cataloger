@@ -68,6 +68,7 @@ import {
 import {
   artifactPaths,
   isSupportedVideoExtension,
+  missingFramesWarning,
   summaryDataSchema,
   type SummaryData,
 } from './shared.js';
@@ -231,15 +232,15 @@ export const processVideoPipeline = async (
     if (!root.ok) return root;
     const force = input.force === true || skipped.value.languageStale;
     const indexedFingerprint = deps.globalCatalog === undefined ? null : fingerprint.value;
-    const sampling = await prepareSample(deps, root.value, video.value, resolved.value.sampling, indexedFingerprint, identity, force);
+    const sampling = await prepareSample(deps, root.value, video.value, resolved.value.sampling, indexedFingerprint, identity, force, progress?.signal);
+    const afterProbe = cancellationBoundary(progress);
+    if (!afterProbe.ok) return afterProbe;
     if (!sampling.ok) {
       if (!isJobCancelled(sampling.error) && !preservesCatalog(sampling.error)) {
         await repository.value.updateVideoStatus(video.value.id, 'error', sampling.error.message);
       }
       return sampling;
     }
-    const afterProbe = cancellationBoundary(progress);
-    if (!afterProbe.ok) return afterProbe;
     const options = pipelineOptions(
       deps.fs,
       root.value,
@@ -261,7 +262,7 @@ export const processVideoPipeline = async (
 
     const recorded = await recordGlobalCatalog(deps, repository.value, options, runResult.value, progress);
     if (!recorded.ok) return recorded;
-    await ensureCompletedThumbnail(deps, options, runResult.value.path, recorded.value.finalName);
+    await ensureCompletedThumbnail(deps, options, runResult.value.path, recorded.value.finalName, progress?.signal);
     if (input.batch === undefined) {
       const flushed = await flushGlobalCatalog(deps);
       if (!flushed.ok) return flushed;
@@ -467,6 +468,12 @@ const runPipelineSteps = async (
     if (!notCancelled.ok) return notCancelled;
     if (!frames.ok) return frames;
     currentFramePaths = frames.value.framePaths;
+    if (frames.value.missingFrames !== undefined) {
+      const warned = await reportWarning(
+        progress, 'extracting_frames', missingFramesWarning(frames.value), video.originalPath, resolved.batch,
+      );
+      if (!warned.ok) return warned;
+    }
     const updated = await repository.updateVideoStatus(video.id, 'frames_extracted', null);
     if (!updated.ok) return updated;
     video = updated.value;
@@ -571,7 +578,7 @@ const runPipelineSteps = async (
       onWarning: (warning) => warnings.push(warning),
     });
     for (const warning of warnings) {
-      const reported = await reportAnalyzerWarning(progress, warning, video.originalPath, resolved.batch);
+      const reported = await reportWarning(progress, 'analyzing_with_claude', warning, video.originalPath, resolved.batch);
       if (!reported.ok) return reported;
     }
     const notCancelled = cancellationBoundary(progress);
@@ -669,7 +676,7 @@ const runNativePipeline = async (
       })
       : ok(resolved.precomputedAnalysis.analysis);
     for (const warning of warnings) {
-      const reported = await reportAnalyzerWarning(progress, warning, video.originalPath, resolved.batch);
+      const reported = await reportWarning(progress, 'analyzing_with_claude', warning, video.originalPath, resolved.batch);
       if (!reported.ok) return reported;
     }
     const notCancelled = cancellationBoundary(progress);
@@ -900,11 +907,12 @@ const prepareSample = async (
   fingerprint: string | null,
   identity: ProcessConfigIdentity,
   force: boolean,
+  signal: AbortSignal | undefined,
 ): Promise<Result<FrameSample, AppError>> => {
   if (sampling.mode === 'fixed' || (fingerprint === null && video.status === 'completed')) {
     return ok({ count: effectiveFrameCount(sampling), probe: null });
   }
-  const probe = await deps.media.probe({ videoPath: video.originalPath });
+  const probe = await deps.media.probe({ videoPath: video.originalPath, signal });
   if (!probe.ok) return probe;
   const persistedCount = fingerprint === null || force
     ? null
@@ -1510,15 +1518,16 @@ const report = async (
   return cancellationBoundary(progress);
 };
 
-const reportAnalyzerWarning = async (
+const reportWarning = async (
   progress: JobExecutionContext | undefined,
+  step: 'extracting_frames' | 'analyzing_with_claude',
   warning: string,
   videoPath: string,
   batch: ProcessBatchContext,
 ): Promise<Result<void, AppError>> => {
   if (progress === undefined) return ok(undefined);
   const reported = await progress.reportProgress({
-    step: 'analyzing_with_claude',
+    step,
     current: batch.current,
     total: batch.total,
     data: { video: videoPath, warning },
@@ -1631,6 +1640,7 @@ const ensureCompletedThumbnail = async (
   resolved: PipelineOptions,
   finalPath: string,
   newName: string | null,
+  signal: AbortSignal | undefined,
 ): Promise<void> => {
   const paths = artifactPaths(deps.fs, resolved.artifactRoot, finalPath, newName);
   const framePath = await storedAnalysisFramePath(deps.fs, paths.framesDir);
@@ -1643,9 +1653,10 @@ const ensureCompletedThumbnail = async (
       height: 72,
       force: false,
       priority: 'background',
+      signal,
     });
   } else {
-    await generateThumbnail(deps, { videoPath: finalPath, force: false, priority: 'background' });
+    await generateThumbnail(deps, { videoPath: finalPath, force: false, priority: 'background', signal });
   }
   await ensureGridThumbnail(deps, {
     videoPath: finalPath,
@@ -1655,6 +1666,7 @@ const ensureCompletedThumbnail = async (
     gridThumbnailPath: paths.gridThumbnailPath,
     force: false,
     priority: 'background',
+    signal,
   });
 };
 

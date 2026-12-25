@@ -48,6 +48,7 @@ import {
 } from '../ports.js';
 import { resolveConfigValues } from './config-resolution.js';
 import { photoArtifactsRoot, photoProxyPath } from './photo-artifacts.js';
+import { missingFramesWarning } from './shared.js';
 
 export interface FacesDeps {
   config: ConfigStore;
@@ -925,7 +926,19 @@ const indexCandidate = async (
     await deps.fs.deletePath(frameDirectory);
     return { result: frames, pool };
   }
-  const probe = await deps.media.probe({ videoPath });
+  if (frames.value.missingFrames !== undefined) {
+    const warned = await report(progress, {
+      step: 'faces_extracting_frames',
+      current: candidateIndex + 1,
+      total: candidatesTotal,
+      data: { fingerprint, videoPath, warning: missingFramesWarning(frames.value) },
+    });
+    if (!warned.ok) {
+      await deps.fs.deletePath(frameDirectory);
+      return { result: warned, pool };
+    }
+  }
+  const probe = await deps.media.probe({ videoPath, signal: progress?.signal });
   if (!probe.ok) {
     await deps.fs.deletePath(frameDirectory);
     return { result: probe, pool };

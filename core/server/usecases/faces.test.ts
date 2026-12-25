@@ -1191,6 +1191,22 @@ describe('facesIndex single-file tolerance', () => {
     expect(progress.filter((event) => event.step === 'faces_file_failed')).toHaveLength(1);
   });
 
+  it('warns about frames that could not be extracted and still indexes the file', async () => {
+    const deps = buildDeps();
+    await enableFaces(deps);
+    await seedFolder(deps);
+    await seedFile(deps, 'fp-a', 'a.mp4');
+    deps.media.missingFrames.set('/work/videos/a.mp4', [{ frame: 4, reason: 'no output' }]);
+    const progress: JobProgress[] = [];
+
+    const result = await runFacesIndexPass(deps, { root: '/work/videos' }, events(progress));
+
+    expect(result).toMatchObject({ ok: true, value: { filesIndexed: 1, filesFailed: 0 } });
+    const warnings = progress.filter((event) => event.step === 'faces_extracting_frames' && event.data?.warning !== undefined);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.data?.warning).toContain('missing 4: no output');
+  });
+
   it('aborts after five consecutive same-class failures', async () => {
     const deps = buildDeps();
     await enableFaces(deps);

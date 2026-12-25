@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { catalogFileSchema, type AppError, type Result, ok } from '@core/domain/index.js';
+import { appError, catalogFileSchema, type AppError, type Result, ok } from '@core/domain/index.js';
 
 import type { JobProgress } from '../ports.js';
 import { runThumbnailsPass } from './thumbnails.js';
@@ -252,6 +252,40 @@ describe('runThumbnailsPass', () => {
     );
 
     expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+  });
+
+  it('reports a cancellation instead of a failed file when the last thumbnail is aborted', async () => {
+    const fs = new InMemoryFileSystem('/root');
+    const media = new InMemoryMedia(fs);
+    seedCompletedFile(fs, '/root/a.mp4', 'a');
+    const controller = new AbortController();
+    vi.spyOn(media, 'thumbnailFromFrame').mockImplementation((input) => {
+      expect(input.signal).toBe(controller.signal);
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+    });
+
+    const result = await runThumbnailsPass(
+      { fs, media },
+      { root: '/root', force: false },
+      { signal: controller.signal, reportProgress: () => Promise.resolve(ok(undefined)) },
+    );
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+  });
+
+  it('regenerates empty thumbnails that an interrupted run left behind', async () => {
+    const fs = new InMemoryFileSystem('/root');
+    const media = new InMemoryMedia(fs);
+    const globalCatalog = new InMemoryGlobalCatalogStore();
+    seedCompletedFile(fs, '/root/a.mp4', 'a');
+    await runThumbnailsPass({ fs, media, globalCatalog }, { root: '/root', force: false });
+    fs.addFile('/root/.ai-video-cataloger/thumbnails/a.jpg', { size: 0 });
+    fs.addFile('/root/.ai-video-cataloger/thumbnails/a.grid.jpg', { size: 0 });
+
+    const result = await runThumbnailsPass({ fs, media, globalCatalog }, { root: '/root', force: false });
+
+    expect(result).toMatchObject({ ok: true, value: { generated: 1, gridGenerated: 1, skipped: 0, gridSkipped: 0 } });
   });
 
   it('falls back to seeking the source video for the grid thumb when the stored frame is a degraded sub-512 source', async () => {

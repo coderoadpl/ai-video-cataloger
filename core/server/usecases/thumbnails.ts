@@ -11,7 +11,7 @@ import {
 import { discoverArtifactRootForWrite } from './artifact-root.js';
 import { discoverCatalogFolders, type DriveRunFailure } from './process-drive.js';
 import { ensureGridThumbnail, hasCurrentGridThumbnail, generateThumbnail, storedAnalysisFramePath } from './thumbnail.js';
-import { artifactPaths, gridThumbnailArtifactPath, thumbnailArtifactPath } from './shared.js';
+import { artifactPaths, gridThumbnailArtifactPath, isNonEmptyFile, thumbnailArtifactPath } from './shared.js';
 
 const maxFailures = 200;
 
@@ -132,7 +132,7 @@ export const runThumbnailsPass = async (
       if (!input.force) {
         const cached = await hasCurrentGridThumbnail(deps, gridThumbnailPath);
         if (!cached.ok) return cached;
-        const cover = await deps.fs.isFile(thumbnailPath);
+        const cover = await isNonEmptyFile(deps.fs, thumbnailPath);
         if (!cover.ok) return cover;
         if (cached.value && cover.value) {
           output.skipped += 1;
@@ -154,7 +154,10 @@ export const runThumbnailsPass = async (
         gridThumbnailPath,
         force: input.force,
         priority: 'background',
+        signal: progress?.signal,
       });
+      const cancelledGrid = cancelled(progress);
+      if (!cancelledGrid.ok) return cancelledGrid;
       if (!grid.ok) {
         output.gridFailed += 1;
       } else if (grid.value.skipped) {
@@ -163,7 +166,7 @@ export const runThumbnailsPass = async (
         output.gridGenerated += 1;
       }
       if (!input.force) {
-        const exists = await deps.fs.isFile(thumbnailPath);
+        const exists = await isNonEmptyFile(deps.fs, thumbnailPath);
         if (!exists.ok) return exists;
         if (exists.value) {
           output.skipped += 1;
@@ -174,7 +177,7 @@ export const runThumbnailsPass = async (
       }
       const source: 'frame' | 'video' = framePath.value === null ? 'video' : 'frame';
       const generated = framePath.value === null
-        ? await generateThumbnail(deps, { videoPath, force: input.force, priority: 'background' })
+        ? await generateThumbnail(deps, { videoPath, force: input.force, priority: 'background', signal: progress?.signal })
         : await deps.media.thumbnailFromFrame({
           framePath: framePath.value,
           thumbnailPath,
@@ -182,7 +185,10 @@ export const runThumbnailsPass = async (
           height: 72,
           force: input.force,
           priority: 'background',
+          signal: progress?.signal,
         });
+      const cancelledCover = cancelled(progress);
+      if (!cancelledCover.ok) return cancelledCover;
       if (!generated.ok) {
         output.failed += 1;
         if (output.failures.length < maxFailures) {

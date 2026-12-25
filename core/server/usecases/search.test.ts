@@ -234,7 +234,7 @@ describe('search', () => {
   it('resolves an existing thumbnail path for an online result and null when absent', async () => {
     const fs = new InMemoryFileSystem('/media');
     fs.addFile('/media/online/renamed.mp4', { hash: 'fp-thumb' });
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/renamed.jpg');
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/renamed.jpg', { size: 1 });
     const store = new InMemoryGlobalCatalogStore();
     await store.upsertFolder(folderA);
     await store.upsertFolder(folderB);
@@ -294,7 +294,7 @@ describe('search', () => {
   it('resolves an existing grid thumbnail path and null when absent', async () => {
     const fs = new InMemoryFileSystem('/media');
     fs.addFile('/media/online/renamed.mp4', { hash: 'fp-grid' });
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/renamed.grid.jpg');
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/renamed.grid.jpg', { size: 1 });
     const store = new InMemoryGlobalCatalogStore();
     await store.upsertFolder(folderA);
     await store.upsertFolder(folderB);
@@ -547,7 +547,7 @@ describe('search', () => {
   it('an "existing" thumbnails mode still returns an on-disk thumbnail without regenerating it', async () => {
     const fs = new InMemoryFileSystem('/media');
     fs.addFile('/media/online/renamed.mp4', { hash: 'fp-existing-hit' });
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/renamed.jpg');
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/renamed.jpg', { size: 1 });
     const media = new InMemoryMedia();
     const store = new InMemoryGlobalCatalogStore();
     await store.upsertFolder(folderA);
@@ -573,10 +573,10 @@ describe('search', () => {
     const fs = new InMemoryFileSystem('/media');
     if (recordedExists) fs.addFile('/media/online/clip.mp4', { hash: 'fp-collision' });
     fs.addFile('/media/online/other.mp4', { hash: 'fp-other' });
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/clip.jpg');
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/clip.grid.jpg');
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/other.jpg');
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/other.grid.jpg');
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/clip.jpg', { size: 1 });
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/clip.grid.jpg', { size: 1 });
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/other.jpg', { size: 1 });
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/other.grid.jpg', { size: 1 });
     for (const name of ['clip', 'other']) {
       fs.addFile(`/media/online/transcripts/${name}.txt`, { content: `${name} transcript` });
       fs.addFile(`/media/online/transcripts/${name}.json`, { content: JSON.stringify([{ start: 0, end: 2, text: `${name} transcript` }]) });
@@ -606,7 +606,7 @@ describe('search', () => {
   it('resolves the on-disk cover of a file whose analysis carries a final name that was never applied', async () => {
     const fs = new InMemoryFileSystem('/media');
     fs.addFile('/media/online/drone-a.mp4');
-    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/drone-a.jpg');
+    fs.addFile('/media/online/.ai-video-cataloger/thumbnails/drone-a.jpg', { size: 1 });
     const media = new InMemoryMedia(fs);
     const store = new InMemoryGlobalCatalogStore();
     await store.upsertFolder(folderA);

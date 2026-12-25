@@ -1052,12 +1052,27 @@ export interface MediaProbe {
   createdAtUtc: string | null;
 }
 
+export interface MediaProbeInput {
+  videoPath: string;
+  signal?: AbortSignal | undefined;
+}
+
 export interface ExtractFramesInput {
   videoPath: string;
   outputDirectory: string;
   frameCount: number;
   durationSeconds?: number | null | undefined;
   signal?: AbortSignal | undefined;
+}
+
+export interface MissingFrame {
+  frame: number;
+  reason: string;
+}
+
+export interface FrameExtraction {
+  framePaths: string[];
+  missingFrames?: MissingFrame[] | undefined;
 }
 
 export interface ExtractAudioInput {
@@ -1080,6 +1095,7 @@ export interface ThumbnailInput {
   force: boolean;
   fit?: 'inside' | 'cover' | undefined;
   priority?: 'foreground' | 'background' | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export interface ThumbnailGeneration {
@@ -1096,6 +1112,7 @@ export interface ThumbnailFromFrameInput {
   force: boolean;
   fit?: 'inside' | 'cover' | undefined;
   priority?: 'foreground' | 'background' | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export interface FaceDetection {
@@ -1133,8 +1150,8 @@ export interface CliPathPort {
 }
 
 export interface MediaPort {
-  probe(input: { videoPath: string }): Promise<Result<MediaProbe, AppError>>;
-  extractFrames(input: ExtractFramesInput): Promise<Result<{ framePaths: string[] }, AppError>>;
+  probe(input: MediaProbeInput): Promise<Result<MediaProbe, AppError>>;
+  extractFrames(input: ExtractFramesInput): Promise<Result<FrameExtraction, AppError>>;
   extractAudio(input: ExtractAudioInput): Promise<Result<AudioExtraction, AppError>>;
   thumbnail(input: ThumbnailInput): Promise<Result<ThumbnailGeneration, AppError>>;
   thumbnailFromFrame(input: ThumbnailFromFrameInput): Promise<Result<ThumbnailGeneration, AppError>>;

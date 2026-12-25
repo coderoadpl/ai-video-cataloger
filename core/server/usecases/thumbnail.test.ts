@@ -39,7 +39,7 @@ describe('generateThumbnail', () => {
     const fs = new InMemoryFileSystem('/work');
     const media = new InMemoryMedia();
     fs.addFile('/work/clip.mp4', { size: 100 });
-    fs.addFile('/work/.ai-video-cataloger/thumbnails/clip.jpg');
+    fs.addFile('/work/.ai-video-cataloger/thumbnails/clip.jpg', { size: 1 });
 
     const result = await generateThumbnail({ fs, media }, { videoPath: 'clip.mp4', force: false });
 
@@ -114,7 +114,7 @@ describe('generateThumbnail', () => {
     const media = new InMemoryMedia();
     fs.addFile('/work/clip.mp4', { size: 100 });
     fs.addFile('/work/frames/clip/frame-001.jpg');
-    fs.addFile('/work/.ai-video-cataloger/thumbnails/clip.jpg');
+    fs.addFile('/work/.ai-video-cataloger/thumbnails/clip.jpg', { size: 1 });
 
     const result = await generateThumbnail({ fs, media }, { videoPath: 'clip.mp4', force: false });
 
@@ -262,7 +262,7 @@ describe('generateGridThumbnail', () => {
     const media = new InMemoryMedia();
     fs.addFile('/work/proxy.jpg');
     fs.addFile('/work/original.jpg');
-    fs.addFile('/work/.ai-video-cataloger/thumbnails/ph.grid.jpg');
+    fs.addFile('/work/.ai-video-cataloger/thumbnails/ph.grid.jpg', { size: 1 });
     media.dimensions.set('/work/proxy.jpg', { width: 128, height: 70 });
     media.dimensions.set('/work/original.jpg', { width: 4000, height: 3000 });
 
@@ -288,7 +288,7 @@ describe('generateGridThumbnail', () => {
     const fs = new InMemoryFileSystem('/work');
     const media = new InMemoryMedia();
     if (source === 'unprobeable') fs.addFile('/work/proxy.jpg');
-    fs.addFile('/work/.ai-video-cataloger/thumbnails/ph.grid.jpg');
+    fs.addFile('/work/.ai-video-cataloger/thumbnails/ph.grid.jpg', { size: 1 });
     vi.spyOn(media, 'probe').mockResolvedValue({ ok: false, error: appError('processing_error', 'Probe failed') });
 
     const result = await generateGridThumbnail(

@@ -311,6 +311,28 @@ resolve the file first — `finalName` names the file only in the window between
 the catalog write and the rename, so once no file bears it, `fileName` is the
 on-disk truth and the artifacts sit under it.
 
+### Supervised ffmpeg and ffprobe processes
+
+Every process the media adapter starts runs under `supervise`
+(`adapters/ffmpeg/supervise.ts`): it has a time limit, and most calls also take
+an abort signal. On either stop the process gets SIGTERM, then SIGKILL after a
+grace period, and the call settles even if the process survives both. Audio
+extraction has no total limit, because its duration follows the recording's; it
+stops only when ffmpeg reports no progress for ten minutes. Cancelling a job
+aborts its running media process. The probe that indexes an already finished
+analysis is the exception: it ignores the cancel and relies on its time limit.
+
+Frame extraction reports what it could not extract. When some frames are
+missing, `extractFrames` returns `missingFrames` with a reason for each, the run
+continues with the rest, and `process` and the faces pass repeat their
+frame-extraction step event with a `warning`. A timeout or a cancel fails the
+extraction.
+
+Thumbnails are written to a hidden temporary file next to the target, checked
+for content and then renamed over it, so an interrupted or failed write leaves
+the previous thumbnail untouched. An empty thumbnail file counts as missing
+everywhere the catalog checks for one, and the next pass regenerates it.
+
 ### Grid thumbnails (~512, frame-first)
 
 Alongside the 128x72 cover, `process`/`process-drive` and `photos proxies`
@@ -353,8 +375,8 @@ placeholder, not by letting one tile letterbox itself into a different
 apparent size than its neighbours. Subfloor outputs record the same source kind,
 primary status and generation version as other outputs, so current primary-source
 outputs are cached. Generation provenance and version distinguish current
-primary-source thumbnails from missing, stale and fallback outputs. Ordinary passes verify cached output
-existence before metadata or media work; `--force` explicitly re-probes changed
+primary-source thumbnails from missing, stale and fallback outputs. Ordinary passes verify that cached output
+exists and is not empty before metadata or media work; `--force` explicitly re-probes changed
 sources. A fallback (non-primary) source remains a repair candidate on every pass,
 bypassing the normal exists-skip.
 
