@@ -131,8 +131,10 @@ before each query, and reads from a new clone when another process commits.
 - The preview and the inspector check whether the original exists on a background
   queue. An answer for a file that is no longer selected is dropped. A check that
   takes longer than 150 ms says so; a faster one changes nothing on screen. Each
-  volume has its own queue of two checks, shared by all windows, so a stalled disk
-  cannot hold up a check on another one.
+  mount path in the mount table has its own queue of two checks, shared by all
+  windows, so a stalled mount cannot hold up a check on another one. This
+  separates mount paths, not physical disks: two volumes of one disk count as two.
+  Idle queues are dropped when a new mount path gets its own.
 - A file on a disconnected drive, a missing file and a video that cannot be played each show
   their own message over the stored thumbnail.
 

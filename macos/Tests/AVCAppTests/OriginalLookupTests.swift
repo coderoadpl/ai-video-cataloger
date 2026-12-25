@@ -126,6 +126,35 @@ struct OriginalLookupTests {
         #expect(disk.checks == OriginalLookup.checksPerVolume + 1)
     }
 
+    @Test func onlyVolumesWithRunningChecksKeepTheirQueue() async throws {
+        let folder = "/synthetic/registry/"
+        let volumes = (0..<40).map { "\(folder)\($0)" }
+        let (busy, last) = (folder + "busy", folder + "last")
+        let disk = SlowDisk(slowFile: Self.slow, volumes: volumes + [busy, last])
+        let queues = { OriginalLookup.queues.withLock { $0.filter { $0.key.hasPrefix(folder) } } }
+        let checkBusyVolume = { (name: String) in
+            Task { await OriginalLookup().resolve(request("registry/busy/\(name)-\(Self.slow)"), with: disk.resolver) }
+        }
+        var running = [checkBusyVolume("first")]
+        defer { disk.wakeUp(checks: 8) }
+        try await waitUntil { disk.checks == 1 }
+        let busyQueue = try #require(queues()[busy])
+
+        for index in volumes.indices { await OriginalLookup().resolve(request("registry/\(index)/fast.jpg"), with: disk.resolver) }
+        try await waitUntil { queues().allSatisfy { $0.key == busy || $0.value.operationCount == 0 } }
+        await OriginalLookup().resolve(request("registry/last/fast.jpg"), with: disk.resolver)
+        #expect(Set(queues().keys) == [busy, last] && queues()[busy] === busyQueue)
+
+        let finished = disk.checks
+        running += ["second", "third", "fourth"].map(checkBusyVolume)
+        try await waitUntil { busyQueue.operationCount == running.count }
+        try await waitUntil { disk.checks == finished + OriginalLookup.checksPerVolume - 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(disk.checks == finished + OriginalLookup.checksPerVolume - 1)
+        disk.wakeUp(checks: running.count)
+        for task in running { await task.value }
+    }
+
     @Test func aFastDiskNeverShowsTheCheckingState() async throws {
         let (disk, lookup) = (SlowDisk(slowFile: Self.slow), OriginalLookup())
         for name in ["a.jpg", "b.jpg"] {

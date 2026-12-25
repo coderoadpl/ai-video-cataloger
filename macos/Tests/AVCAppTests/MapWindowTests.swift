@@ -104,6 +104,7 @@ struct MapWindowTests {
     private static let mapKeys: [(code: UInt16, characters: String)] = [
         (123, "\u{F702}"), (124, "\u{F703}"), (125, "\u{F701}"), (126, "\u{F700}"), (24, "="), (27, "-"), (29, "0"),
     ]
+    private static let confirmingKeys: [(code: UInt16, characters: String)] = [(36, "\r"), (49, " ")]
 
     @Test(arguments: [NSEvent.ModifierFlags.command, .control, .option])
     func shortcutsPassThroughTheMap(modifier: NSEvent.ModifierFlags) async throws {
@@ -116,7 +117,7 @@ struct MapWindowTests {
         try app.press(124, "\u{F703}", in: window)
         let frames = points(in: window).map(\.frame)
         let unhandled = UnhandledKeys(leftBy: try #require(window.contentView))
-        let keys = Self.mapKeys + [(36, "\r"), (49, " ")]
+        let keys = Self.mapKeys + Self.confirmingKeys
         for key in keys { try app.press(key.code, key.characters, modifiers: modifier, in: window) }
         #expect(unhandled.characters == keys.map(\.characters))
         #expect(model.selection == nil && points(in: window).map(\.frame) == frames)
@@ -135,14 +136,39 @@ struct MapWindowTests {
         try await app.waitUntil("the map is unavailable") { AccessibleElement.shows("Map Unavailable", in: window) }
         let viewport = loader.lastViewport
         let unhandled = UnhandledKeys(leftBy: try #require(window.contentView))
-        for key in Self.mapKeys { try app.press(key.code, key.characters, in: window) }
-        #expect(unhandled.characters == Self.mapKeys.map(\.characters))
+        let keys = Self.mapKeys + Self.confirmingKeys
+        for key in keys { try app.press(key.code, key.characters, in: window) }
+        #expect(unhandled.characters == keys.map(\.characters))
+        #expect(app.model.selection == nil && !app.model.isPreviewing)
 
         loader.fails = false
         try #require(AccessibleElement.buttons("Try Again", in: window).first).press()
         try await app.waitUntil("the map is back") { !AccessibleElement.shows("Map Unavailable", in: window) && loader.lastViewport == viewport }
         try app.press(24, "=", in: window)
         try await app.waitUntil("the keyboard zooms again") { loader.lastViewport != viewport }
+    }
+
+    @Test func aPreviewKeepsItsKeysWhenTheMapBehindItFails() async throws {
+        let app = try await HostedApp(realOriginals: 3)
+        defer { app.close() }
+        let model = app.model
+        try await app.waitUntil("map totals load") { model.mapTotals != nil }
+        model.show(.map)
+        let located = try #require(model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos })
+        try await app.waitUntil("the map has points") { AccessibleElement.shows("\(located) files in view", in: app.window) }
+        try app.select(.video)
+        model.isPreviewing = true
+        try await app.waitUntil("the clip plays") { model.playback.player.rate == 1 }
+
+        try Originals.execute([(model.home.photosDatabase, "ALTER TABLE photos RENAME COLUMN gps_lat TO gps_gone")])
+        try await app.waitUntil("the map behind the preview fails") { AccessibleElement.shows("Map Unavailable", in: app.window) }
+        #expect(model.isPreviewing && model.playback.player.rate == 1)
+        try app.press(49, " ")
+        #expect(model.isPreviewing && model.playback.player.rate == 0)
+        try app.press(49, " ")
+        #expect(model.isPreviewing && model.playback.player.rate == 1)
+        try app.press(36, "\r")
+        #expect(!model.isPreviewing)
     }
 
     private func click(_ point: AccessibleElement, in app: HostedApp) throws {

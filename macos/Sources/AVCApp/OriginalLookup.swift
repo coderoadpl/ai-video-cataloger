@@ -14,7 +14,7 @@ final class OriginalLookup {
 
     nonisolated static let checksPerVolume = 2
     // A check on a stalled disk cannot be interrupted, so it may only hold slots of its own volume.
-    private nonisolated static let queues = Mutex<[String: OperationQueue]>([:])
+    nonisolated static let queues = Mutex<[String: OperationQueue]>([:])
 
     private let patience: Duration
     private var request: Request?
@@ -50,22 +50,24 @@ final class OriginalLookup {
 
     private nonisolated static func check(_ artwork: ArtworkReference, with resolver: ArtworkResolver) async -> OriginalAvailability? {
         let request = CancellableRequest()
-        let queue = queue(forVolume: resolver.mountPath(of: artwork) ?? "")
+        let volume = resolver.mountPath(of: artwork) ?? ""
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                queue.addOperation { continuation.resume(returning: request.isActive ? resolver.original(of: artwork) : nil) }
+                enqueue(onVolume: volume) { continuation.resume(returning: request.isActive ? resolver.original(of: artwork) : nil) }
             }
         } onCancel: {
             request.cancel()
         }
     }
 
-    private nonisolated static func queue(forVolume volume: String) -> OperationQueue {
+    private nonisolated static func enqueue(onVolume volume: String, _ check: @escaping @Sendable () -> Void) {
+        // Added under the lock, so a queue that is still waiting for its first check never looks idle and gets dropped.
         queues.withLock { queues in
-            if let queue = queues[volume] { return queue }
-            let queue = OperationQueue.userInitiated(concurrency: checksPerVolume)
-            queues[volume] = queue
-            return queue
+            if queues[volume] == nil {
+                queues = queues.filter { $0.value.operationCount > 0 }
+                queues[volume] = .userInitiated(concurrency: checksPerVolume)
+            }
+            queues[volume]?.addOperation(check)
         }
     }
 }

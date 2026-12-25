@@ -32,11 +32,12 @@ private struct WindowVisibilityReader: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            observation = window?.observe(\.isVisible, options: .initial) { [weak self] _, _ in
-                Task { @MainActor in
-                    if let self, let window = self.window { self.onChange?(window.isVisible) }
-                }
+            observation = window?.observe(\.isVisible) { [weak self] _, _ in
+                Task { @MainActor in self?.report() }
             }
+            Task { report() }
         }
+
+        private func report() { onChange?(window?.isVisible ?? false) }
     }
 }

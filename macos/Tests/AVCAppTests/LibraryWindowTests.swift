@@ -94,7 +94,7 @@ struct LibraryWindowTests {
     }
 
     private enum Absence: CaseIterable {
-        case hidden, minimized
+        case hidden, minimized, detached
     }
 
     @Test(arguments: Absence.allCases)
@@ -130,8 +130,13 @@ struct LibraryWindowTests {
 
         #expect(try !showsThumbnail())
 
-        if absence == .hidden { window.orderOut(nil) } else { window.miniaturize(nil) }
-        try await HostedApp.waitUntil("the window is gone") { !window.isVisible }
+        let content = try #require(window.contentView)
+        switch absence {
+        case .hidden: window.orderOut(nil)
+        case .minimized: window.miniaturize(nil)
+        case .detached: window.contentView = nil
+        }
+        try await HostedApp.waitUntil("the thumbnail is out of sight") { !window.isVisible || content.window == nil }
         try await Task.sleep(for: pause)
         let whenHidden = count()
         try await Task.sleep(for: pause * 4)
@@ -140,11 +145,35 @@ struct LibraryWindowTests {
         let thumbnails = folder.appendingPathComponent(".ai-video-cataloger/thumbnails")
         try FileManager.default.createDirectory(at: thumbnails, withIntermediateDirectories: true)
         try Originals.writeImage(to: thumbnails.appendingPathComponent("late.grid.jpg"), type: .jpeg, width: 480, height: 360)
-        if absence == .hidden { window.orderBack(nil) } else { window.deminiaturize(nil) }
+        switch absence {
+        case .hidden: window.orderBack(nil)
+        case .minimized: window.deminiaturize(nil)
+        case .detached: window.contentView = content
+        }
         try await HostedApp.waitUntil("the thumbnail appears once the window is back") { try showsThumbnail() }
         let whenFound = count()
         try await Task.sleep(for: pause * 3)
         #expect(count() == whenFound)
+    }
+
+    @Test func aViewThatReturnsToItsWindowRefreshesOnce() async throws {
+        let refreshes = Atomic(0)
+        let window = HostedApp.host(
+            RepeatWhileWindowIsVisible(pause: .seconds(60)) { refreshes.add(1, ordering: .relaxed) }, width: 300, height: 200
+        )
+        defer { window.close() }
+        let content = try #require(window.contentView)
+        let count = { refreshes.load(ordering: .relaxed) }
+        for returns in 1...2 {
+            try await Task.sleep(for: .milliseconds(200))
+            window.contentView = nil
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(count() == returns - 1)
+            window.contentView = content
+            try await HostedApp.waitUntil("the view refreshes") { count() == returns }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(count() == 2)
     }
 
     @Test func aRegeneratedThumbnailReplacesTheVisibleOneAfterACatalogChange() async throws {
