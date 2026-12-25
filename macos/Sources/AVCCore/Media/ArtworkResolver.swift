@@ -27,8 +27,8 @@ public struct ArtworkResolver: Sendable {
         self.fileExists = fileExists
     }
 
-    // Candidates next to the original are returned unprobed: the decoder opens them in order,
-    // so a slow network folder costs one background open instead of a stat per grid cell.
+    // Candidates next to the original are returned unprobed: the image queue for network folders
+    // checks and opens them in order, so a slow one never holds up local thumbnails.
     public func candidates(for artwork: ArtworkReference, size: ArtworkSize) -> [String] {
         if size == .original {
             let original = if case .photo = artwork { originalPath(for: artwork) } else { String?.none }
@@ -44,6 +44,10 @@ public struct ArtworkResolver: Sendable {
 
     public func original(of artwork: ArtworkReference) -> OriginalAvailability {
         original(atPath: artwork.originalPath)
+    }
+
+    public func mountPath(of artwork: ArtworkReference) -> String? {
+        mounts().mountPath(ofPath: artwork.originalPath)
     }
 
     public func originalPath(for artwork: ArtworkReference) -> String? {

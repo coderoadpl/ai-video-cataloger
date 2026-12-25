@@ -12,16 +12,23 @@ struct MapBrowserView: View {
 
     let model: LibraryModel
     let library: CatalogLibrary
+    var loadSnapshot: ((MapViewport) async throws -> MapSnapshot)?
     private var text: Localization { model.text }
     @State private var viewport = MapViewport(width: 1, height: 1)
     @State private var snapshot: MapSnapshot?
+    @State private var snapshotViewport = MapViewport(width: 1, height: 1)
     @State private var dragged = CGSize.zero
     @State private var magnification = 1.0
     @State private var hasFitted = false
     @State private var opened: MapCluster?
+    @State private var focusedPlace: WorldPoint?
+    @State private var failure: String?
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         Canvas { context, size in draw(in: context, size: size) }
+            .accessibilityLabel(text("Map"))
+            .accessibilityChildren { points }
             .background(Color(nsColor: .underPageBackgroundColor))
             .overlay { ScrollWheelReader { zoom(by: exp($0 * 0.01), at: $1) } }
             .contentShape(.rect)
@@ -34,18 +41,119 @@ struct MapBrowserView: View {
                 fitOnce()
             }
             .onChange(of: model.mapTotals) { fitOnce() }
-            .onChange(of: viewport) { opened = nil }
+            .onChange(of: viewport.center) { opened = nil }
+            .onChange(of: viewport.scale) { (opened, focusedPlace) = (nil, nil) }
             .popover(item: $opened, attachmentAnchor: .rect(.rect(anchor))) { cluster in
                 ClusterListView(model: model, library: library, cluster: cluster) { opened = nil }
             }
             .task(id: ClusterKey(viewport: viewport, generation: model.generation)) {
                 try? await Task.sleep(for: Self.gesturePause)
                 guard !Task.isCancelled, viewport.width > 1 else { return }
-                if let loaded = try? await library.mapSnapshot(in: viewport), !Task.isCancelled { snapshot = loaded }
+                await load()
                 model.updateNotices(from: library)
             }
-            .overlay(alignment: .bottomLeading) { caption }
-            .overlay(alignment: .bottomTrailing) { controls }
+            .focusable()
+            .focusEffectDisabled()
+            .focused($isFocused)
+            .onAppear { isFocused = true }
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], action: move)
+            .onKeyPress(keys: [.space], phases: .down) { confirm($0, model.pressSpace) }
+            .onKeyPress(keys: [.return], phases: .down) { confirm($0, model.pressReturn) }
+            .onKeyPress(characters: CharacterSet(charactersIn: "+=-0"), action: changeZoom)
+            .overlay(alignment: .bottomLeading) { if failure == nil { caption } }
+            .overlay(alignment: .bottomTrailing) { if failure == nil { controls } }
+            .overlay { if let failure { unavailable(failure) } }
+    }
+
+    private var focusedPoint: MapCluster.ID? { focusedPlace.map(snapshotViewport.cell(containing:)) }
+
+    private func load() async {
+        do {
+            let (load, requested) = (loadSnapshot ?? library.mapSnapshot, viewport)
+            let loaded = try await load(requested)
+            guard !Task.isCancelled else { return }
+            (snapshot, snapshotViewport, failure) = (loaded, requested, nil)
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            (snapshot, failure) = (nil, text.description(of: error))
+        }
+    }
+
+    private func unavailable(_ reason: String) -> some View {
+        ContentUnavailableView {
+            Label(text("Map Unavailable"), systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(reason)
+        } actions: {
+            Button(text("Try Again")) {
+                failure = nil
+                Task { await model.reload() }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .underPageBackgroundColor))
+    }
+
+    private var points: some View {
+        ZStack {
+            ForEach(viewport.visible(snapshot?.clusters ?? [])) { cluster in
+                let (center, radius) = (viewport.screenPoint(cluster.center), Self.radius(cluster.count))
+                Button(label(for: cluster)) { activate(cluster) }
+                    .frame(width: radius * 2, height: radius * 2)
+                    .accessibilityValue(position(of: cluster))
+                    .accessibilityAddTraits(isSelected(cluster) ? .isSelected : [])
+                    .position(x: center.x, y: center.y)
+            }
+        }
+    }
+
+    private func label(for cluster: MapCluster) -> String {
+        guard cluster.count == 1 else { return text("\(cluster.count) files") }
+        return cluster.sample.media == .video ? text("Video") : text("Photo")
+    }
+
+    private func position(of cluster: MapCluster) -> String {
+        let coordinate = WebMercator.unproject(cluster.center)
+        return String(format: "%.3f, %.3f", coordinate.latitude, coordinate.longitude)
+    }
+
+    private func isSelected(_ cluster: MapCluster) -> Bool {
+        cluster.count == 1 && cluster.sample == model.selection
+    }
+
+    private func isShortcut(_ press: KeyPress) -> Bool {
+        !press.modifiers.isDisjoint(with: [.command, .control, .option])
+    }
+
+    private func move(_ press: KeyPress) -> KeyPress.Result {
+        guard !isShortcut(press), failure == nil, !model.isPreviewing else { return .ignored }
+        let step: MapStep = switch press.key {
+        case .leftArrow: .previous
+        case .rightArrow: .next
+        case .upArrow: .up
+        default: .down
+        }
+        focusedPlace = viewport.step(step, from: focusedPoint, in: snapshot?.clusters ?? [])?.center
+        return .handled
+    }
+
+    private func confirm(_ press: KeyPress, _ pressInPreview: () -> Bool) -> KeyPress.Result {
+        guard !isShortcut(press) else { return .ignored }
+        let point = viewport.visible(snapshot?.clusters ?? []).first { $0.id == focusedPoint }
+        if model.isPreviewing || point.map(isSelected) ?? false { return pressInPreview() ? .handled : .ignored }
+        guard let point else { return .ignored }
+        activate(point)
+        return .handled
+    }
+
+    private func changeZoom(_ press: KeyPress) -> KeyPress.Result {
+        guard !isShortcut(press), failure == nil, !model.isPreviewing else { return .ignored }
+        switch press.characters {
+        case "-": zoom(by: 0.5, at: middle)
+        case "0": fit()
+        default: zoom(by: 2, at: middle)
+        }
+        return .handled
     }
 
     private var caption: some View {
@@ -102,17 +210,22 @@ struct MapBrowserView: View {
     }
 
     private func tap(at location: CGPoint) {
+        isFocused = true
         let hit = snapshot?.clusters.last { cluster in
             let center = viewport.screenPoint(cluster.center)
             return hypot(center.x - location.x, center.y - location.y) <= Self.radius(cluster.count)
         }
-        guard let hit else { return }
-        if hit.count == 1 {
-            model.selection = hit.sample
-        } else if viewport.canSplit(hit) {
-            viewport.fit(hit.bounds, maximumScale: min(viewport.scale * 8, MapViewport.scaleRange.upperBound))
+        if let hit { activate(hit) }
+    }
+
+    private func activate(_ cluster: MapCluster) {
+        focusedPlace = cluster.center
+        if cluster.count == 1 {
+            model.selection = cluster.sample
+        } else if viewport.canSplit(cluster) {
+            viewport.fit(cluster.bounds, maximumScale: min(viewport.scale * 8, MapViewport.scaleRange.upperBound))
         } else {
-            opened = hit
+            opened = cluster
         }
     }
 
@@ -138,9 +251,12 @@ struct MapBrowserView: View {
             let center = viewport.screenPoint(cluster.center)
             let radius = Self.radius(cluster.count)
             let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-            let isSelected = cluster.count == 1 && cluster.sample == model.selection
-            context.fill(circle, with: .color(isSelected ? .orange : .accentColor))
+            context.fill(circle, with: .color(isSelected(cluster) ? .orange : .accentColor))
             context.stroke(circle, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
+            if isFocused, cluster.id == focusedPoint {
+                let ring = Path(ellipseIn: circle.boundingRect.insetBy(dx: -4, dy: -4))
+                context.stroke(ring, with: .color(.accentColor), lineWidth: 3)
+            }
             if cluster.count > 1 {
                 let label = Text(cluster.count.formatted(.number.notation(.compactName).locale(text.locale))).font(.caption2.bold()).foregroundStyle(.white)
                 context.draw(label, at: CGPoint(x: center.x, y: center.y))

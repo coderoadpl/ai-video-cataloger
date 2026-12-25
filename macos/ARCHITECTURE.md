@@ -148,8 +148,42 @@ and later while another process keeps writing.
   request whose cell scrolled away is cancelled before it decodes. A proxy shown
   in place of an unreadable original is never stored as the original, so the next
   request tries the original again.
+- The preview and the inspector check whether the original exists on a background
+  queue. An answer for a file that is no longer selected is dropped. A check that
+  takes longer than 150 ms says so; a faster one changes nothing on screen. Each
+  mount path in the mount table has its own queue of two checks, shared by all
+  windows, so a stalled mount cannot hold up a check on another one. This
+  separates mount paths, not physical disks: two volumes of one disk count as two.
+  Idle queues are dropped when a new mount path gets its own.
 - A file on a disconnected drive, a missing file and a video that cannot be played each show
   their own message over the stored thumbnail.
+
+## Fresh thumbnails
+
+- Each decoded image keeps the inode, size and modification time of the files it
+  was chosen from. The background queue compares them again when a cell appears,
+  the catalog changes, a drive is connected or disconnected, or the window
+  becomes active, and decodes only what changed. The cell shows the image it has
+  until then, and keeps it when the file is gone.
+- A visible cell without an image looks again every 3 seconds. This stops while
+  its window is hidden or minimized, and the cell looks once when the window is
+  back. A visible image is not polled, so an idle window keeps no disk busy: a
+  thumbnail replaced without a catalog change shows up at the next of the moments
+  above.
+
+## Map
+
+- When the points cannot be read, the map shows the reason and Try Again instead
+  of the loading caption. Try Again asks for a new snapshot, as Reload Catalog does.
+- A background refresh, or a notice that resizes the map, keeps the selection, the
+  open file list and the point the keyboard acts on. Panning closes the list; zooming
+  also clears that point.
+- The points are drawn in one canvas. The same points are published as
+  accessibility buttons at the same place, with the kind of file or the number of
+  files as the label and the position as the value.
+- The arrows follow the reading order of the clusters, so every point in the
+  window can be reached. Choosing a point with a click or through accessibility
+  also makes it the point the keyboard acts on.
 
 ## Selecting several files
 
@@ -184,9 +218,9 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
   never from a `stat` of the original path.
 - Artwork is looked up in the local catalog home first. If a local thumbnail
   exists, no other path is touched.
-- Artwork beside an original on a mounted share is opened by the background
-  decoder without probing first. Remote decoding has its own small queue, so a
-  stalled share cannot delay local thumbnails.
+- Artwork beside an original on a mounted share is checked and opened only by the
+  background decoder. Remote decoding has its own small queue, so a stalled share
+  cannot delay local thumbnails.
 - Decoding uses `CGImageSource` thumbnails away from the main actor.
 
 Tests verify the first three with a recording file-system probe.
@@ -309,6 +343,7 @@ behind each row is in
 - [x] Offline base map, clustering, pan and zoom
 - [x] Select a file from the map
 - [x] List of files in a cluster that cannot be split further
+- [x] Reach and open every point from the keyboard and with VoiceOver
 - [ ] GPS backfill from a location timeline — Phase 1
 
 ### People

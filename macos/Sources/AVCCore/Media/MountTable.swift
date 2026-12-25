@@ -49,11 +49,17 @@ public struct MountTable: Sendable {
     public func state(ofPath path: String) -> MountState {
         let path = path.precomposedStringWithCanonicalMapping
         if let volume = Self.volumeRoot(of: path), bootVolumeAliases.contains(volume) { return .local }
-        guard let mount = mounts.first(where: { path.isInside($0.path.precomposedStringWithCanonicalMapping) }) else {
-            return .offline
-        }
+        guard let mount = mount(containing: path) else { return .offline }
         if mount.path == "/", Self.volumeRoot(of: path) != nil { return .offline }
         return mount.isLocal ? .local : .remote
+    }
+
+    func mountPath(ofPath path: String) -> String? {
+        mount(containing: path.precomposedStringWithCanonicalMapping)?.path
+    }
+
+    private func mount(containing path: String) -> Mount? {
+        mounts.first { path.isInside($0.path.precomposedStringWithCanonicalMapping) }
     }
 
     private static func volumeRoot(of path: String) -> String? {

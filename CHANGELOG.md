@@ -40,6 +40,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - Videos whose rotation is stored only in the display matrix, as most phones record it, now report their rotation, so portrait clips get a portrait preview frame instead of a landscape one.
 - An ffmpeg process that closes its input early now fails that one operation instead of crashing the app with an unhandled `EPIPE`.
 - The partial content fingerprint completes short reads instead of hashing a zero-filled tail, and reports an I/O error (`EIO`, a file truncated after its size was read) as `read_error` instead of an unavailable fingerprint; only a missing path still yields none, and an error while closing the file no longer discards the fingerprint or hides the original read error.
+- The native macOS prototype no longer stops responding while it checks a file on a slow disk, replaces regenerated thumbnails and fills in missing ones without a restart, and shows why the map cannot be read with a way to try again; map points work from the keyboard and with VoiceOver.
 
 ## [0.6.48] - 2026-12-17
 

@@ -67,8 +67,14 @@ struct SelectionWindowTests {
         let model = app.model
         let popover = { NSApp.windows.first { $0 !== app.window && $0.isVisible && $0.parent === app.window } }
         model.show(.map)
+        try await app.waitUntil("map totals load") { model.mapTotals != nil }
+        let located = try #require(model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos })
         let area = try #require(app.window.contentView).bounds.size
         let cluster = CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2)
+        let onScreen = app.window.convertPoint(toScreen: CGPoint(x: cluster.x, y: area.height - cluster.y))
+        try await app.waitUntil("the cluster is in the middle of the map") {
+            AccessibleElement.buttons("\(located) files", in: app.window).contains { $0.frame.contains(onScreen) }
+        }
         let besideItsCount = CGPoint(x: cluster.x, y: cluster.y - 10)
         try await app.waitUntil("the cluster is drawn") { app.color(at: besideItsCount).map { $0.saturationComponent > 0.3 } == true }
         #expect(popover() == nil)
@@ -78,12 +84,21 @@ struct SelectionWindowTests {
         #expect(model.selection == nil)
         let list = try #require(popover())
         try await app.waitUntil("every file is listed") {
-            HostedApp.first(NSTableView.self, in: list)?.numberOfRows == model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos }
+            HostedApp.first(NSTableView.self, in: list)?.numberOfRows == located
         }
         try await app.snapshot("map-cluster", of: list)
 
         try #require(HostedApp.first(NSTableView.self, in: list)).selectRowIndexes([2], byExtendingSelection: false)
         try await app.waitUntil("the inspector shows the chosen file") { model.selection != nil && model.detail?.id == model.selection }
+
+        let (chosen, generation) = (model.selection, model.generation)
+        try Originals.execute([(model.home.catalogDatabase, "UPDATE files SET size = size + 1")])
+        try await app.waitUntil("the catalog refreshes in the background") { model.generation > generation }
+        try Originals.execute([(model.home.catalogDatabase, "UPDATE schema_meta SET version = 20")])
+        try await app.waitUntil("the notice appears above the map") { !model.notices.isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(popover() === list && model.selection == chosen)
+        #expect(HostedApp.first(NSTableView.self, in: list)?.numberOfRows == located)
     }
 
     @Test func hiddenFilesShowTheirChipAndCount() async throws {
