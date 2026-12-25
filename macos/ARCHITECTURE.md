@@ -130,7 +130,9 @@ before each query, and reads from a new clone when another process commits.
   request tries the original again.
 - The preview and the inspector check whether the original exists on a background
   queue. An answer for a file that is no longer selected is dropped. A check that
-  takes longer than 150 ms says so; a faster one changes nothing on screen.
+  takes longer than 150 ms says so; a faster one changes nothing on screen. Each
+  volume has its own queue of two checks, shared by all windows, so a stalled disk
+  cannot hold up a check on another one.
 - A file on a disconnected drive, a missing file and a video that cannot be played each show
   their own message over the stored thumbnail.
 
@@ -141,9 +143,11 @@ before each query, and reads from a new clone when another process commits.
   the catalog changes, a drive is connected or disconnected, or the window
   becomes active, and decodes only what changed. The cell shows the image it has
   until then, and keeps it when the file is gone.
-- A visible cell without an image looks again every 3 seconds. A visible image is
-  not polled, so an idle window keeps no disk busy: a thumbnail replaced without
-  a catalog change shows up at the next of the moments above.
+- A visible cell without an image looks again every 3 seconds. This stops while
+  its window is hidden or minimized, and the cell looks once when the window is
+  back. A visible image is not polled, so an idle window keeps no disk busy: a
+  thumbnail replaced without a catalog change shows up at the next of the moments
+  above.
 
 ## Map
 
@@ -153,7 +157,8 @@ before each query, and reads from a new clone when another process commits.
   accessibility buttons at the same place, with the kind of file or the number of
   files as the label and the position as the value.
 - The arrows follow the reading order of the clusters, so every point in the
-  window can be reached.
+  window can be reached. Choosing a point with a click or through accessibility
+  also makes it the point the keyboard acts on.
 
 ## Selecting several files
 

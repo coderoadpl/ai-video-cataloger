@@ -57,8 +57,8 @@ struct MapBrowserView: View {
             .focused($isFocused)
             .onAppear { isFocused = true }
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], action: move)
-            .onKeyPress(keys: [.space], phases: .down) { _ in confirm(model.pressSpace) }
-            .onKeyPress(keys: [.return], phases: .down) { _ in confirm(model.pressReturn) }
+            .onKeyPress(keys: [.space], phases: .down) { confirm($0, model.pressSpace) }
+            .onKeyPress(keys: [.return], phases: .down) { confirm($0, model.pressReturn) }
             .onKeyPress(characters: CharacterSet(charactersIn: "+=-0"), action: changeZoom)
             .overlay(alignment: .bottomLeading) { if failure == nil { caption } }
             .overlay(alignment: .bottomTrailing) { if failure == nil { controls } }
@@ -119,8 +119,12 @@ struct MapBrowserView: View {
         cluster.count == 1 && cluster.sample == model.selection
     }
 
+    private func isShortcut(_ press: KeyPress) -> Bool {
+        !press.modifiers.isDisjoint(with: [.command, .control, .option])
+    }
+
     private func move(_ press: KeyPress) -> KeyPress.Result {
-        guard !model.isPreviewing else { return .ignored }
+        guard !isShortcut(press), failure == nil, !model.isPreviewing else { return .ignored }
         let step: MapStep = switch press.key {
         case .leftArrow: .previous
         case .rightArrow: .next
@@ -131,7 +135,8 @@ struct MapBrowserView: View {
         return .handled
     }
 
-    private func confirm(_ pressInPreview: () -> Bool) -> KeyPress.Result {
+    private func confirm(_ press: KeyPress, _ pressInPreview: () -> Bool) -> KeyPress.Result {
+        guard !isShortcut(press) else { return .ignored }
         let point = viewport.visible(snapshot?.clusters ?? []).first { $0.id == focusedPoint }
         if model.isPreviewing || point.map(isSelected) ?? false { return pressInPreview() ? .handled : .ignored }
         guard let point else { return .ignored }
@@ -140,7 +145,7 @@ struct MapBrowserView: View {
     }
 
     private func changeZoom(_ press: KeyPress) -> KeyPress.Result {
-        guard !model.isPreviewing else { return .ignored }
+        guard !isShortcut(press), failure == nil, !model.isPreviewing else { return .ignored }
         switch press.characters {
         case "-": zoom(by: 0.5, at: middle)
         case "0": fit()
@@ -212,6 +217,7 @@ struct MapBrowserView: View {
     }
 
     private func activate(_ cluster: MapCluster) {
+        focusedPoint = cluster.id
         if cluster.count == 1 {
             model.selection = cluster.sample
         } else if viewport.canSplit(cluster) {

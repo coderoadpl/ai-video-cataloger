@@ -1,6 +1,7 @@
 import AVCCore
 import Observation
 import SwiftUI
+import Synchronization
 
 @MainActor
 @Observable
@@ -11,12 +12,13 @@ final class OriginalLookup {
         var catalog: Int?
     }
 
-    private nonisolated static let queue = OperationQueue.userInitiated(concurrency: 8)
+    nonisolated static let checksPerVolume = 2
+    // A check on a stalled disk cannot be interrupted, so it may only hold slots of its own volume.
+    private nonisolated static let queues = Mutex<[String: OperationQueue]>([:])
 
     private let patience: Duration
     private var request: Request?
     private var found: OriginalAvailability?
-    private var patienceTimer: Task<Void, Never>?
     private(set) var lastFound: OriginalAvailability?
     private(set) var isSlow = false
 
@@ -35,25 +37,35 @@ final class OriginalLookup {
 
     func resolve(_ wanted: Request, with resolver: ArtworkResolver) async {
         (request, found) = (wanted, nil)
-        patienceTimer?.cancel()
-        patienceTimer = Task { [patience] in
-            try? await Task.sleep(for: patience)
-            if !Task.isCancelled { (lastFound, isSlow) = (nil, true) }
-        }
+        async let _ = reportSlowCheck(of: wanted)
         let result = await Self.check(wanted.artwork, with: resolver)
         guard let result, !Task.isCancelled, request == wanted else { return }
-        patienceTimer?.cancel()
         (found, lastFound, isSlow) = (result, result, false)
+    }
+
+    private func reportSlowCheck(of wanted: Request) async {
+        try? await Task.sleep(for: patience)
+        if !Task.isCancelled, request == wanted, found == nil { (lastFound, isSlow) = (nil, true) }
     }
 
     private nonisolated static func check(_ artwork: ArtworkReference, with resolver: ArtworkResolver) async -> OriginalAvailability? {
         let request = CancellableRequest()
+        let queue = queue(forVolume: resolver.mountPath(of: artwork) ?? "")
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 queue.addOperation { continuation.resume(returning: request.isActive ? resolver.original(of: artwork) : nil) }
             }
         } onCancel: {
             request.cancel()
+        }
+    }
+
+    private nonisolated static func queue(forVolume volume: String) -> OperationQueue {
+        queues.withLock { queues in
+            if let queue = queues[volume] { return queue }
+            let queue = OperationQueue.userInitiated(concurrency: checksPerVolume)
+            queues[volume] = queue
+            return queue
         }
     }
 }

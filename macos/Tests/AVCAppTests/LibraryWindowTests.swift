@@ -1,6 +1,7 @@
 import AVCCore
 import Foundation
 import SQLite3
+import Synchronization
 import Testing
 @testable import AVCApp
 
@@ -92,33 +93,58 @@ struct LibraryWindowTests {
         }
     }
 
-    @Test func aMissingThumbnailAppearsInAVisibleCellOnceItExists() async throws {
-        let app = try await HostedApp()
-        defer { app.close() }
-        let model = app.model
-        let photo = try #require(model.items.first { $0.media == .photo })
-        let image = { model.images.cachedImage(for: photo.artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels) }
-        let thumbnail = "\(model.home.photoThumbnails)/\(photo.id.fingerprint).grid.jpg"
-        let artwork = ArtworkReference.photo(
-            fingerprint: "late-\(photo.id.fingerprint)", originalPath: "", hasThumbnail: false, hasProxy: false
-        )
-        try await app.waitUntil("the grid shows its thumbnails") { image() != nil }
+    private enum Absence: CaseIterable {
+        case hidden, minimized
+    }
 
+    @Test(arguments: Absence.allCases)
+    private func aMissingThumbnailIsLookedForOnlyWhileItsWindowIsVisible(absence: Absence) async throws {
+        let scratch = try ScratchDirectory()
+        defer { withExtendedLifetime(scratch) {} }
+        let home = CatalogHome(homeDirectory: scratch.url.path)
+        let folder = scratch.url.appendingPathComponent("videos")
+        let attempts = Atomic(0)
+        let images = ImagePipeline(home: home, mounts: {
+            attempts.add(1, ordering: .relaxed)
+            return MountTable(mounts: [.init(path: "/", isLocal: true)])
+        })
+        let artwork = ArtworkReference.video(
+            folder: FolderReference(folderID: "late", path: folder.path, displayName: "late"), fileName: "late.mp4", finalName: nil
+        )
+        let pause = Duration.milliseconds(200)
         let window = HostedApp.host(
             ArtworkView(
-                images: model.images, artwork: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels, fills: true,
-                revision: model.artworkRevision
+                images: images, artwork: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels, fills: true,
+                revision: ArtworkRevision(), missingImagePause: pause
             ),
             width: 300, height: 200
         )
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(500))
-        let late = { model.images.cachedImage(for: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels) }
-        #expect(late() == nil)
-        try FileManager.default.copyItem(
-            atPath: thumbnail, toPath: "\(model.home.photoThumbnails)/late-\(photo.id.fingerprint).grid.jpg"
-        )
-        try await app.waitUntil("the placeholder is replaced") { late() != nil }
+        window.styleMask = [.titled, .miniaturizable]
+        let count = { attempts.load(ordering: .relaxed) }
+        let showsThumbnail = {
+            let color = try HostedApp.drawnColor(atTheCenterOf: window)
+            return color.blueComponent - color.redComponent > 0.3
+        }
+        try await HostedApp.waitUntil("a completed miss is followed by more lookups") { count() >= 3 }
+
+        #expect(try !showsThumbnail())
+
+        if absence == .hidden { window.orderOut(nil) } else { window.miniaturize(nil) }
+        try await HostedApp.waitUntil("the window is gone") { !window.isVisible }
+        try await Task.sleep(for: pause)
+        let whenHidden = count()
+        try await Task.sleep(for: pause * 4)
+        #expect(count() == whenHidden)
+
+        let thumbnails = folder.appendingPathComponent(".ai-video-cataloger/thumbnails")
+        try FileManager.default.createDirectory(at: thumbnails, withIntermediateDirectories: true)
+        try Originals.writeImage(to: thumbnails.appendingPathComponent("late.grid.jpg"), type: .jpeg, width: 480, height: 360)
+        if absence == .hidden { window.orderBack(nil) } else { window.deminiaturize(nil) }
+        try await HostedApp.waitUntil("the thumbnail appears once the window is back") { try showsThumbnail() }
+        let whenFound = count()
+        try await Task.sleep(for: pause * 3)
+        #expect(count() == whenFound)
     }
 
     @Test func aRegeneratedThumbnailReplacesTheVisibleOneAfterACatalogChange() async throws {

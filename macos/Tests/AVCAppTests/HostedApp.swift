@@ -50,9 +50,13 @@ final class HostedApp {
         try? FileManager.default.removeItem(at: homeDirectory)
     }
 
-    func waitUntil(_ expectation: String, _ condition: () -> Bool) async throws {
+    func waitUntil(_ expectation: String, _ condition: () throws -> Bool) async throws {
+        try await Self.waitUntil(expectation, condition)
+    }
+
+    static func waitUntil(_ expectation: String, _ condition: () throws -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
-        while !condition() {
+        while try !condition() {
             guard ContinuousClock.now < deadline else { throw Timeout(expectation: expectation) }
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -88,7 +92,8 @@ final class HostedApp {
         #expect(window.performKeyEquivalent(with: event))
     }
 
-    func press(_ keyCode: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) throws {
+    func press(_ keyCode: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow? = nil) throws {
+        let window = window ?? self.window
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             let event = try #require(NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -110,6 +115,13 @@ final class HostedApp {
                 window.sendEvent(event)
             }
         }
+    }
+
+    static func drawnColor(atTheCenterOf window: NSWindow) throws -> NSColor {
+        let view = try #require(window.contentView)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
     }
 
     static func host(_ panel: some View, width: CGFloat, height: CGFloat = 900) -> NSWindow {
@@ -142,6 +154,20 @@ final class HostedApp {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
     }
+}
+
+final class UnhandledKeys: NSResponder {
+    private(set) var characters: [String] = []
+
+    init(leftBy view: NSView) {
+        super.init()
+        nextResponder = view.nextResponder
+        view.nextResponder = self
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func keyDown(with event: NSEvent) { characters.append(event.charactersIgnoringModifiers ?? "") }
 }
 
 @MainActor

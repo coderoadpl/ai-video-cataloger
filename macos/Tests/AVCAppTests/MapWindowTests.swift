@@ -15,12 +15,13 @@ struct MapWindowTests {
     private final class Loader {
         var fails = true
         private(set) var attempts = 0
+        private(set) var lastViewport: MapViewport?
         private let library: CatalogLibrary
 
         init(_ library: CatalogLibrary) { self.library = library }
 
         func load(_ viewport: MapViewport) async throws -> MapSnapshot {
-            attempts += 1
+            (attempts, lastViewport) = (attempts + 1, viewport)
             if fails { throw Unreadable() }
             return try await library.mapSnapshot(in: viewport)
         }
@@ -42,12 +43,12 @@ struct MapWindowTests {
         let app = try await HostedApp(prepare: Self.keepOnePhotoAndOneVideo)
         try await app.waitUntil("map totals load") { app.model.mapTotals != nil }
         app.model.show(.map)
-        try await app.waitUntil("both points are listed") { points(in: app).count == 2 }
+        try await app.waitUntil("both points are listed") { points(in: app.window).count == 2 }
         return app
     }
 
-    private func points(in app: HostedApp) -> [AccessibleElement] {
-        ["Photo", "Video"].flatMap { AccessibleElement.buttons($0, in: app.window) }
+    private func points(in window: NSWindow) -> [AccessibleElement] {
+        ["Photo", "Video"].flatMap { AccessibleElement.buttons($0, in: window) }
     }
 
     @Test func aFailedMapSaysSoAndRecovers() async throws {
@@ -100,6 +101,88 @@ struct MapWindowTests {
         #expect(model.selection == previewed)
     }
 
+    private static let mapKeys: [(code: UInt16, characters: String)] = [
+        (123, "\u{F702}"), (124, "\u{F703}"), (125, "\u{F701}"), (126, "\u{F700}"), (24, "="), (27, "-"), (29, "0"),
+    ]
+
+    @Test(arguments: [NSEvent.ModifierFlags.command, .control, .option])
+    func shortcutsPassThroughTheMap(modifier: NSEvent.ModifierFlags) async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let model = app.model
+        let window = HostedApp.host(MapBrowserView(model: model, library: try #require(model.library)), width: 900)
+        defer { window.close() }
+        try await app.waitUntil("both points are listed") { points(in: window).count == 2 }
+        try app.press(124, "\u{F703}", in: window)
+        let frames = points(in: window).map(\.frame)
+        let unhandled = UnhandledKeys(leftBy: try #require(window.contentView))
+        let keys = Self.mapKeys + [(36, "\r"), (49, " ")]
+        for key in keys { try app.press(key.code, key.characters, modifiers: modifier, in: window) }
+        #expect(unhandled.characters == keys.map(\.characters))
+        #expect(model.selection == nil && points(in: window).map(\.frame) == frames)
+        try app.press(36, "\r", in: window)
+        try await app.waitUntil("Return alone still selects the point") { model.selection != nil }
+    }
+
+    @Test func theKeyboardLeavesAnUnavailableMapAlone() async throws {
+        let app = try await HostedApp()
+        defer { app.close() }
+        try await app.waitUntil("map totals load") { app.model.mapTotals != nil }
+        let library = try #require(app.model.library)
+        let loader = Loader(library)
+        let window = HostedApp.host(MapBrowserView(model: app.model, library: library, loadSnapshot: loader.load), width: 900)
+        defer { window.close() }
+        try await app.waitUntil("the map is unavailable") { AccessibleElement.shows("Map Unavailable", in: window) }
+        let viewport = loader.lastViewport
+        let unhandled = UnhandledKeys(leftBy: try #require(window.contentView))
+        for key in Self.mapKeys { try app.press(key.code, key.characters, in: window) }
+        #expect(unhandled.characters == Self.mapKeys.map(\.characters))
+
+        loader.fails = false
+        try #require(AccessibleElement.buttons("Try Again", in: window).first).press()
+        try await app.waitUntil("the map is back") { !AccessibleElement.shows("Map Unavailable", in: window) && loader.lastViewport == viewport }
+        try app.press(24, "=", in: window)
+        try await app.waitUntil("the keyboard zooms again") { loader.lastViewport != viewport }
+    }
+
+    private func click(_ point: AccessibleElement, in app: HostedApp) throws {
+        let frame = app.window.convertFromScreen(point.frame)
+        try app.click(CGPoint(x: frame.midX, y: try #require(app.window.contentView).bounds.height - frame.midY))
+    }
+
+    @Test(arguments: [true, false])
+    func aChosenPointIsTheOneTheKeyboardOpens(isClicked: Bool) async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let model = app.model
+        for (label, media) in [("Photo", MediaKind.photo), ("Video", .video)] {
+            let point = try #require(AccessibleElement.buttons(label, in: app.window).first)
+            if isClicked { try click(point, in: app) } else { point.press() }
+            try await app.waitUntil("the \(label) is selected") { model.selection?.media == media }
+            try app.press(49, " ")
+            try await app.waitUntil("Space previews the \(label)") { model.isPreviewing }
+            #expect(model.selection?.media == media)
+            try app.press(49, " ")
+            try await app.waitUntil("Space closes the preview") { !model.isPreviewing }
+        }
+    }
+
+    @Test func aClickMovesTheKeyboardAwayFromTheArrowedPoint() async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let model = app.model
+        try app.press(124, "\u{F703}")
+        try app.press(36, "\r")
+        try await app.waitUntil("Return selects the focused point") { model.selection != nil }
+        let other = try #require(model.selection).media == .video ? "Photo" : "Video"
+        try click(try #require(AccessibleElement.buttons(other, in: app.window).first), in: app)
+        try await app.waitUntil("the click selects the other point") { model.selection?.media == (other == "Photo" ? .photo : .video) }
+        let clicked = model.selection
+        try app.press(36, "\r")
+        try await app.waitUntil("Return previews the clicked point") { model.isPreviewing }
+        #expect(model.selection == clicked)
+    }
+
     @Test func everyPointIsAnAccessibleButtonWhereItIsDrawn() async throws {
         let app = try await appWithTwoPoints()
         defer { app.close() }
@@ -112,9 +195,7 @@ struct MapWindowTests {
             try await app.waitUntil("pressing selects the \(label)") { model.selection?.media == media }
 
             model.selection = nil
-            let frame = app.window.convertFromScreen(point.frame)
-            let height = try #require(app.window.contentView).bounds.height
-            try app.click(CGPoint(x: frame.midX, y: height - frame.midY))
+            try click(point, in: app)
             try await app.waitUntil("a click there selects the \(label) too") { model.selection?.media == media }
         }
     }

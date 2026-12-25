@@ -10,7 +10,9 @@ private final class SlowDisk: Sendable {
     private let state = Mutex((checks: 0, onMain: 0))
     private let slowFile: String
 
-    init(slowFile: String) { self.slowFile = slowFile }
+    private let volumes: [String]
+
+    init(slowFile: String, volumes: [String] = ["/"]) { (self.slowFile, self.volumes) = (slowFile, volumes) }
 
     var checks: Int { state.withLock { $0.checks } }
     var checksOnTheMainThread: Int { state.withLock { $0.onMain } }
@@ -18,12 +20,12 @@ private final class SlowDisk: Sendable {
     var resolver: ArtworkResolver {
         ArtworkResolver(
             home: CatalogHome(homeDirectory: "/synthetic"),
-            mounts: { MountTable(mounts: [.init(path: "/", isLocal: true)]) },
+            mounts: { [volumes] in MountTable(mounts: volumes.map { .init(path: $0, isLocal: true) }) },
             fileExists: exists
         )
     }
 
-    func wakeUp() { release.signal() }
+    func wakeUp(checks: Int = 1) { for _ in 0..<checks { release.signal() } }
 
     private func exists(_ path: String) -> Bool {
         let isMain = Thread.isMainThread
@@ -83,6 +85,45 @@ struct OriginalLookupTests {
         #expect(lookup.path(for: first) == nil)
         #expect(lookup.path(for: second) == "/synthetic/fast.jpg")
         #expect(lookup.lastFound == .available(path: "/synthetic/fast.jpg"))
+    }
+
+    @Test func aCancelledCheckStaysSilentWhileANewerOneStillReports() async throws {
+        let (first, second) = (SlowDisk(slowFile: Self.slow, volumes: ["/synthetic/a"]), SlowDisk(slowFile: Self.slow, volumes: ["/synthetic/b"]))
+        defer { [first, second].forEach { $0.wakeUp() } }
+        let lookup = OriginalLookup(patience: .milliseconds(100))
+        let cancelled = Task { await lookup.resolve(request("a/" + Self.slow), with: first.resolver) }
+        try await waitUntil { first.checks == 1 }
+        cancelled.cancel()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!lookup.isSlow)
+
+        let newer = Task { await lookup.resolve(request("b/" + Self.slow), with: second.resolver) }
+        try await waitUntil { second.checks == 1 }
+        first.wakeUp()
+        await cancelled.value
+        try await waitUntil { lookup.isSlow }
+        second.wakeUp()
+        await newer.value
+        #expect(!lookup.isSlow && lookup.path(for: request("b/" + Self.slow)) != nil)
+    }
+
+    @Test func aStalledDiskNeverHoldsUpAnotherOne() async throws {
+        let disk = SlowDisk(slowFile: Self.slow, volumes: ["/synthetic/stalled", "/synthetic/healthy"])
+        let stalled = (0..<12).map { request("stalled/\($0)-\(Self.slow)") }
+        let waiting = stalled.map { wanted in Task { await OriginalLookup().resolve(wanted, with: disk.resolver) } }
+        defer { disk.wakeUp(checks: stalled.count) }
+        try await waitUntil { disk.checks == OriginalLookup.checksPerVolume }
+
+        let (lookup, healthy) = (OriginalLookup(), request("healthy/fast.jpg"))
+        let check = Task { await lookup.resolve(healthy, with: disk.resolver) }
+        try await waitUntil { lookup.path(for: healthy) != nil }
+        await check.value
+        #expect(disk.checks == OriginalLookup.checksPerVolume + 1)
+
+        waiting.forEach { $0.cancel() }
+        disk.wakeUp(checks: OriginalLookup.checksPerVolume)
+        for task in waiting { await task.value }
+        #expect(disk.checks == OriginalLookup.checksPerVolume + 1)
     }
 
     @Test func aFastDiskNeverShowsTheCheckingState() async throws {

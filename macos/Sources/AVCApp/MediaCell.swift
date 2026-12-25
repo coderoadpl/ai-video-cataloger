@@ -57,18 +57,21 @@ struct ArtworkView: View {
         let isWindowActive: Bool
     }
 
-    private static let missingImagePause = Duration.seconds(3)
-
     let images: ImagePipeline
     let artwork: ArtworkReference
     let size: ArtworkSize
     let maximumPixelSize: Int
     let fills: Bool
     let revision: ArtworkRevision
+    var missingImagePause = Duration.seconds(3)
     @Environment(\.appearsActive) private var isWindowActive
     @State private var loaded: (key: Key, image: CGImage?)?
 
     private var key: Key { Key(artwork: artwork, size: size) }
+
+    private var isMissing: Bool {
+        if let loaded, loaded.key == key { loaded.image == nil } else { false }
+    }
 
     private var image: CGImage? {
         if let loaded, loaded.key == key { return loaded.image }
@@ -89,18 +92,17 @@ struct ArtworkView: View {
                 }
             }
             .clipped()
+            .background {
+                if isMissing { RepeatWhileWindowIsVisible(pause: missingImagePause, action: load).id(key) }
+            }
             .task(id: Trigger(key: key, revision: revision, isWindowActive: isWindowActive)) { await load() }
     }
 
     private func load() async {
         let requested = key
-        while !Task.isCancelled {
-            let image = await images.image(for: artwork, size: size, maximumPixelSize: maximumPixelSize)
-            guard !Task.isCancelled else { return }
-            if loaded?.key != requested || loaded?.image !== image { loaded = (requested, image) }
-            guard image == nil else { return }
-            try? await Task.sleep(for: Self.missingImagePause)
-        }
+        let image = await images.image(for: artwork, size: size, maximumPixelSize: maximumPixelSize)
+        guard !Task.isCancelled else { return }
+        if loaded?.key != requested || loaded?.image !== image { loaded = (requested, image) }
     }
 
     private var isVideo: Bool {
