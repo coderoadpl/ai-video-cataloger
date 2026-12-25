@@ -86,7 +86,8 @@ export interface FfmpegCommand {
   audioFrequency(frequency: number): FfmpegCommand;
   audioChannels(channels: number): FfmpegCommand;
   output(outputPath: string): FfmpegCommand;
-  on(event: 'start' | 'progress' | 'end', listener: () => void): FfmpegCommand;
+  on(event: 'start' | 'end', listener: () => void): FfmpegCommand;
+  on(event: 'stderr', listener: (line: string) => void): FfmpegCommand;
   on(event: 'error', listener: (error: Error) => void): FfmpegCommand;
   kill(signal?: string): FfmpegCommand;
   run(): void;
@@ -253,7 +254,12 @@ export class FfmpegMediaAdapter implements MediaPort {
           .audioFrequency(16000)
           .audioChannels(1)
           .output(input.outputPath),
-        { label: 'FFmpeg audio extraction', timeoutMs: this.limits.audioStallTimeoutMs, ...this.supervision(input.signal) },
+        {
+          label: 'FFmpeg audio extraction',
+          timeoutMs: this.limits.audioStallTimeoutMs,
+          progressExtendsTimeout: true,
+          ...this.supervision(input.signal),
+        },
       );
       if (!extracted.ok) return extracted;
       return ok({ hasAudio: true, audioPath: input.outputPath });
@@ -668,19 +674,28 @@ const gpsFromTags = (tagsValue: Record<string, string | number | null | undefine
 
 const runCommand = (
   command: FfmpegCommand,
-  options: FfprobeOptions & { label: string; timeoutMs: number },
+  options: FfprobeOptions & { label: string; timeoutMs: number; progressExtendsTimeout?: boolean },
 ): Promise<Result<void, AppError>> =>
   supervise({
     ...options,
     start: ({ settle, recordActivity }) => {
       let spawned = false;
       let pendingSignal: StopSignal | null = null;
+      let lastPosition: string | null = null;
+      if (options.progressExtendsTimeout === true) {
+        // a 'progress' listener would make fluent-ffmpeg start an ffprobe of its own that nothing supervises
+        command.on('stderr', (line) => {
+          const position = outputPosition(line);
+          if (position === null || position === lastPosition) return;
+          lastPosition = position;
+          recordActivity();
+        });
+      }
       command
         .on('start', () => {
           spawned = true;
           if (pendingSignal !== null) command.kill(pendingSignal);
         })
-        .on('progress', recordActivity)
         .on('end', () => settle(ok(undefined)))
         .on('error', (error) => settle(mediaFailure(error, 'FFmpeg command failed')))
         .run();
@@ -693,6 +708,9 @@ const runCommand = (
       };
     },
   });
+
+const outputPosition = (statusLine: string): string | null =>
+  /size=\s*\S+\s+time=\s*\S+/.exec(statusLine)?.[0] ?? null;
 
 const runProcess = (
   command: string,

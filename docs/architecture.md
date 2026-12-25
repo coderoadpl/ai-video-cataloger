@@ -318,9 +318,10 @@ Every process the media adapter starts runs under `supervise`
 an abort signal. On either stop the process gets SIGTERM, then SIGKILL after a
 grace period, and the call settles even if the process survives both. Audio
 extraction has no total limit, because its duration follows the recording's; it
-stops only when ffmpeg reports no progress for ten minutes. Cancelling a job
-aborts its running media process. The probe that indexes an already finished
-analysis is the exception: it ignores the cancel and relies on its time limit.
+stops only when the output size and position ffmpeg reports have not changed for
+ten minutes. Cancelling a job aborts its running media process. The probe that
+indexes an already finished analysis is the exception: it ignores the cancel and
+relies on its time limit.
 
 Frame extraction reports what it could not extract. When some frames are
 missing, `extractFrames` returns `missingFrames` with a reason for each, the run

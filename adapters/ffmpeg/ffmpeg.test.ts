@@ -423,7 +423,7 @@ describe('FfmpegMediaAdapter', () => {
     ]);
   });
 
-  it('lets a long audio extraction run while it keeps reporting progress, and stops it once it stalls', async () => {
+  it('lets a long audio extraction run while its output grows, and stops it once the status only repeats', async () => {
     const root = await tempRoot();
     const runtime = new FakeFfmpegRuntime();
     runtime.autoComplete = false;
@@ -437,13 +437,19 @@ describe('FfmpegMediaAdapter', () => {
       settled = true;
     });
     await expect.poll(() => runtime.commands.length).toBe(1);
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < stallMs * 2) {
-      runtime.commands[0]?.progress();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    const reportFor = async (durationMs: number, statusAt: (tick: number) => string): Promise<void> => {
+      const startedAt = Date.now();
+      for (let tick = 0; !settled && Date.now() - startedAt < durationMs; tick += 1) {
+        runtime.commands[0]?.stderr(statusAt(tick));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    await reportFor(stallMs * 2, (tick) => ffmpegStatus(tick));
     expect(settled).toBe(false);
 
+    await reportFor(stallMs * 5, () => ffmpegStatus(0));
+
+    expect(settled).toBe(true);
     expect(await extracting).toMatchObject({ ok: false, error: { code: 'processing_error' } });
     expect(runtime.commands[0]?.operations).toContainEqual({ name: 'kill', value: 'SIGTERM' });
   });
@@ -1124,6 +1130,36 @@ describe.skipIf(process.platform === 'win32')('FfmpegMediaAdapter with misbehavi
     expect(() => process.kill(pid, 0)).toThrow('ESRCH');
   }, scaledTimeout(30_000));
 
+  it.skipIf(!canRunRealBinaries)('stops a frame command on time however much it reports, without a second ffprobe', async () => {
+    const root = await tempRoot();
+    const probeLogPath = path.join(root, 'probes');
+    const ffmpeg = script(root, 'ffmpeg', [
+      `case "$*" in *-i*) ;; *) exec '${realBinaries.ffmpeg.path}' "$@";; esac`,
+      'tick=0',
+      'while :; do',
+      '  tick=$((tick + 1))',
+      '  echo "frame=$tick fps=25 q=1.0 size=${tick}KiB time=00:00:01.$tick bitrate=1.0kbits/s speed=1x" >&2',
+      '  sleep 0.05',
+      'done',
+    ].join('\n'));
+    const ffprobe = script(root, 'ffprobe', `echo "$*" >> '${probeLogPath}'\nexit 1`);
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => ffprobe },
+      limits: { frameTimeoutMs: 3_000 },
+    });
+
+    const result = await adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(root, 'thumbnails', 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: false,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 3 s and was stopped' } });
+    expect(existsSync(probeLogPath)).toBe(false);
+  }, scaledTimeout(15_000));
+
   it('survives a child that closes stdin before reading its input', async () => {
     const root = await tempRoot();
     const ffmpeg = script(root, 'ffmpeg', 'exec 0<&-\necho rejected >&2\nexit 1');
@@ -1179,6 +1215,9 @@ const emptyResolver: BinaryResolver = {
   bundledFfmpegPath: () => null,
   bundledFfprobePath: () => null,
 };
+
+const ffmpegStatus = (tick: number): string =>
+  `size=${String(tick * 32).padStart(8)}KiB time=00:00:${String(tick).padStart(2, '0')}.00 bitrate= 256.0kbits/s speed= 100x`;
 
 const adapterWithFakeRuntime = (
   runtime: FakeFfmpegRuntime,
@@ -1297,9 +1336,15 @@ type CommandOperation =
   | { name: 'kill'; value: string | undefined }
   | { name: 'run' };
 
+type FfmpegCommandListener =
+  | [event: 'start' | 'end', listener: () => void]
+  | [event: 'stderr', listener: (line: string) => void]
+  | [event: 'error', listener: (error: Error) => void];
+
 class FakeFfmpegCommand implements FfmpegCommand {
   readonly operations: CommandOperation[] = [];
   private readonly listeners = new Map<string, () => void>();
+  private stderrListener: ((line: string) => void) | null = null;
   private errorListener: ((error: Error) => void) | null = null;
   private finished = false;
 
@@ -1356,11 +1401,10 @@ class FakeFfmpegCommand implements FfmpegCommand {
     return this;
   }
 
-  on(event: 'start' | 'progress' | 'end', listener: () => void): FfmpegCommand;
-  on(event: 'error', listener: (error: Error) => void): FfmpegCommand;
-  on(event: 'start' | 'progress' | 'end' | 'error', listener: (error: Error) => void): FfmpegCommand {
+  on(...[event, listener]: FfmpegCommandListener): FfmpegCommand {
     if (event === 'error') this.errorListener = listener;
-    else this.listeners.set(event, () => listener(new Error(event)));
+    else if (event === 'stderr') this.stderrListener = listener;
+    else this.listeners.set(event, listener);
     return this;
   }
 
@@ -1374,8 +1418,8 @@ class FakeFfmpegCommand implements FfmpegCommand {
     this.listeners.get('start')?.();
   }
 
-  progress(): void {
-    this.listeners.get('progress')?.();
+  stderr(line: string): void {
+    this.stderrListener?.(line);
   }
 
   run(): void {
