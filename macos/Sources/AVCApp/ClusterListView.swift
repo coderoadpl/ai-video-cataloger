@@ -33,6 +33,7 @@ struct ClusterListView: View {
             } catch {
                 model.report(error)
             }
+            model.updateNotices(from: library)
         }
     }
 

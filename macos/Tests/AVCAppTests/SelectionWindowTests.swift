@@ -43,12 +43,22 @@ struct SelectionWindowTests {
 
         try app.press(53, "\u{1B}")
         #expect(model.picked.ids.isEmpty)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        try app.click(points[1], modifiers: .command, clicks: 2)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        #expect(!model.isPreviewing)
         try app.click(points[1], clicks: 2)
         try await app.waitUntil("a double click opens the preview") { model.isPreviewing }
     }
 
     @Test func aClusterThatCannotSplitListsItsFiles() async throws {
-        let app = try await HostedApp(prepare: { home in
+        let scratch = try ScratchDirectory()
+        defer { withExtendedLifetime(scratch) {} }
+        let store = try SavedStateStore(in: scratch)
+        var state = SavedState()
+        state.showsInspector = false
+        store.save(state)
+        let app = try await HostedApp(store: store, prepare: { home in
             try Originals.execute([("files", home.catalogDatabase), ("photos", home.photosDatabase)].map { table, database in
                 (database, "UPDATE \(table) SET gps_lat = 50.0614, gps_lon = 19.9366 WHERE gps_lat IS NOT NULL")
             })
@@ -56,18 +66,20 @@ struct SelectionWindowTests {
         defer { app.close() }
         let model = app.model
         let popover = { NSApp.windows.first { $0 !== app.window && $0.isVisible && $0.parent === app.window } }
-        model.showsInspector = false
         model.show(.map)
         try await app.waitUntil("map totals load") { model.mapTotals != nil }
         let located = try #require(model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos })
         let area = try #require(app.window.contentView).bounds.size
-        let middle = CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2)
-        let onScreen = app.window.convertPoint(toScreen: CGPoint(x: middle.x, y: area.height - middle.y))
+        let cluster = CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2)
+        let onScreen = app.window.convertPoint(toScreen: CGPoint(x: cluster.x, y: area.height - cluster.y))
         try await app.waitUntil("the cluster is in the middle of the map") {
             AccessibleElement.buttons("\(located) files", in: app.window).contains { $0.frame.contains(onScreen) }
         }
+        let besideItsCount = CGPoint(x: cluster.x, y: cluster.y - 10)
+        try await app.waitUntil("the cluster is drawn") { app.color(at: besideItsCount).map { $0.saturationComponent > 0.3 } == true }
         #expect(popover() == nil)
-        try app.click(middle)
+
+        try app.click(cluster)
         try await app.waitUntil("the list of files opens") { popover() != nil }
         #expect(model.selection == nil)
         let list = try #require(popover())
@@ -78,6 +90,15 @@ struct SelectionWindowTests {
 
         try #require(HostedApp.first(NSTableView.self, in: list)).selectRowIndexes([2], byExtendingSelection: false)
         try await app.waitUntil("the inspector shows the chosen file") { model.selection != nil && model.detail?.id == model.selection }
+
+        let (chosen, generation) = (model.selection, model.generation)
+        try Originals.execute([(model.home.catalogDatabase, "UPDATE files SET size = size + 1")])
+        try await app.waitUntil("the catalog refreshes in the background") { model.generation > generation }
+        try Originals.execute([(model.home.catalogDatabase, "UPDATE schema_meta SET version = 20")])
+        try await app.waitUntil("the notice appears above the map") { !model.notices.isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(popover() === list && model.selection == chosen)
+        #expect(HostedApp.first(NSTableView.self, in: list)?.numberOfRows == located)
     }
 
     @Test func hiddenFilesShowTheirChipAndCount() async throws {

@@ -5,7 +5,6 @@ struct MapBrowserView: View {
     private struct ClusterKey: Hashable {
         let viewport: MapViewport
         let generation: Int
-        let attempt: Int
     }
 
     private static let gesturePause = Duration.milliseconds(25)
@@ -17,13 +16,13 @@ struct MapBrowserView: View {
     private var text: Localization { model.text }
     @State private var viewport = MapViewport(width: 1, height: 1)
     @State private var snapshot: MapSnapshot?
+    @State private var snapshotViewport = MapViewport(width: 1, height: 1)
     @State private var dragged = CGSize.zero
     @State private var magnification = 1.0
     @State private var hasFitted = false
     @State private var opened: MapCluster?
-    @State private var focusedPoint: MapCluster.ID?
+    @State private var focusedPlace: WorldPoint?
     @State private var failure: String?
-    @State private var attempt = 0
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -42,15 +41,16 @@ struct MapBrowserView: View {
                 fitOnce()
             }
             .onChange(of: model.mapTotals) { fitOnce() }
-            .onChange(of: viewport) { opened = nil }
-            .onChange(of: viewport.worldSize) { focusedPoint = nil }
+            .onChange(of: viewport.center) { opened = nil }
+            .onChange(of: viewport.scale) { (opened, focusedPlace) = (nil, nil) }
             .popover(item: $opened, attachmentAnchor: .rect(.rect(anchor))) { cluster in
                 ClusterListView(model: model, library: library, cluster: cluster) { opened = nil }
             }
-            .task(id: ClusterKey(viewport: viewport, generation: model.generation, attempt: attempt)) {
+            .task(id: ClusterKey(viewport: viewport, generation: model.generation)) {
                 try? await Task.sleep(for: Self.gesturePause)
                 guard !Task.isCancelled, viewport.width > 1 else { return }
                 await load()
+                model.updateNotices(from: library)
             }
             .focusable()
             .focusEffectDisabled()
@@ -65,12 +65,14 @@ struct MapBrowserView: View {
             .overlay { if let failure { unavailable(failure) } }
     }
 
+    private var focusedPoint: MapCluster.ID? { focusedPlace.map(snapshotViewport.cell(containing:)) }
+
     private func load() async {
         do {
-            let load = loadSnapshot ?? library.mapSnapshot
-            let loaded = try await load(viewport)
+            let (load, requested) = (loadSnapshot ?? library.mapSnapshot, viewport)
+            let loaded = try await load(requested)
             guard !Task.isCancelled else { return }
-            (snapshot, failure) = (loaded, nil)
+            (snapshot, snapshotViewport, failure) = (loaded, requested, nil)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             (snapshot, failure) = (nil, text.description(of: error))
@@ -85,7 +87,7 @@ struct MapBrowserView: View {
         } actions: {
             Button(text("Try Again")) {
                 failure = nil
-                attempt += 1
+                Task { await model.reload() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -131,7 +133,7 @@ struct MapBrowserView: View {
         case .upArrow: .up
         default: .down
         }
-        focusedPoint = viewport.step(step, from: focusedPoint, in: snapshot?.clusters ?? [])?.id
+        focusedPlace = viewport.step(step, from: focusedPoint, in: snapshot?.clusters ?? [])?.center
         return .handled
     }
 
@@ -217,7 +219,7 @@ struct MapBrowserView: View {
     }
 
     private func activate(_ cluster: MapCluster) {
-        focusedPoint = cluster.id
+        focusedPlace = cluster.center
         if cluster.count == 1 {
             model.selection = cluster.sample
         } else if viewport.canSplit(cluster) {

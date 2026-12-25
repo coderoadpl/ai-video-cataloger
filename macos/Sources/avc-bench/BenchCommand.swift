@@ -8,8 +8,10 @@ struct BenchCommand {
     Usage:
       avc-bench seed --home <empty-directory> [--size small|large] [--artwork <files>]
       avc-bench run [--home <directory>] [--iterations 30] [--only <scenario text>]
+      avc-bench live [--home <synthetic-directory>] [--seconds 30]
 
-    `run` without --home seeds a temporary 65,000-file catalog and removes it afterwards.
+    Without --home, `run` and `live` seed a temporary 65,000-file catalog and remove it afterwards.
+    `live` changes the catalog in --home from a second process, and refuses one that is not synthetic.
     """
 
     static func main() async {
@@ -37,14 +39,30 @@ struct BenchCommand {
         case "run":
             let iterations = option("--iterations").flatMap(Int.init) ?? 30
             if let home { return try await report(home, iterations: max(1, iterations), isDisposable: false, only: option("--only")) }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-bench-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let temporary = CatalogHome(homeDirectory: directory.path)
-            try seed(temporary, .large)
-            try await report(temporary, iterations: max(1, iterations), isDisposable: true, only: option("--only"))
+            try await withTemporaryCatalog {
+                try await report($0, iterations: max(1, iterations), isDisposable: true, only: option("--only"))
+            }
+        case "live":
+            let seconds = max(1, option("--seconds").flatMap(Int.init) ?? 30)
+            if let home {
+                try await SyntheticCatalog.requireSynthetic(home)
+                return try await LiveBenchmark(home: home, seconds: seconds).run()
+            }
+            try await withTemporaryCatalog { try await LiveBenchmark(home: $0, seconds: seconds).run() }
+        case "write":
+            guard let home, let seconds = option("--seconds").flatMap(Int.init) else { return print(usage) }
+            print(try await SyntheticActivity.hideVideos(in: home, every: .milliseconds(250), for: .seconds(seconds)))
         default:
             print(usage)
         }
+    }
+
+    private static func withTemporaryCatalog(_ body: (CatalogHome) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-bench-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let home = CatalogHome(homeDirectory: directory.path)
+        try seed(home, .large)
+        try await body(home)
     }
 
     private static func seed(_ home: CatalogHome, _ profile: SyntheticProfile) throws {

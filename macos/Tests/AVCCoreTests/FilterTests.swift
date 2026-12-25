@@ -79,10 +79,12 @@ struct FilterTests {
         let before = try await library.facets()
         #expect(try await library.facets() == before)
         try CatalogWriter(path: fixture.home.photosDatabase).execute("UPDATE photos SET hidden_at = 'x'")
+        await library.refresh(immediately: true)
         let videosOnly = try await library.facets()
         #expect(videosOnly.counts.hidden > before.counts.hidden)
         #expect(videosOnly.folders.allSatisfy { $0.media == .video })
         try CatalogWriter(path: fixture.home.catalogDatabase).execute("UPDATE files SET hidden_at = 'x'")
+        await library.refresh(immediately: true)
         #expect(try await library.facets().counts.total == 0)
         #expect(try await library.facets().folders.allSatisfy { $0.count == 0 })
     }

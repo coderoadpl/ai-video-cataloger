@@ -3,35 +3,62 @@ import Foundation
 public final class CatalogLibrary: Sendable {
     public let home: CatalogHome
     public let artwork: ArtworkResolver
+    private let videoSource: CatalogSource
+    let photoSource: CatalogSource
     private let videos: VideoStore
-    private let photos: PhotoStore?
+    private let photos: PhotoStore
     private let backgroundVideos: VideoStore
-    private let backgroundPhotos: PhotoStore?
+    private let backgroundPhotos: PhotoStore
     private let mounts: @Sendable () -> MountTable
 
     public init(home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountTable.current) async throws {
         self.home = home
         self.mounts = mounts
         artwork = ArtworkResolver(home: home, mounts: mounts)
-        let catalog = CatalogSource(path: home.catalogDatabase, supportedVersion: CatalogSchema.catalogVersion)
-        let photoCatalog = FileManager.default.fileExists(atPath: home.photosDatabase)
-            ? CatalogSource(path: home.photosDatabase, supportedVersion: CatalogSchema.photosVersion)
-            : nil
-        async let videoStores = Self.openVideos(catalog)
-        async let photoStores = Self.openPhotos(photoCatalog)
-        (videos, backgroundVideos) = try await videoStores
-        (photos, backgroundPhotos) = try await photoStores
+        videoSource = CatalogSource(path: home.catalogDatabase, supportedVersion: CatalogSchema.catalogVersion)
+        photoSource = CatalogSource(path: home.photosDatabase, supportedVersion: CatalogSchema.photosVersion, isOptional: true)
+        videos = VideoStore(source: videoSource, label: "interactive")
+        backgroundVideos = VideoStore(source: videoSource, label: "background")
+        photos = PhotoStore(source: photoSource, label: "interactive")
+        backgroundPhotos = PhotoStore(source: photoSource, label: "background")
+        async let openedVideos: Void = videoSource.open()
+        async let openedPhotos: Void = photoSource.openIfPresent()
+        try await openedVideos
+        try await openedPhotos
     }
 
-    private static func openVideos(_ source: CatalogSource) async throws -> (VideoStore, VideoStore) {
-        (try VideoStore(source: source, label: "interactive"), try VideoStore(source: source, label: "background"))
-    }
-
-    private static func openPhotos(_ source: CatalogSource?) async throws -> (PhotoStore?, PhotoStore?) {
-        (
-            try source.map { try PhotoStore(source: $0, label: "interactive") },
-            try source.map { try PhotoStore(source: $0, label: "background") }
+    public var status: CatalogStatus {
+        let (video, photo) = (videoSource.published, photoSource.published)
+        return CatalogStatus(
+            revision: [video.generation, photo.generation], hasPhotos: photo.clone != nil && photo.queryFailure == nil,
+            catalogFailure: video.failure, photosFailure: photo.failure
         )
+    }
+
+    @discardableResult
+    public func refresh(immediately: Bool = false) async -> CatalogStatus {
+        if immediately { photoSource.forgetQueryFailures() }
+        async let videos: Void = videoSource.refresh(immediately: immediately)
+        async let photos: Void = photoSource.refresh(immediately: immediately)
+        _ = await (videos, photos)
+        return status
+    }
+
+    private func reading<Value: Sendable>(
+        _ store: PhotoStore, _ read: @Sendable (PhotoStore) async throws -> Value
+    ) async throws -> Value? {
+        do {
+            return try await read(store)
+        } catch CatalogError.databaseMissing {
+            return nil
+        } catch let error as CatalogError {
+            guard case .sqlite = error else { throw error }
+            return nil
+        }
+    }
+
+    package func folderPaths() async throws -> (videos: [String], photos: [String]) {
+        try await (backgroundVideos.folders().map(\.path), backgroundPhotos.folderPaths())
     }
 
     public func page(_ query: CollectionQuery, after cursor: CollectionCursor? = nil) async throws -> CollectionPage {
@@ -43,9 +70,11 @@ public final class CatalogLibrary: Sendable {
             : SourcePage()
 
         var photoPage = SourcePage()
-        if let photos, query.filters.supportsPhotos {
+        if query.filters.supportsPhotos {
             let photoRequest = try await photoRequest(from: request).at(cursor.photo)
-            photoPage = try await photos.page(query.media.includesPhotos ? photoRequest : photoRequest.countingOnly())
+            photoPage = try await reading(photos) {
+                try await $0.page(query.media.includesPhotos ? photoRequest : photoRequest.countingOnly())
+            } ?? SourcePage()
         }
         return Self.assemble(query, sort: request.sort, cursor: cursor, videoPage: try await videoPage, photoPage: photoPage)
     }
@@ -56,8 +85,9 @@ public final class CatalogLibrary: Sendable {
             ? backgroundVideos.fingerprints(matching: request)
             : []
         var photoFingerprints: [String] = []
-        if let backgroundPhotos, query.media.includesPhotos, query.filters.supportsPhotos {
-            photoFingerprints = try await backgroundPhotos.fingerprints(matching: photoRequest(from: request))
+        if query.media.includesPhotos, query.filters.supportsPhotos {
+            let photoRequest = try await photoRequest(from: request)
+            photoFingerprints = try await reading(backgroundPhotos) { try await $0.fingerprints(matching: photoRequest) } ?? []
         }
         return try await videoFingerprints.map { MediaID(media: .video, fingerprint: $0) }
             + photoFingerprints.map { MediaID(media: .photo, fingerprint: $0) }
@@ -144,20 +174,22 @@ public final class CatalogLibrary: Sendable {
 
     public func facets() async throws -> LibraryFacets {
         async let prepared: Void = backgroundVideos.prepareFacets()
-        let photoFacets = try await backgroundPhotos?.facets()
+        let photoFacets = try await reading(backgroundPhotos) { try await $0.facets() }
         try await prepared
         return try await backgroundVideos.facets(photos: photoFacets)
     }
 
     public func detail(_ id: MediaID) async throws -> MediaDetail? {
         guard id.media == .photo else { return try await videos.detail(id.fingerprint) }
-        guard let photos, var detail = try await photos.detail(id.fingerprint) else { return nil }
+        guard var detail = try await reading(photos, { try await $0.detail(id.fingerprint) }).flatMap(\.self) else {
+            return nil
+        }
         detail.people = try await videos.people(inFile: id.fingerprint)
         return detail
     }
 
     public func people() async throws -> [PersonSummary] {
-        let hiddenPhotos = try await backgroundPhotos?.hiddenFingerprints() ?? []
+        let hiddenPhotos = try await reading(backgroundPhotos) { try await $0.hiddenFingerprints() } ?? []
         return try await backgroundVideos.people(hiddenPhotos: hiddenPhotos).map { person in
             var person = person
             person.coverCropPath = person.coverCropPath.map(home.reanchored)
@@ -168,25 +200,27 @@ public final class CatalogLibrary: Sendable {
     public func mapSnapshot(in viewport: MapViewport) async throws -> MapSnapshot {
         let bounds = viewport.visibleBounds
         async let videoPoints = backgroundVideos.points(in: bounds)
-        async let photoPoints = backgroundPhotos?.points(in: bounds)
+        async let photoPoints = reading(backgroundPhotos) { try await $0.points(in: bounds) }
         return MapClustering.cluster(try await videoPoints + (try await photoPoints ?? []), in: viewport)
     }
 
     public func mapFiles(in bounds: MapBounds) async throws -> [MapFile] {
         async let videoFiles = backgroundVideos.files(in: bounds)
-        async let photoFiles = backgroundPhotos?.files(in: bounds)
+        async let photoFiles = reading(backgroundPhotos) { try await $0.files(in: bounds) }
         return (try await videoFiles + (try await photoFiles ?? [])).sorted(by: MapFile.newestFirst)
     }
 
     public func totals(of ids: some Collection<MediaID> & Sendable) async throws -> FileTotals {
         async let videoTotals = backgroundVideos.totals(of: Self.fingerprints(ids, .video))
-        async let photoTotals = backgroundPhotos?.totals(of: Self.fingerprints(ids, .photo))
+        let photoFingerprints = Self.fingerprints(ids, .photo)
+        async let photoTotals = reading(backgroundPhotos) { try await $0.totals(of: photoFingerprints) }
         return try await videoTotals + (try await photoTotals ?? FileTotals())
     }
 
     public func originals(of ids: some Collection<MediaID> & Sendable) async throws -> [OriginalFile] {
         async let videoFiles = backgroundVideos.originals(of: Self.fingerprints(ids, .video))
-        async let photoFiles = backgroundPhotos?.originals(of: Self.fingerprints(ids, .photo))
+        let photoFingerprints = Self.fingerprints(ids, .photo)
+        async let photoFiles = reading(backgroundPhotos) { try await $0.originals(of: photoFingerprints) }
         return try await videoFiles + (try await photoFiles ?? [])
     }
 
@@ -195,7 +229,7 @@ public final class CatalogLibrary: Sendable {
     }
 
     public func mapPoints() async throws -> [MapPoint] {
-        try await backgroundVideos.points() + (try await backgroundPhotos?.points() ?? [])
+        try await backgroundVideos.points() + (try await reading(backgroundPhotos) { try await $0.points() } ?? [])
     }
 
     public func mapTotals() async throws -> MapTotals {
@@ -204,20 +238,16 @@ public final class CatalogLibrary: Sendable {
         return MapTotals(
             totalFiles: try await backgroundVideos.total(),
             locatedFiles: locatedFiles,
-            totalPhotos: try await backgroundPhotos?.total() ?? 0,
+            totalPhotos: try await reading(backgroundPhotos) { try await $0.total() } ?? 0,
             locatedPhotos: points.count - locatedFiles,
             bounds: MapBounds.enclosing(points.map(\.coordinate))
         )
     }
 
-    public func revision() async throws -> [Int] {
-        try await videos.revision() + (try await photos?.revision() ?? [])
-    }
-
     public func dropCachedResults() async {
         await videos.dropCachedResults()
         await backgroundVideos.dropCachedResults()
-        await photos?.dropCachedResults()
-        await backgroundPhotos?.dropCachedResults()
+        await photos.dropCachedResults()
+        await backgroundPhotos.dropCachedResults()
     }
 }

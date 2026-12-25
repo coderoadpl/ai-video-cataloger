@@ -148,6 +148,10 @@ struct PhotoQueries {
         try reader.query("SELECT fingerprint FROM photos WHERE hidden_at IS NOT NULL ORDER BY fingerprint") { $0.string(0) }
     }
 
+    func folderPaths() throws -> [String] {
+        try reader.query("SELECT current_path FROM photo_folders") { $0.string(0) }
+    }
+
     func facets() throws -> PhotoFacets {
         try database.cached(\.photoFacets, computeFacets)
     }

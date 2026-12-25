@@ -134,6 +134,14 @@ final class HostedApp {
         return window
     }
 
+    func color(at point: CGPoint) -> NSColor? {
+        guard let view = window.contentView else { return nil }
+        let area = CGRect(x: point.x, y: view.isFlipped ? point.y : view.bounds.height - point.y, width: 1, height: 1)
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: area) else { return nil }
+        view.cacheDisplay(in: area, to: bitmap)
+        return bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)
+    }
+
     func snapshot(_ name: String) async throws {
         try await snapshot(name, of: window)
     }

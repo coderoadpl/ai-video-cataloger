@@ -1,5 +1,6 @@
 import AppKit
 import AVCCore
+import AVCSynthetic
 import SwiftUI
 import Testing
 @testable import AVCApp
@@ -37,6 +38,35 @@ struct MapWindowTests {
                 (database, "UPDATE \(table) SET gps_lat = \(position) WHERE gps_lat IS NOT NULL"),
             ]
         })
+    }
+
+    private static func breakMap(_ home: CatalogHome) -> (database: String, sql: String) {
+        (home.catalogDatabase, "ALTER TABLE files RENAME COLUMN gps_lat TO gps_gone")
+    }
+
+    private static func repairMap(_ home: CatalogHome) -> (database: String, sql: String) {
+        (home.catalogDatabase, "ALTER TABLE files RENAME COLUMN gps_gone TO gps_lat")
+    }
+
+    private static func locateAnotherVideo(_ home: CatalogHome) -> (database: String, sql: String) {
+        (home.catalogDatabase, """
+            UPDATE files SET gps_lat = 45, gps_lon = -30 WHERE fingerprint =
+            (SELECT fingerprint FROM files WHERE gps_lat IS NULL AND hidden_at IS NULL ORDER BY fingerprint LIMIT 1)
+            """)
+    }
+
+    private func choosePointFromTheKeyboard(in app: HostedApp) async throws -> MediaID {
+        try app.press(124, "\u{F703}")
+        try app.press(36, "\r")
+        try await app.waitUntil("Return selects the focused point") { app.model.selection != nil }
+        return try #require(app.model.selection)
+    }
+
+    private func expectSpacePreviews(_ chosen: MediaID, in app: HostedApp) async throws {
+        #expect(app.model.selection == chosen && !app.model.isPreviewing)
+        try app.press(49, " ")
+        try await app.waitUntil("Space previews the chosen point") { app.model.isPreviewing }
+        #expect(app.model.selection == chosen)
     }
 
     private func appWithTwoPoints() async throws -> HostedApp {
@@ -160,7 +190,7 @@ struct MapWindowTests {
         model.isPreviewing = true
         try await app.waitUntil("the clip plays") { model.playback.player.rate == 1 }
 
-        try Originals.execute([(model.home.photosDatabase, "ALTER TABLE photos RENAME COLUMN gps_lat TO gps_gone")])
+        try Originals.execute([Self.breakMap(model.home)])
         try await app.waitUntil("the map behind the preview fails") { AccessibleElement.shows("Map Unavailable", in: app.window) }
         #expect(model.isPreviewing && model.playback.player.rate == 1)
         try app.press(49, " ")
@@ -169,6 +199,69 @@ struct MapWindowTests {
         #expect(model.isPreviewing && model.playback.player.rate == 1)
         try app.press(36, "\r")
         #expect(!model.isPreviewing)
+    }
+
+    @Test func aBackgroundRefreshAddsPointsAndKeepsTheChosenOne() async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let chosen = try await choosePointFromTheKeyboard(in: app)
+        try Originals.execute([Self.locateAnotherVideo(app.model.home)])
+        try await app.waitUntil("the new point appears") { points(in: app.window).count == 3 }
+        try await expectSpacePreviews(chosen, in: app)
+    }
+
+    @Test func aNoticeAboveTheMapKeepsTheChosenPoint() async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let chosen = try await choosePointFromTheKeyboard(in: app)
+        let frames = points(in: app.window).map(\.frame)
+        try Originals.execute([(app.model.home.catalogDatabase, "UPDATE schema_meta SET version = 20")])
+        try await app.waitUntil("the notice moves the points") {
+            !app.model.notices.isEmpty && points(in: app.window).count == 2 && points(in: app.window).map(\.frame) != frames
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try await expectSpacePreviews(chosen, in: app)
+    }
+
+    @Test func aBackgroundRefreshRepairsAFailedMapAndKeepsTheChosenPoint() async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let chosen = try await choosePointFromTheKeyboard(in: app)
+        try Originals.execute([Self.breakMap(app.model.home)])
+        try await app.waitUntil("the map fails") { AccessibleElement.shows("Map Unavailable", in: app.window) }
+        #expect(app.model.selection == chosen)
+        try Originals.execute([Self.repairMap(app.model.home), Self.locateAnotherVideo(app.model.home)])
+        try await app.waitUntil("the points are back with the new one") {
+            points(in: app.window).count == 3 && !AccessibleElement.shows("Map Unavailable", in: app.window)
+        }
+        try await expectSpacePreviews(chosen, in: app)
+    }
+
+    @Test func tryAgainOnTheMapReadsTheCatalogAgain() async throws {
+        let scratch = try ScratchDirectory()
+        defer { withExtendedLifetime(scratch) {} }
+        let home = CatalogHome(homeDirectory: scratch.url.path)
+        try SyntheticCatalog.create(in: home, profile: .small)
+        let model = LibraryModel(home: home, text: Localization(language: "en"))
+        await model.open()
+        await model.loadOverview()
+        await model.reloadCollection()
+        let library = try #require(model.library)
+        let located = try #require(model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos })
+        model.selection = try #require(model.items.first).id
+        let chosen = model.selection
+        let window = HostedApp.host(MapBrowserView(model: model, library: library), width: 900)
+        defer { window.close() }
+        let showsPoints = { AccessibleElement.shows("\(located) files in view", in: window) }
+        try await HostedApp.waitUntil("the map has points", showsPoints)
+
+        try Originals.execute([Self.breakMap(home)])
+        await model.reload()
+        try await HostedApp.waitUntil("the map fails") { AccessibleElement.shows("Map Unavailable", in: window) }
+        try Originals.execute([Self.repairMap(home)])
+        try #require(AccessibleElement.buttons("Try Again", in: window).first).press()
+        try await HostedApp.waitUntil("the points are back", showsPoints)
+        #expect(!AccessibleElement.shows("Map Unavailable", in: window) && model.selection == chosen)
     }
 
     private func click(_ point: AccessibleElement, in app: HostedApp) throws {

@@ -5,6 +5,10 @@ public enum MapStep: Sendable, CaseIterable {
 }
 
 extension MapViewport {
+    public func cell(containing point: WorldPoint) -> MapCluster.ID {
+        MapCluster.Cell(containing: point, worldSize: worldSize)
+    }
+
     public func visible(_ clusters: [MapCluster]) -> [MapCluster] {
         clusters.filter { cluster in
             let point = screenPoint(cluster.center)

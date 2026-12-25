@@ -47,10 +47,9 @@ struct CloneCheckTests {
     }
 
     @Test func staleSearchIndexKeepsTheCatalogClosed() async throws {
-        try CatalogWriter(path: fixture.home.photosDatabase)
-            .execute("UPDATE photo_search_documents SET description = 'never indexed' WHERE docid = 1")
+        try inflict(.staleSearchIndex)
         let error = await #expect(throws: CatalogError.self) { _ = try await fixture.library() }
-        guard case .snapshotDamaged(database: "photos.db", _) = error else {
+        guard case .snapshotDamaged(database: "catalog.db", _) = error else {
             Issue.record("unexpected error: \(String(describing: error))")
             return
         }

@@ -2,8 +2,22 @@ import AVCCore
 import Foundation
 import SQLite3
 import Synchronization
+import SwiftUI
 import Testing
 @testable import AVCApp
+
+private struct FollowingThumbnail: View {
+    let model: LibraryModel
+    let images: ImagePipeline
+    let artwork: ArtworkReference
+
+    var body: some View {
+        ArtworkView(
+            images: images, artwork: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels, fills: true,
+            revision: model.artworkRevision
+        )
+    }
+}
 
 @MainActor
 @Suite(.serialized)
@@ -192,5 +206,44 @@ struct LibraryWindowTests {
             (model.home.catalogDatabase, "UPDATE files SET hidden_at = 1 WHERE fingerprint = '\(hidden.id.fingerprint)'"),
         ])
         try await app.waitUntil("the new thumbnail is shown") { image()?.width == 400 }
+    }
+
+    @Test func aBackgroundRefreshDuringALoadNeverBringsTheOldThumbnailBack() async throws {
+        let app = try await HostedApp()
+        defer { app.close() }
+        let model = app.model
+        let photo = try #require(model.items.first { $0.media == .photo })
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let decodes = Mutex((widths: [Int](), finished: 0, onMain: 0))
+        let images = ImagePipeline(home: model.home, decode: { path, maximumPixelSize in
+            let isMain = Thread.isMainThread
+            let image = ImageDecoder.decode(path: path, maximumPixelSize: maximumPixelSize)
+            let isFirst = decodes.withLock {
+                $0.widths.append(image?.width ?? 0)
+                $0.onMain += isMain ? 1 : 0
+                return $0.widths.count == 1
+            }
+            if isFirst { _ = release.wait(timeout: .now() + 20) }
+            decodes.withLock { $0.finished += 1 }
+            return image
+        })
+        let window = HostedApp.host(FollowingThumbnail(model: model, images: images, artwork: photo.artwork), width: 300, height: 200)
+        defer { window.close() }
+        let cachedWidth = { images.cachedImage(for: photo.artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels)?.width }
+        try await app.waitUntil("the old thumbnail is being decoded") { decodes.withLock { $0.widths } == [480] }
+
+        try Originals.writeImage(
+            to: URL(fileURLWithPath: "\(model.home.photoThumbnails)/\(photo.id.fingerprint).grid.jpg"), type: .jpeg, width: 400, height: 300
+        )
+        try Originals.execute([(model.home.catalogDatabase, "UPDATE files SET size = size + 1")])
+        try await app.waitUntil("the refresh loads the new thumbnail") { cachedWidth() == 400 }
+        release.signal()
+        try await app.waitUntil("the old decode ends") { decodes.withLock { $0.finished == $0.widths.count } }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(cachedWidth() == 400)
+        #expect(decodes.withLock { $0.widths == [480, 400] && $0.onMain == 0 })
+        let color = try HostedApp.drawnColor(atTheCenterOf: window)
+        #expect(color.blueComponent - color.redComponent > 0.3)
     }
 }

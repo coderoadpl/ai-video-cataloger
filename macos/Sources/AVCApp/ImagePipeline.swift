@@ -31,15 +31,21 @@ final class ImagePipeline: Sendable {
         var images = 2000
     }
 
+    typealias Decode = @Sendable (_ path: String, _ maximumPixelSize: Int) -> CGImage?
+
     private let home: CatalogHome
     let artwork: ArtworkResolver
+    private let decode: Decode
     private let cache = Cache()
     private let localQueue = OperationQueue.userInitiated(concurrency: max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
     // A stalled network share may block its decoders; local thumbnails must not wait behind them.
     private let remoteQueue = OperationQueue.userInitiated(concurrency: 3)
 
-    init(home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits()) {
-        self.home = home
+    init(
+        home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits(),
+        decode: @escaping Decode = ImageDecoder.decode
+    ) {
+        (self.home, self.decode) = (home, decode)
         artwork = ArtworkResolver(home: home, mounts: mounts)
         cache.entries.totalCostLimit = limits.bytes
         cache.entries.countLimit = limits.images
@@ -102,8 +108,9 @@ final class ImagePipeline: Sendable {
         for path in paths where isActive() {
             let stamp = FileStamp(path: path)
             tried.append(stamp)
-            guard stamp.exists, let image = ImageDecoder.decode(path: path, maximumPixelSize: maximumPixelSize) else { continue }
+            guard stamp.exists, let image = decode(path, maximumPixelSize) else { continue }
             guard isCacheable(path) else { return cached?.image ?? image }
+            guard FileStamp(path: path) == stamp else { return image }
             cache.entries.setObject(Entry(image: image, tried: tried), forKey: name as NSString, cost: image.bytesPerRow * image.height)
             return image
         }
