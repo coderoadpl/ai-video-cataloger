@@ -38,9 +38,12 @@ struct ClusterListView: View {
 
     private func row(_ file: MapFile) -> some View {
         HStack(spacing: 10) {
-            ArtworkView(images: model.images, artwork: file.artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels, fills: true)
-                .frame(width: 56, height: 42)
-                .clipShape(.rect(cornerRadius: 5))
+            ArtworkView(
+                images: model.images, artwork: file.artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels, fills: true,
+                revision: model.artworkRevision
+            )
+            .frame(width: 56, height: 42)
+            .clipShape(.rect(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.displayName).lineLimit(1).truncationMode(.middle)
                 Text(file.capturedAt?.captureDate ?? model.text("No date")).font(.caption).foregroundStyle(.secondary).monospacedDigit()

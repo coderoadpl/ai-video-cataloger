@@ -16,7 +16,9 @@ struct CollectionView: View {
             ScrollView {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: columnCount), spacing: Self.spacing) {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                        MediaCell(item: item, images: model.images, isSelected: model.picked.ids.contains(item.id))
+                        MediaCell(
+                            item: item, images: model.images, isSelected: model.picked.ids.contains(item.id), revision: model.artworkRevision
+                        )
                             .onTapGesture(count: 2) { open(item) }
                             .simultaneousGesture(click(on: item))
                             .allowsWindowActivationEvents(true)

@@ -112,17 +112,22 @@ final class HostedApp {
         }
     }
 
+    static func host(_ panel: some View, width: CGFloat, height: CGFloat = 900) -> NSWindow {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: panel.background(.background))
+        window.orderBack(nil)
+        return window
+    }
+
     func snapshot(_ name: String) async throws {
         try await snapshot(name, of: window)
     }
 
     func snapshot(_ name: String, of panel: some View, width: CGFloat) async throws {
-        let panelWindow = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: width, height: 900), styleMask: [.borderless], backing: .buffered, defer: false
-        )
-        panelWindow.isReleasedWhenClosed = false
-        panelWindow.contentView = NSHostingView(rootView: panel.background(.background))
-        panelWindow.orderBack(nil)
+        let panelWindow = Self.host(panel, width: width)
         defer { panelWindow.close() }
         try await snapshot(name, of: panelWindow)
     }

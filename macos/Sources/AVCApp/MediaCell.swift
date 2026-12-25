@@ -7,16 +7,19 @@ struct MediaCell: View {
     let item: CollectionItem
     let images: ImagePipeline
     let isSelected: Bool
+    let revision: ArtworkRevision
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ArtworkView(images: images, artwork: item.artwork, size: .grid, maximumPixelSize: Self.thumbnailPixels, fills: true)
-                .aspectRatio(4 / 3, contentMode: .fit)
-                .clipShape(.rect(cornerRadius: 8))
-                .overlay(alignment: .topTrailing) { badges }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 3)
-                }
+            ArtworkView(
+                images: images, artwork: item.artwork, size: .grid, maximumPixelSize: Self.thumbnailPixels, fills: true, revision: revision
+            )
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .clipShape(.rect(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) { badges }
+            .overlay {
+                RoundedRectangle(cornerRadius: 8).strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 3)
+            }
             Text(item.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
             Text(item.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
         }
@@ -48,11 +51,21 @@ struct ArtworkView: View {
         let size: ArtworkSize
     }
 
+    private struct Trigger: Hashable {
+        let key: Key
+        let revision: ArtworkRevision
+        let isWindowActive: Bool
+    }
+
+    private static let missingImagePause = Duration.seconds(3)
+
     let images: ImagePipeline
     let artwork: ArtworkReference
     let size: ArtworkSize
     let maximumPixelSize: Int
     let fills: Bool
+    let revision: ArtworkRevision
+    @Environment(\.appearsActive) private var isWindowActive
     @State private var loaded: (key: Key, image: CGImage?)?
 
     private var key: Key { Key(artwork: artwork, size: size) }
@@ -76,11 +89,18 @@ struct ArtworkView: View {
                 }
             }
             .clipped()
-            .task(id: key) {
-                let requested = key
-                let image = await images.image(for: artwork, size: size, maximumPixelSize: maximumPixelSize)
-                if !Task.isCancelled { loaded = (requested, image) }
-            }
+            .task(id: Trigger(key: key, revision: revision, isWindowActive: isWindowActive)) { await load() }
+    }
+
+    private func load() async {
+        let requested = key
+        while !Task.isCancelled {
+            let image = await images.image(for: artwork, size: size, maximumPixelSize: maximumPixelSize)
+            guard !Task.isCancelled else { return }
+            if loaded?.key != requested || loaded?.image !== image { loaded = (requested, image) }
+            guard image == nil else { return }
+            try? await Task.sleep(for: Self.missingImagePause)
+        }
     }
 
     private var isVideo: Bool {

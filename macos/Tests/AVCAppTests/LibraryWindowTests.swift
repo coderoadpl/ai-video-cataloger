@@ -1,4 +1,5 @@
 import AVCCore
+import Foundation
 import SQLite3
 import Testing
 @testable import AVCApp
@@ -89,5 +90,52 @@ struct LibraryWindowTests {
         try await app.waitUntil("the hidden video leaves the grid") {
             model.page?.total == total - 1 && !model.items.contains { $0.id == hidden.id }
         }
+    }
+
+    @Test func aMissingThumbnailAppearsInAVisibleCellOnceItExists() async throws {
+        let app = try await HostedApp()
+        defer { app.close() }
+        let model = app.model
+        let photo = try #require(model.items.first { $0.media == .photo })
+        let image = { model.images.cachedImage(for: photo.artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels) }
+        let thumbnail = "\(model.home.photoThumbnails)/\(photo.id.fingerprint).grid.jpg"
+        let artwork = ArtworkReference.photo(
+            fingerprint: "late-\(photo.id.fingerprint)", originalPath: "", hasThumbnail: false, hasProxy: false
+        )
+        try await app.waitUntil("the grid shows its thumbnails") { image() != nil }
+
+        let window = HostedApp.host(
+            ArtworkView(
+                images: model.images, artwork: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels, fills: true,
+                revision: model.artworkRevision
+            ),
+            width: 300, height: 200
+        )
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(500))
+        let late = { model.images.cachedImage(for: artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels) }
+        #expect(late() == nil)
+        try FileManager.default.copyItem(
+            atPath: thumbnail, toPath: "\(model.home.photoThumbnails)/late-\(photo.id.fingerprint).grid.jpg"
+        )
+        try await app.waitUntil("the placeholder is replaced") { late() != nil }
+    }
+
+    @Test func aRegeneratedThumbnailReplacesTheVisibleOneAfterACatalogChange() async throws {
+        let app = try await HostedApp()
+        defer { app.close() }
+        let model = app.model
+        let photo = try #require(model.items.first { $0.media == .photo })
+        let image = { model.images.cachedImage(for: photo.artwork, size: .grid, maximumPixelSize: MediaCell.thumbnailPixels) }
+        try await app.waitUntil("the grid shows its thumbnails") { image()?.width == 480 }
+
+        try Originals.writeImage(
+            to: URL(fileURLWithPath: "\(model.home.photoThumbnails)/\(photo.id.fingerprint).grid.jpg"), type: .jpeg, width: 400, height: 300
+        )
+        let hidden = try #require(model.items.first { $0.media == .video })
+        try Originals.execute([
+            (model.home.catalogDatabase, "UPDATE files SET hidden_at = 1 WHERE fingerprint = '\(hidden.id.fingerprint)'"),
+        ])
+        try await app.waitUntil("the new thumbnail is shown") { image()?.width == 400 }
     }
 }

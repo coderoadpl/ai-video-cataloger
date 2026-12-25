@@ -89,6 +89,65 @@ struct ImagePipelineTests {
         #expect(await pipeline.image(for: reference, size: .original, maximumPixelSize: 3200)?.width == 1200)
     }
 
+    private func writeThumbnail(_ name: String, width: Int) throws {
+        let url = URL(fileURLWithPath: "\(home.photoThumbnails)/\(name).grid.jpg")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Originals.writeImage(to: url, type: .jpeg, width: width, height: 200)
+    }
+
+    private func gridWidth(_ reference: ArtworkReference, in pipeline: ImagePipeline) async -> Int? {
+        await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480)?.width
+    }
+
+    @Test func aRegeneratedThumbnailReplacesTheCachedOne() async throws {
+        let reference = try photo("regenerated", proxy: false)
+        let pipeline = pipeline()
+        try writeThumbnail("regenerated", width: 300)
+        #expect(await gridWidth(reference, in: pipeline) == 300)
+        try writeThumbnail("regenerated", width: 320)
+        #expect(await gridWidth(reference, in: pipeline) == 320)
+        #expect(pipeline.cachedImage(for: reference, size: .grid, maximumPixelSize: 480)?.width == 320)
+    }
+
+    @Test func anUnchangedThumbnailIsDecodedOnce() async throws {
+        let reference = try photo("unchanged", proxy: false)
+        let pipeline = pipeline()
+        try writeThumbnail("unchanged", width: 300)
+        let first = await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480)
+        let second = await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480)
+        #expect(first != nil && first === second)
+    }
+
+    @Test func aMissingThumbnailAppearsAndABetterOneTakesOver() async throws {
+        let reference = try photo("late", proxy: false)
+        let pipeline = pipeline()
+        #expect(await gridWidth(reference, in: pipeline) == nil)
+        _ = try photo("late")
+        let withProxy = ArtworkReference.photo(fingerprint: "late", originalPath: "", hasThumbnail: false, hasProxy: true)
+        #expect(await gridWidth(withProxy, in: pipeline) == 480)
+        try writeThumbnail("late", width: 300)
+        #expect(await gridWidth(withProxy, in: pipeline) == 300)
+    }
+
+    @Test func aDeletedThumbnailStaysOnScreen() async throws {
+        let reference = try photo("deleted", proxy: false)
+        let pipeline = pipeline()
+        try writeThumbnail("deleted", width: 300)
+        #expect(await gridWidth(reference, in: pipeline) == 300)
+        try FileManager.default.removeItem(atPath: "\(home.photoThumbnails)/deleted.grid.jpg")
+        #expect(await gridWidth(reference, in: pipeline) == 300)
+    }
+
+    @Test func aRegeneratedFaceReplacesTheCachedOne() async throws {
+        let pipeline = pipeline()
+        let face = scratch.file("face.jpg")
+        for width in [200, 220] {
+            try Originals.writeImage(to: face, type: .jpeg, width: width, height: 180)
+            #expect(await pipeline.crop(at: face.path, maximumPixelSize: 480)?.width == width)
+            #expect(pipeline.cachedCrop(at: face.path)?.width == width)
+        }
+    }
+
     @Test func eachPixelSizeIsCachedSeparately() async throws {
         let reference = try photo("sizes")
         let pipeline = pipeline()

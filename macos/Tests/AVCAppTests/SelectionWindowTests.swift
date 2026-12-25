@@ -59,16 +59,20 @@ struct SelectionWindowTests {
         model.showsInspector = false
         model.show(.map)
         try await app.waitUntil("map totals load") { model.mapTotals != nil }
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(popover() == nil)
-
+        let located = try #require(model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos })
         let area = try #require(app.window.contentView).bounds.size
-        try app.click(CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2))
+        let middle = CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2)
+        let onScreen = app.window.convertPoint(toScreen: CGPoint(x: middle.x, y: area.height - middle.y))
+        try await app.waitUntil("the cluster is in the middle of the map") {
+            AccessibleElement.buttons("\(located) files", in: app.window).contains { $0.frame.contains(onScreen) }
+        }
+        #expect(popover() == nil)
+        try app.click(middle)
         try await app.waitUntil("the list of files opens") { popover() != nil }
         #expect(model.selection == nil)
         let list = try #require(popover())
         try await app.waitUntil("every file is listed") {
-            HostedApp.first(NSTableView.self, in: list)?.numberOfRows == model.mapTotals.map { $0.locatedFiles + $0.locatedPhotos }
+            HostedApp.first(NSTableView.self, in: list)?.numberOfRows == located
         }
         try await app.snapshot("map-cluster", of: list)
 

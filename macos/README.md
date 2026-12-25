@@ -39,6 +39,16 @@ Keys in the grid:
 | ⌘F | Search |
 | ⌘R | Reload the catalog |
 
+Keys on the map:
+
+| Key | Action |
+|---|---|
+| ← and → | Move to the previous or next point in the window |
+| ↑ and ↓ | Move to the nearest point above or below |
+| Return, Space | Select the file of the point, zoom in on a group, or list a group that cannot be split; on the selected file, open the preview |
+| + and − | Zoom |
+| 0 | Show every point |
+
 ⌘-click in the sidebar combines filters. Every active filter is a chip above the
 grid with its own count; click it to remove the filter, or Reset to remove all.
 

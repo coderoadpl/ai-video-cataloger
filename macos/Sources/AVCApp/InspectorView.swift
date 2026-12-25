@@ -3,6 +3,7 @@ import SwiftUI
 
 struct InspectorView: View {
     let model: LibraryModel
+    var resolver: ArtworkResolver?
     private var text: Localization { model.text }
     @State private var shownVariant: String?
 
@@ -26,7 +27,7 @@ struct InspectorView: View {
 
     @ViewBuilder private func content(_ detail: MediaDetail) -> some View {
         let variant = detail.variants.first { $0.configID == shownVariant } ?? detail.selectedVariant
-        ArtworkView(images: model.images, artwork: detail.artwork, size: .preview, maximumPixelSize: 900, fills: false)
+        ArtworkView(images: model.images, artwork: detail.artwork, size: .preview, maximumPixelSize: 900, fills: false, revision: model.artworkRevision)
             .aspectRatio(4 / 3, contentMode: .fit)
             .clipShape(.rect(cornerRadius: 8))
         VStack(alignment: .leading, spacing: 2) {
@@ -51,7 +52,7 @@ struct InspectorView: View {
             LabeledSection(text("Folder")) { chips([(folder.displayName, .folder(folder.folderId))]) }
         }
         LabeledSection(text("File")) { MetadataGrid(rows: rows(detail, variant)) }
-        fileActions(detail)
+        FileActions(model: model, detail: detail, resolver: resolver ?? model.images.artwork)
     }
 
     @ViewBuilder private func analysis(_ variant: MediaVariant) -> some View {
@@ -83,19 +84,6 @@ struct InspectorView: View {
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
             }
-        }
-    }
-
-    @ViewBuilder private func fileActions(_ detail: MediaDetail) -> some View {
-        let original = model.images.artwork.original(of: detail.artwork)
-        let path: String? = if case .available(let path) = original { path } else { nil }
-        Button(text("Reveal in Finder"), systemImage: "folder") {
-            if let path { model.showInFinder([URL(fileURLWithPath: path)]) }
-        }
-        .disabled(path == nil || detail.isMissing)
-        if original == .volumeOffline {
-            Label(text("The drive with this file is not connected"), systemImage: "externaldrive.badge.xmark")
-                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -132,6 +120,34 @@ struct InspectorView: View {
             (text("Camera"), body.isEmpty ? nil : body), (text("Lens"), camera.lens),
             (text("Exposure"), exposure.isEmpty ? nil : exposure), (text("Rating"), rating),
         ]
+    }
+}
+
+private struct FileActions: View {
+    let model: LibraryModel
+    let detail: MediaDetail
+    let resolver: ArtworkResolver
+    private var text: Localization { model.text }
+    @State private var lookup = OriginalLookup()
+
+    private var request: OriginalLookup.Request {
+        .init(artwork: detail.artwork, mounts: model.mountGeneration, catalog: model.generation)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Button(text("Reveal in Finder"), systemImage: "folder") {
+                if let path = lookup.path(for: request) { model.showInFinder([URL(fileURLWithPath: path)]) }
+            }
+            .disabled(!lookup.looksAvailable || detail.isMissing)
+            if lookup.isSlow {
+                FileCheckIndicator(text: text).font(.callout)
+            } else if lookup.lastFound == .volumeOffline {
+                Label(text("The drive with this file is not connected"), systemImage: "externaldrive.badge.xmark")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: request) { await lookup.resolve(request, with: resolver) }
     }
 }
 
