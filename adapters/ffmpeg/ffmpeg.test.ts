@@ -1298,24 +1298,59 @@ describe.skipIf(process.platform === 'win32')('FfmpegMediaAdapter with misbehavi
     expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(1);
   }, scaledTimeout(15_000));
 
-  it('stops a running JPEG encode when it is aborted', async () => {
+  it.each([
+    { name: 'no earlier crop', earlierCrop: null },
+    { name: 'an earlier valid crop', earlierCrop: 'earlier crop' },
+  ])('leaves $name as it was when a JPEG encode is aborted after partial output', async ({ earlierCrop }) => {
     const root = await tempRoot();
+    const cropDirectory = path.join(root, 'faces', 'obs', 'fp-a');
+    const cropPath = path.join(cropDirectory, '1-1.jpg');
+    mkdirSync(cropDirectory, { recursive: true });
+    if (earlierCrop !== null) writeFileSync(cropPath, earlierCrop);
     const startedPath = path.join(root, 'started');
     const controller = new AbortController();
-    const ffmpeg = script(root, 'ffmpeg', `touch '${startedPath}'\nexec sleep 30`);
-    const adapter = new FfmpegMediaAdapter({
-      binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => '/usr/bin/false' },
-    });
+    const adapter = encoderAdapter(root, `printf partial > "$output"\ntouch '${startedPath}'\nexec sleep 30`);
 
-    const encoding = adapter.encodeRgbJpeg(
-      { width: 1, height: 1, data: new Uint8Array(3) },
-      path.join(root, 'crop.jpg'),
-      controller.signal,
-    );
+    const encoding = adapter.encodeRgbJpeg(onePixel, cropPath, controller.signal);
     await vi.waitFor(() => expect(existsSync(startedPath)).toBe(true), { timeout: scaledTimeout(10_000) });
+    const filesWhileEncoding = readdirSync(cropDirectory);
     controller.abort();
 
     expect(await encoding).toMatchObject({ ok: false, error: { message: 'ffmpeg was cancelled' } });
+    expect(filesWhileEncoding).toHaveLength(earlierCrop === null ? 1 : 2);
+    expect(readdirSync(cropDirectory)).toEqual(earlierCrop === null ? [] : ['1-1.jpg']);
+    if (earlierCrop !== null) expect(readFileSync(cropPath, 'utf8')).toBe(earlierCrop);
+  }, scaledTimeout(15_000));
+
+  it.each([
+    { name: 'fails after partial output', body: 'printf partial > "$output"\necho broken >&2\nexit 1', message: 'broken' },
+    { name: 'reports success with an empty file', body: ': > "$output"', message: 'FFmpeg wrote no crop' },
+  ])('keeps the earlier crop when the encoder $name', async ({ body, message }) => {
+    const root = await tempRoot();
+    const cropDirectory = path.join(root, 'crops');
+    const cropPath = path.join(cropDirectory, '1-1.jpg');
+    mkdirSync(cropDirectory);
+    writeFileSync(cropPath, 'earlier crop');
+
+    const result = await encoderAdapter(root, body).encodeRgbJpeg(onePixel, cropPath);
+
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(message) } });
+    expect(readdirSync(cropDirectory)).toEqual(['1-1.jpg']);
+    expect(readFileSync(cropPath, 'utf8')).toBe('earlier crop');
+  }, scaledTimeout(15_000));
+
+  it('replaces an earlier crop once the encoder has finished', async () => {
+    const root = await tempRoot();
+    const cropDirectory = path.join(root, 'crops');
+    const cropPath = path.join(cropDirectory, '1-1.jpg');
+    mkdirSync(cropDirectory);
+    writeFileSync(cropPath, 'earlier crop');
+
+    const result = await encoderAdapter(root, 'printf complete > "$output"').encodeRgbJpeg(onePixel, cropPath);
+
+    expect(result.ok).toBe(true);
+    expect(readdirSync(cropDirectory)).toEqual(['1-1.jpg']);
+    expect(readFileSync(cropPath, 'utf8')).toBe('complete');
   }, scaledTimeout(15_000));
 
   it.skipIf(!canRunRealBinaries)('closes the pipes of a real ffmpeg that a surviving process still holds open', async () => {
@@ -1501,6 +1536,19 @@ const script = (root: string, name: string, body: string): string => {
   writeFileSync(scriptPath, `#!/bin/sh\n${body}\n`);
   chmodSync(scriptPath, 0o755);
   return scriptPath;
+};
+
+const onePixel = { width: 1, height: 1, data: new Uint8Array(3) };
+
+const encoderAdapter = (root: string, body: string): FfmpegMediaAdapter => {
+  const ffmpeg = script(root, 'ffmpeg', [
+    'case "$*" in *-i*) ;; *) exit 0;; esac',
+    'for output; do :; done',
+    body,
+  ].join('\n'));
+  return new FfmpegMediaAdapter({
+    binaryResolver: { bundledFfmpegPath: () => ffmpeg, bundledFfprobePath: () => '/usr/bin/false' },
+  });
 };
 
 const emptyResolver: BinaryResolver = {

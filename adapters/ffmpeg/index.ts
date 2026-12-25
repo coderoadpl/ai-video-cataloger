@@ -358,28 +358,13 @@ export class FfmpegMediaAdapter implements MediaPort {
     const source = await openSource();
     if (!source.ok) return source;
 
-    const directory = path.dirname(input.thumbnailPath);
-    const stagedPath = path.join(directory, `.thumbnail-${randomUUID()}.jpg`);
     const filter = input.fit === 'cover'
       ? thumbnailCoverFilter(input.width, input.height)
       : thumbnailScaleFilter(input.width, input.height);
-    try {
-      mkdirSync(directory, { recursive: true });
-      const generated = await this.runFrameCommand(
-        source.value.frames(1).videoFilters(filter).output(stagedPath),
-        input.signal,
-      );
-      if (!generated.ok) return generated;
-      if (!hasContent(stagedPath)) {
-        return { ok: false, error: appError('processing_error', `FFmpeg wrote no thumbnail for ${input.thumbnailPath}`) };
-      }
-      renameSync(stagedPath, input.thumbnailPath);
-      return ok({ path: input.thumbnailPath, generated: true, skipped: false });
-    } catch (cause) {
-      return mediaFailure(cause, 'Failed to generate thumbnail');
-    } finally {
-      ignoringErrors(() => rmSync(stagedPath, { force: true }));
-    }
+    const written = await writeStagedJpeg('thumbnail', input.thumbnailPath, (stagedPath) =>
+      this.runFrameCommand(source.value.frames(1).videoFilters(filter).output(stagedPath), input.signal));
+    if (!written.ok) return written;
+    return ok({ path: input.thumbnailPath, generated: true, skipped: false });
   }
 
   private supervision(signal?: AbortSignal | undefined): SupervisionOptions {
@@ -433,24 +418,22 @@ export class FfmpegMediaAdapter implements MediaPort {
     if (!binaries.value.ffmpeg.available) {
       return { ok: false, error: appError('prerequisites_failed', 'FFmpeg is required to encode RGB JPEG crops') };
     }
-    mkdirSync(path.dirname(outputPath), { recursive: true });
-    const encoded = await runProcess(
-      binaries.value.ffmpeg.path,
-      [
-        '-v', 'error',
-        '-f', 'rawvideo',
-        '-pix_fmt', 'rgb24',
-        '-s', `${frame.width}x${frame.height}`,
-        '-i', 'pipe:0',
-        '-frames:v', '1',
-        '-q:v', '2',
-        '-y',
-        outputPath,
-      ],
-      { ...this.supervision(signal), timeoutMs: this.limits.frameTimeoutMs, input: frame.data },
-    );
-    if (!encoded.ok) return encoded;
-    return ok(undefined);
+    return writeStagedJpeg('crop', outputPath, (stagedPath) =>
+      runProcess(
+        binaries.value.ffmpeg.path,
+        [
+          '-v', 'error',
+          '-f', 'rawvideo',
+          '-pix_fmt', 'rgb24',
+          '-s', `${frame.width}x${frame.height}`,
+          '-i', 'pipe:0',
+          '-frames:v', '1',
+          '-q:v', '2',
+          '-y',
+          stagedPath,
+        ],
+        { ...this.supervision(signal), timeoutMs: this.limits.frameTimeoutMs, input: frame.data },
+      ));
   }
 
   private async configure(signal: AbortSignal | undefined): Promise<Result<ResolvedFfmpegBinaries, AppError>> {
@@ -460,6 +443,29 @@ export class FfmpegMediaAdapter implements MediaPort {
     return ok(binaries);
   }
 }
+
+const writeStagedJpeg = async (
+  kind: 'thumbnail' | 'crop',
+  outputPath: string,
+  write: (stagedPath: string) => Promise<Result<unknown, AppError>>,
+): Promise<Result<void, AppError>> => {
+  const directory = path.dirname(outputPath);
+  const stagedPath = path.join(directory, `.${kind}-${randomUUID()}.jpg`);
+  try {
+    mkdirSync(directory, { recursive: true });
+    const written = await write(stagedPath);
+    if (!written.ok) return written;
+    if (!hasContent(stagedPath)) {
+      return { ok: false, error: appError('processing_error', `FFmpeg wrote no ${kind} for ${outputPath}`) };
+    }
+    renameSync(stagedPath, outputPath);
+    return ok(undefined);
+  } catch (cause) {
+    return mediaFailure(cause, `Failed to generate ${kind}`);
+  } finally {
+    ignoringErrors(() => rmSync(stagedPath, { force: true }));
+  }
+};
 
 export const resolveFfmpegBinaries = async (
   resolver: BinaryResolver = nodeModuleBinaryResolver,

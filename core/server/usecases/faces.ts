@@ -492,6 +492,14 @@ const cancelled = (progress: JobExecutionContext | undefined): Result<void, AppE
   return ok(undefined);
 };
 
+const cancelledOr = (
+  progress: JobExecutionContext | undefined,
+  failure: Result<never, AppError>,
+): Result<never, AppError> => {
+  const cancellation = cancelled(progress);
+  return cancellation.ok ? failure : cancellation;
+};
+
 const flushFaceStores = async (deps: Pick<FacesIndexDeps, 'globalCatalog' | 'photos'>): Promise<Result<void, AppError>> => {
   const catalogFlushed = await deps.globalCatalog.flush();
   if (!catalogFlushed.ok) return catalogFlushed;
@@ -617,7 +625,7 @@ export const runFacesIndexPass = async (
         if (isCancellation(progress, outcome.result.error)) {
           const flushedStores = await flushFaceStores(deps);
           if (!flushedStores.ok) return flushedStores;
-          return outcome.result;
+          return cancelledOr(progress, outcome.result);
         }
         const fingerprint = candidate.file.fingerprint;
         const videoPath = deps.fs.join(candidate.folder.currentPath, candidate.file.fileName);
@@ -670,7 +678,7 @@ export const runFacesIndexPass = async (
         if (isCancellation(progress, outcome.result.error)) {
           const flushedStores = await flushFaceStores(deps);
           if (!flushedStores.ok) return flushedStores;
-          return outcome.result;
+          return cancelledOr(progress, outcome.result);
         }
         photosFailed += 1;
         const failed = await report(progress, {
@@ -817,7 +825,7 @@ export const runPhotoFacesIndexPass = async (
         if (isCancellation(progress, outcome.result.error)) {
           const flushedStores = await flushFaceStores(deps);
           if (!flushedStores.ok) return flushedStores;
-          return outcome.result;
+          return cancelledOr(progress, outcome.result);
         }
         failed += 1;
         const failedReport = await report(progress, {
@@ -1210,9 +1218,9 @@ export const runFacesExemplarsPass = async (
           continue;
         }
         const aligned = await deps.faceEngine.align(frame, detected, progress?.signal);
-        if (!aligned.ok) return aligned;
+        if (!aligned.ok) return cancelledOr(progress, aligned);
         const cropPath = await writeObservationCrop(deps, item.obsId, aligned.value, progress?.signal);
-        if (typeof cropPath !== 'string') return cropPath;
+        if (typeof cropPath !== 'string') return cancelledOr(progress, cropPath);
         const original = observationByObsId.get(item.obsId);
         if (original === undefined) continue;
         const updated = await deps.globalCatalog.upsertFaceObservation({ ...original, cropPath });

@@ -1319,6 +1319,24 @@ describe('facesIndex cancellation signal', () => {
       for (const args of call.mock.calls) expect([...args].at(-1)).toBe(signal);
     }
   });
+
+  it('does not count a file as failed when its crop is cancelled', async () => {
+    const deps = buildDeps();
+    await enableFaces(deps);
+    await seedFolder(deps);
+    await seedFile(deps, 'fp-a', 'a.mp4');
+    const controller = new AbortController();
+    const progress: JobProgress[] = [];
+    vi.spyOn(deps.faceEngine, 'writeCrop').mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+    });
+
+    const result = await runFacesIndexPass(deps, { root: '/work/videos' }, events(progress, controller.signal));
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+    expect(progress.some((event) => event.step === 'faces_file_failed')).toBe(false);
+  });
 });
 
 describe('facesIndex seeded person keeps its detection-time crops', () => {
@@ -1895,6 +1913,28 @@ describe('facesExemplars', () => {
 
     expect(signals).toEqual([controller.signal]);
     expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+  });
+
+  it.each(['align', 'writeCrop'] as const)('stops as cancelled in %s and plans the missing crop again', async (step) => {
+    const deps = buildDeps();
+    await enableFaces(deps);
+    await seedVideo(deps, 'fp-a', 'a.mp4');
+    await deps.globalCatalog.upsertPerson(personFixture({ personId: 'p1' }));
+    await deps.globalCatalog.upsertFaceObservation(observationFixture({ obsId: 'fp-a:face:1:1', fingerprint: 'fp-a', personId: 'p1', bbox: boxFixture, cropPath: null }));
+    const controller = new AbortController();
+    const interrupted = vi.spyOn(deps.faceEngine, step).mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+    });
+
+    const result = await runFacesExemplarsPass(deps, { dryRun: false, limit: null }, events([], controller.signal));
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    expect(observations.ok && observations.value.map((observation) => observation.cropPath)).toEqual([null]);
+    interrupted.mockRestore();
+    const next = await runFacesExemplarsPass(deps, { dryRun: false, limit: null });
+    expect(next).toMatchObject({ ok: true, value: { cropsWritten: 1, filesUnavailable: 0, peopleWithoutExemplarAfter: 0 } });
   });
 
   it('never re-embeds and never re-indexes while filling crops', async () => {

@@ -337,13 +337,15 @@ continues with the rest, and `process` and the faces pass repeat their
 frame-extraction step event with a `warning`. One frame that times out counts as
 missing; two timeouts in a row, or a cancel, fail the extraction.
 
-Thumbnails are written to a hidden temporary file next to the target, checked
-for content and then renamed over it, so an interrupted or failed write leaves
-the previous thumbnail untouched. An empty thumbnail file counts as missing
-wherever a thumbnail can be generated, and the next pass regenerates it.
-Collection and search pages that only list existing video thumbnails go by the
-directory listing or the catalog record, because a size check per video would
-break the file-system call budget for network drives.
+Thumbnails and face crops are written to a hidden temporary file next to the
+target, checked for content and then renamed over it, so an interrupted or
+failed write leaves the previous image untouched. The exemplar backfill relies
+on this: it takes any crop file that exists for a finished one. An empty
+thumbnail file counts as missing wherever a thumbnail can be generated, and the
+next pass regenerates it. Collection and search pages that only list existing
+video thumbnails go by the directory listing or the catalog record, because a
+size check per video would break the file-system call budget for network
+drives.
 
 ### Grid thumbnails (~512, frame-first)
 
