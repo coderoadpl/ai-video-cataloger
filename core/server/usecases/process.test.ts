@@ -5,6 +5,7 @@ import {
   defaultGeminiNativeProvider,
   geminiUsageAccounting,
   normalizeTagName,
+  ok,
   type AppError,
   type Result,
   type VideoStatus,
@@ -738,6 +739,30 @@ describe('process pipeline global catalog idempotency', () => {
     expect(variants.ok && variants.value).toHaveLength(2);
     const legacyVariant = variants.ok ? variants.value.find((variant) => variant.configId === 'legacy') : undefined;
     expect(legacyVariant?.description).toBe('Done elsewhere');
+  });
+
+  it.each([
+    { mode: 'a single file', batch: undefined },
+    { mode: 'a drive run', batch: { current: 1, total: 2 } },
+  ])('ends as cancelled but keeps the finished analysis when $mode is cancelled during its thumbnail', async ({ batch }) => {
+    const deps = makeDeps('pending');
+    const globalCatalog = new InMemoryGlobalCatalogStore();
+    const controller = new AbortController();
+    vi.spyOn(deps.media, 'thumbnailFromFrame').mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'FFmpeg was cancelled') });
+    });
+    const flushesBefore = globalCatalog.flushCount;
+
+    const result = await processVideoPipeline({ ...deps, globalCatalog }, { ...baseInput, batch }, {
+      signal: controller.signal,
+      reportProgress: () => Promise.resolve(ok(undefined)),
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'Job cancelled' } });
+    expect(await deps.catalogs.repo('/work').listVideos()).toMatchObject({ ok: true, value: [{ status: 'completed' }] });
+    expect(await globalCatalog.getAnalysis('hash-clip')).toMatchObject({ ok: true, value: { description: 'A useful clip.' } });
+    expect(globalCatalog.flushCount).toBe(flushesBefore + 1);
   });
 
   it('stores the container creation time as the catalog capture instant', async () => {

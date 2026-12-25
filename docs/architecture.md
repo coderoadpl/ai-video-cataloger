@@ -314,9 +314,12 @@ on-disk truth and the artifacts sit under it.
 ### Supervised ffmpeg and ffprobe processes
 
 Every process the media adapter starts runs under `supervise`
-(`adapters/ffmpeg/supervise.ts`): it has a time limit, and most calls also take
-an abort signal. On either stop the process gets SIGTERM, then SIGKILL after a
-grace period, and the call settles even if the process survives both. Audio
+(`adapters/ffmpeg/supervise.ts`): it has a time limit, and calls made for a job
+also take its abort signal, including the RGB decode and encode behind
+`FaceEnginePort` and the version check of a system binary. On either stop the
+process gets SIGTERM, then SIGKILL after a grace period. The call settles even
+if the process survives both; the adapter then closes its pipes and drops its
+handle, so the process cannot keep the app alive. Audio
 extraction has no total limit, because its duration follows the recording's; it
 stops only when the output size and position ffmpeg reports have not changed for
 ten minutes. The capability queries fluent-ffmpeg runs on its own before a
@@ -324,7 +327,9 @@ command (`ffmpeg -encoders` and the like) are outside `supervise`: when one
 hangs, the call still ends on time, but that process is not killed.
 Cancelling a job aborts its running media process. The probe that
 indexes an already finished analysis is the exception: it ignores the cancel and
-relies on its time limit.
+relies on its time limit. A cancel that arrives while `process` writes the
+thumbnail of a finished analysis keeps that analysis, flushes the catalog and
+ends the job as cancelled.
 
 Frame extraction reports what it could not extract. When some frames are
 missing, `extractFrames` returns `missingFrames` with a reason for each, the run

@@ -263,10 +263,12 @@ export const processVideoPipeline = async (
     const recorded = await recordGlobalCatalog(deps, repository.value, options, runResult.value, progress);
     if (!recorded.ok) return recorded;
     await ensureCompletedThumbnail(deps, options, runResult.value.path, recorded.value.finalName, progress?.signal);
-    if (input.batch === undefined) {
+    if (input.batch === undefined || progress?.signal.aborted === true) {
       const flushed = await flushGlobalCatalog(deps);
       if (!flushed.ok) return flushed;
     }
+    const afterThumbnail = cancellationBoundary(progress);
+    if (!afterThumbnail.ok) return afterThumbnail;
     return ok({
       ...runResult.value,
       configId: identity.configId,

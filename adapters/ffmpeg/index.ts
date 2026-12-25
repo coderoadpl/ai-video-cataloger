@@ -92,9 +92,18 @@ export interface FfmpegCommand {
   on(event: 'error', listener: (error: Error) => void): FfmpegCommand;
   kill(signal?: string): FfmpegCommand;
   run(): void;
+  // fluent-ffmpeg keeps its child process here, but its typings leave the property out
+  readonly ffmpegProc?: ReleasableChild | undefined;
 }
 
-export interface FfprobeOptions {
+interface ReleasableChild {
+  readonly stdin: { destroy(): unknown } | null;
+  readonly stdout: { destroy(): unknown } | null;
+  readonly stderr: { destroy(): unknown } | null;
+  unref(): void;
+}
+
+export interface SupervisionOptions {
   limits: ProcessLimits;
   signal?: AbortSignal | undefined;
 }
@@ -102,12 +111,12 @@ export interface FfprobeOptions {
 export interface FfmpegRuntime {
   setFfmpegPath(ffmpegPath: string): void;
   setFfprobePath(ffprobePath: string): void;
-  ffprobe(videoPath: string, options: FfprobeOptions): Promise<Result<FfmpegMetadata, AppError>>;
+  ffprobe(videoPath: string, options: SupervisionOptions): Promise<Result<FfmpegMetadata, AppError>>;
   command(videoPath: string): FfmpegCommand;
 }
 
 export interface CommandProbe {
-  run(command: string, args: readonly string[]): Promise<Result<{ stdout: string }, AppError>>;
+  run(command: string, args: readonly string[], options?: SupervisionOptions): Promise<Result<{ stdout: string }, AppError>>;
 }
 
 export interface BinaryResolver {
@@ -172,7 +181,7 @@ export class FfmpegMediaAdapter implements MediaPort {
   }
 
   async probe(input: MediaProbeInput): Promise<Result<MediaProbe, AppError>> {
-    const configured = await this.configure();
+    const configured = await this.configure(input.signal);
     if (!configured.ok) return configured;
     const metadata = await this.runtime.ffprobe(input.videoPath, this.supervision(input.signal));
     if (!metadata.ok) return metadata;
@@ -190,7 +199,7 @@ export class FfmpegMediaAdapter implements MediaPort {
   }
 
   async extractFrames(input: ExtractFramesInput): Promise<Result<FrameExtraction, AppError>> {
-    const configured = await this.configure();
+    const configured = await this.configure(input.signal);
     if (!configured.ok) return configured;
     if (input.frameCount < 1) return { ok: false, error: appError('validation', 'Frame count must be at least 1') };
     const duration = input.durationSeconds === undefined
@@ -242,7 +251,7 @@ export class FfmpegMediaAdapter implements MediaPort {
   }
 
   async extractAudio(input: ExtractAudioInput): Promise<Result<{ hasAudio: boolean; audioPath: string | null }, AppError>> {
-    const configured = await this.configure();
+    const configured = await this.configure(input.signal);
     if (!configured.ok) return configured;
 
     try {
@@ -341,7 +350,7 @@ export class FfmpegMediaAdapter implements MediaPort {
     input: ThumbnailInput | ThumbnailFromFrameInput,
     openSource: () => Promise<Result<FfmpegCommand, AppError>>,
   ): Promise<Result<ThumbnailGeneration, AppError>> {
-    const configured = await this.configure();
+    const configured = await this.configure(input.signal);
     if (!configured.ok) return configured;
     if (!input.force && hasContent(input.thumbnailPath)) {
       return ok({ path: input.thumbnailPath, generated: false, skipped: true });
@@ -373,7 +382,7 @@ export class FfmpegMediaAdapter implements MediaPort {
     }
   }
 
-  private supervision(signal?: AbortSignal | undefined): FfprobeOptions {
+  private supervision(signal?: AbortSignal | undefined): SupervisionOptions {
     return { limits: this.limits, signal };
   }
 
@@ -392,37 +401,41 @@ export class FfmpegMediaAdapter implements MediaPort {
   }
 
   async dependencies(): Promise<Result<DependencyStatus[], AppError>> {
-    const binaries = await resolveFfmpegBinaries(this.binaryResolver, this.commandProbe);
-    const ffmpegStatus = await dependencyStatus('ffmpeg', binaries.ffmpeg, this.commandProbe);
-    const ffprobeStatus = await dependencyStatus('ffprobe', binaries.ffprobe, this.commandProbe);
+    const options = this.supervision();
+    const binaries = await resolveFfmpegBinaries(this.binaryResolver, this.commandProbe, options);
+    const ffmpegStatus = await dependencyStatus('ffmpeg', binaries.ffmpeg, this.commandProbe, options);
+    const ffprobeStatus = await dependencyStatus('ffprobe', binaries.ffprobe, this.commandProbe, options);
     return ok([ffmpegStatus, ffprobeStatus]);
   }
 
-  async decodeFrameRgb(input: DecodeFrameRgbInput): Promise<Result<RgbFrame, AppError>> {
-    const configured = await this.configure();
-    if (!configured.ok) return configured;
-    const binaries = await resolveFfmpegBinaries(this.binaryResolver, this.commandProbe);
-    if (!binaries.ffmpeg.available || !binaries.ffprobe.available) {
+  async decodeFrameRgb(input: DecodeFrameRgbInput, signal?: AbortSignal | undefined): Promise<Result<RgbFrame, AppError>> {
+    const binaries = await this.configure(signal);
+    if (!binaries.ok) return binaries;
+    if (!binaries.value.ffmpeg.available || !binaries.value.ffprobe.available) {
       return { ok: false, error: appError('prerequisites_failed', 'FFmpeg and ffprobe are required to decode RGB frames') };
     }
-    const primary = await decodeSource(input, this.runtime, binaries, this.limits);
-    if (primary.ok) return primary;
+    const options = this.supervision(signal);
+    const primary = await decodeSource(input, this.runtime, binaries.value, options);
+    if (primary.ok || signal?.aborted === true) return primary;
     if (input.kind === 'video-timestamp' && input.fallbackImagePath !== undefined && existsSync(input.fallbackImagePath)) {
-      return decodeSource({ kind: 'image-path', imagePath: input.fallbackImagePath }, this.runtime, binaries, this.limits);
+      return decodeSource({ kind: 'image-path', imagePath: input.fallbackImagePath }, this.runtime, binaries.value, options);
     }
     return primary;
   }
 
-  async encodeRgbJpeg(frame: RgbFrame, outputPath: string): Promise<Result<void, AppError>> {
-    const configured = await this.configure();
-    if (!configured.ok) return configured;
-    const binaries = await resolveFfmpegBinaries(this.binaryResolver, this.commandProbe);
-    if (!binaries.ffmpeg.available) {
+  async encodeRgbJpeg(
+    frame: RgbFrame,
+    outputPath: string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<void, AppError>> {
+    const binaries = await this.configure(signal);
+    if (!binaries.ok) return binaries;
+    if (!binaries.value.ffmpeg.available) {
       return { ok: false, error: appError('prerequisites_failed', 'FFmpeg is required to encode RGB JPEG crops') };
     }
     mkdirSync(path.dirname(outputPath), { recursive: true });
     const encoded = await runProcess(
-      binaries.ffmpeg.path,
+      binaries.value.ffmpeg.path,
       [
         '-v', 'error',
         '-f', 'rawvideo',
@@ -434,25 +447,27 @@ export class FfmpegMediaAdapter implements MediaPort {
         '-y',
         outputPath,
       ],
-      { timeoutMs: this.limits.frameTimeoutMs, limits: this.limits, input: frame.data },
+      { ...this.supervision(signal), timeoutMs: this.limits.frameTimeoutMs, input: frame.data },
     );
     if (!encoded.ok) return encoded;
     return ok(undefined);
   }
 
-  private async configure(): Promise<Result<void, AppError>> {
-    const binaries = await resolveFfmpegBinaries(this.binaryResolver, this.commandProbe);
+  private async configure(signal: AbortSignal | undefined): Promise<Result<ResolvedFfmpegBinaries, AppError>> {
+    const binaries = await resolveFfmpegBinaries(this.binaryResolver, this.commandProbe, this.supervision(signal));
+    if (signal?.aborted === true) return processAborted('FFmpeg');
     configureRuntimeOnce(this.runtime, binaries);
-    return ok(undefined);
+    return ok(binaries);
   }
 }
 
 export const resolveFfmpegBinaries = async (
   resolver: BinaryResolver = nodeModuleBinaryResolver,
   probe: CommandProbe = childProcessCommandProbe,
+  options?: SupervisionOptions | undefined,
 ): Promise<ResolvedFfmpegBinaries> => ({
-  ffmpeg: await resolveBinary('ffmpeg', resolver.bundledFfmpegPath(), probe),
-  ffprobe: await resolveBinary('ffprobe', resolver.bundledFfprobePath(), probe),
+  ffmpeg: await resolveBinary('ffmpeg', resolver.bundledFfmpegPath(), probe, options),
+  ffprobe: await resolveBinary('ffprobe', resolver.bundledFfprobePath(), probe, options),
 });
 
 export const framesDirectoryForVideo = (videoPath: string): string =>
@@ -507,9 +522,10 @@ const resolveBinary = async (
   systemCommand: 'ffmpeg' | 'ffprobe',
   bundledPath: string | null,
   probe: CommandProbe,
+  options: SupervisionOptions | undefined,
 ): Promise<ResolvedBinary> => {
   if (bundledPath !== null) return { path: bundledPath, source: 'bundled', available: true };
-  const system = await probe.run(systemCommand, ['-version']);
+  const system = await probe.run(systemCommand, ['-version'], options);
   if (system.ok) return { path: systemCommand, source: 'system', available: true };
   return { path: systemCommand, source: null, available: false };
 };
@@ -570,11 +586,11 @@ const decodeSource = async (
   source: DecodeFrameRgbInput,
   runtime: FfmpegRuntime,
   binaries: ResolvedFfmpegBinaries,
-  limits: ProcessLimits,
+  options: SupervisionOptions,
 ): Promise<Result<RgbFrame, AppError>> => {
-  const dimensions = await frameDimensions(source, runtime, binaries.ffprobe.path, limits);
+  const dimensions = await frameDimensions(source, runtime, binaries.ffprobe.path, options);
   if (!dimensions.ok) return dimensions;
-  const decoded = await decodeRawRgb(source, binaries.ffmpeg.path, limits);
+  const decoded = await decodeRawRgb(source, binaries.ffmpeg.path, options);
   if (!decoded.ok) return decoded;
   const expected = dimensions.value.width * dimensions.value.height * 3;
   if (decoded.value.length !== expected) {
@@ -587,11 +603,11 @@ const frameDimensions = async (
   input: DecodeFrameRgbInput,
   runtime: FfmpegRuntime,
   ffprobePath: string,
-  limits: ProcessLimits,
+  options: SupervisionOptions,
 ): Promise<Result<{ width: number; height: number }, AppError>> => {
-  if (input.kind === 'jpeg-buffer') return probeBufferDimensions(ffprobePath, input.jpegBuffer, limits);
+  if (input.kind === 'jpeg-buffer') return probeBufferDimensions(ffprobePath, input.jpegBuffer, options);
   const mediaPath = input.kind === 'image-path' ? input.imagePath : input.videoPath;
-  const metadata = await runtime.ffprobe(mediaPath, { limits });
+  const metadata = await runtime.ffprobe(mediaPath, options);
   if (!metadata.ok) return metadata;
   const stream = metadata.value.streams.find((candidate) =>
     candidate.codec_type === 'video' && typeof candidate.width === 'number' && typeof candidate.height === 'number');
@@ -604,7 +620,7 @@ const frameDimensions = async (
 const probeBufferDimensions = async (
   ffprobePath: string,
   jpegBuffer: Uint8Array,
-  limits: ProcessLimits,
+  options: SupervisionOptions,
 ): Promise<Result<{ width: number; height: number }, AppError>> => {
   const probed = await runProcess(
     ffprobePath,
@@ -616,7 +632,7 @@ const probeBufferDimensions = async (
       '-show_entries', 'stream=width,height',
       '-of', 'json',
     ],
-    { timeoutMs: limits.probeTimeoutMs, limits, input: jpegBuffer },
+    { ...options, timeoutMs: options.limits.probeTimeoutMs, input: jpegBuffer },
   );
   if (!probed.ok) return probed;
   try {
@@ -634,11 +650,11 @@ const probeBufferDimensions = async (
 const decodeRawRgb = (
   input: DecodeFrameRgbInput,
   ffmpegPath: string,
-  limits: ProcessLimits,
+  options: SupervisionOptions,
 ): Promise<Result<Uint8Array, AppError>> =>
   runProcess(ffmpegPath, decodeArgs(input), {
-    timeoutMs: limits.frameTimeoutMs,
-    limits,
+    ...options,
+    timeoutMs: options.limits.frameTimeoutMs,
     input: input.kind === 'jpeg-buffer' ? input.jpegBuffer : undefined,
   });
 
@@ -693,13 +709,14 @@ const gpsFromTags = (tagsValue: Record<string, string | number | null | undefine
 
 const runCommand = (
   command: FfmpegCommand,
-  options: FfprobeOptions & { label: string; timeoutMs: number; progressExtendsTimeout?: boolean },
+  options: SupervisionOptions & { label: string; timeoutMs: number; progressExtendsTimeout?: boolean },
 ): Promise<Result<void, AppError>> =>
   supervise({
     ...options,
     start: ({ settle, recordActivity }) => {
       let spawned = false;
       let pendingSignal: StopSignal | null = null;
+      let abandoned = false;
       let lastPosition: string | null = null;
       if (options.progressExtendsTimeout === true) {
         // a 'progress' listener would make fluent-ffmpeg start an ffprobe of its own that nothing supervises
@@ -714,6 +731,7 @@ const runCommand = (
         .on('start', () => {
           spawned = true;
           if (pendingSignal !== null) command.kill(pendingSignal);
+          if (abandoned) releaseChild(command.ffmpegProc);
         })
         .on('end', () => settle(ok(undefined)))
         .on('error', (error) => settle(mediaFailure(error, 'FFmpeg command failed')))
@@ -724,9 +742,20 @@ const runCommand = (
           if (spawned) command.kill(signal);
           else pendingSignal = signal;
         },
+        abandon: () => {
+          abandoned = true;
+          releaseChild(command.ffmpegProc);
+        },
       };
     },
   });
+
+const releaseChild = (child: ReleasableChild | undefined): void => {
+  child?.stdin?.destroy();
+  child?.stdout?.destroy();
+  child?.stderr?.destroy();
+  child?.unref();
+};
 
 const outputPosition = (statusLine: string): string | null =>
   /size=\s*\S+\s+time=\s*\S+/.exec(statusLine)?.[0] ?? null;
@@ -734,7 +763,7 @@ const outputPosition = (statusLine: string): string | null =>
 const runProcess = (
   command: string,
   args: readonly string[],
-  options: FfprobeOptions & { timeoutMs: number; input?: Uint8Array | undefined },
+  options: SupervisionOptions & { timeoutMs: number; input?: Uint8Array | undefined },
 ): Promise<Result<Uint8Array, AppError>> =>
   supervise({
     label: path.basename(command),
@@ -763,12 +792,7 @@ const runProcess = (
         kill: (signal) => {
           child.kill(signal);
         },
-        abandon: () => {
-          child.stdin.destroy();
-          child.stdout.destroy();
-          child.stderr.destroy();
-          child.unref();
-        },
+        abandon: () => releaseChild(child),
       };
     },
   });
@@ -776,7 +800,7 @@ const runProcess = (
 const probeWithFfprobe = async (
   ffprobePath: string,
   videoPath: string,
-  options: FfprobeOptions,
+  options: SupervisionOptions,
 ): Promise<Result<FfmpegMetadata, AppError>> => {
   const probed = await runProcess(
     ffprobePath,
@@ -801,6 +825,7 @@ const dependencyStatus = async (
   name: 'ffmpeg' | 'ffprobe',
   binary: ResolvedBinary,
   probe: CommandProbe,
+  options: SupervisionOptions,
 ): Promise<DependencyStatus> => {
   if (!binary.available) {
     return {
@@ -812,7 +837,7 @@ const dependencyStatus = async (
       installHint: `Install ${name} or reinstall dependencies for the bundled binary`,
     };
   }
-  const versionProbe = await probe.run(binary.path, ['-version']);
+  const versionProbe = await probe.run(binary.path, ['-version'], options);
   return {
     name,
     available: true,
@@ -907,11 +932,8 @@ export const anchoredNodeModulesPath = (
 };
 
 const childProcessCommandProbe: CommandProbe = {
-  run: async (command, args) => {
-    const result = await runProcess(command, args, {
-      timeoutMs: DEFAULT_PROCESS_LIMITS.versionTimeoutMs,
-      limits: DEFAULT_PROCESS_LIMITS,
-    });
+  run: async (command, args, options = { limits: DEFAULT_PROCESS_LIMITS }) => {
+    const result = await runProcess(command, args, { ...options, timeoutMs: options.limits.versionTimeoutMs });
     if (!result.ok) return result;
     return ok({ stdout: Buffer.from(result.value).toString('utf8') });
   },

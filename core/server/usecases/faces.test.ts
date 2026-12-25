@@ -1297,6 +1297,30 @@ describe('facesIndex single-file tolerance', () => {
   });
 });
 
+describe('facesIndex cancellation signal', () => {
+  it('reaches every face engine call that can start a media process', async () => {
+    const deps = buildDeps();
+    await enableFaces(deps);
+    await seedFolder(deps);
+    await seedFile(deps, 'fp-a', 'a.mp4');
+    const { signal } = new AbortController();
+    const calls = {
+      detect: vi.spyOn(deps.faceEngine, 'detect'),
+      align: vi.spyOn(deps.faceEngine, 'align'),
+      embed: vi.spyOn(deps.faceEngine, 'embed'),
+      writeCrop: vi.spyOn(deps.faceEngine, 'writeCrop'),
+    };
+
+    const result = await runFacesIndexPass(deps, { root: '/work/videos' }, events([], signal));
+
+    expect(result.ok).toBe(true);
+    for (const call of Object.values(calls)) {
+      expect(call).toHaveBeenCalled();
+      for (const args of call.mock.calls) expect([...args].at(-1)).toBe(signal);
+    }
+  });
+});
+
 describe('facesIndex seeded person keeps its detection-time crops', () => {
   it('keeps crop paths stable when a person is seeded from the pool', async () => {
     const deps = buildScriptableDeps();
@@ -1850,6 +1874,27 @@ describe('facesExemplars', () => {
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value[0]?.cropPath).toBe(currentCropPath);
+  });
+
+  it('stops as cancelled instead of counting the file as unavailable when a decode is cancelled', async () => {
+    const deps = buildDeps();
+    await enableFaces(deps);
+    await seedVideo(deps, 'fp-a', 'a.mp4');
+    await deps.globalCatalog.upsertPerson(personFixture({ personId: 'p1' }));
+    await deps.globalCatalog.upsertFaceObservation(observationFixture({ obsId: 'fp-a:face:1:1', fingerprint: 'fp-a', personId: 'p1', bbox: boxFixture, cropPath: null }));
+    const controller = new AbortController();
+    const signals: Array<AbortSignal | undefined> = [];
+    const faceEngine: FaceEnginePort = deps.faceEngine;
+    vi.spyOn(faceEngine, 'detect').mockImplementation((_input, signal) => {
+      signals.push(signal);
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffmpeg was cancelled') });
+    });
+
+    const result = await runFacesExemplarsPass(deps, { dryRun: false, limit: null }, events([], controller.signal));
+
+    expect(signals).toEqual([controller.signal]);
+    expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
   });
 
   it('never re-embeds and never re-indexes while filling crops', async () => {

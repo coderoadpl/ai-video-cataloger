@@ -1146,10 +1146,18 @@ export interface AlignedFaceCrop {
 
 export interface FaceEnginePort {
   load(): Promise<Result<void, AppError>>;
-  detect(frame: FaceFrameInput | string): Promise<Result<FaceDetection[], AppError>>;
-  align(frame: FaceFrameInput | string, detection: FaceDetection): Promise<Result<AlignedFaceCrop, AppError>>;
-  embed(alignedCrop: AlignedFaceCrop): Promise<Result<Float32Array, AppError>>;
-  writeCrop(alignedCrop: AlignedFaceCrop, outputPath: string): Promise<Result<void, AppError>>;
+  detect(frame: FaceFrameInput | string, signal?: AbortSignal | undefined): Promise<Result<FaceDetection[], AppError>>;
+  align(
+    frame: FaceFrameInput | string,
+    detection: FaceDetection,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<AlignedFaceCrop, AppError>>;
+  embed(alignedCrop: AlignedFaceCrop, signal?: AbortSignal | undefined): Promise<Result<Float32Array, AppError>>;
+  writeCrop(
+    alignedCrop: AlignedFaceCrop,
+    outputPath: string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<void, AppError>>;
   dispose(): Promise<Result<void, AppError>>;
   dependency(): Promise<Result<DependencyStatus, AppError>>;
 }
