@@ -1,4 +1,5 @@
 import { appError, type AppError, type Result } from '@core/domain/index.js';
+import { MediaStoppedError } from '@core/server/index.js';
 
 export interface ProcessLimits {
   versionTimeoutMs: number;
@@ -33,13 +34,15 @@ export interface SupervisionInput<T> {
   start(handle: { settle(result: Result<T, AppError>): void; recordActivity(): void }): SupervisedProcess;
 }
 
-export class ProcessStoppedError extends Error {
-  override readonly name = 'ProcessStoppedError';
-}
+export const processAborted = (label: string): Result<never, AppError> => stopped(`${label} was cancelled`, 'cancelled');
 
-export const isProcessStopped = (error: AppError): boolean => error.details instanceof ProcessStoppedError;
-
-export const processAborted = (label: string): Result<never, AppError> => stopped(`${label} was cancelled`);
+export const ignoringErrors = (action: () => void): void => {
+  try {
+    action();
+  } catch {
+    return;
+  }
+};
 
 export const supervise = <T>(input: SupervisionInput<T>): Promise<Result<T, AppError>> => {
   if (input.signal?.aborted === true) return Promise.resolve(processAborted(input.label));
@@ -65,16 +68,16 @@ export const supervise = <T>(input: SupervisionInput<T>): Promise<Result<T, AppE
       stopResult = result;
       schedule(() => {
         schedule(() => {
-          child?.abandon?.();
+          ignoringErrors(() => child?.abandon?.());
           settle(result);
         }, input.limits.killGraceMs);
-        child?.kill('SIGKILL');
+        ignoringErrors(() => child?.kill('SIGKILL'));
       }, input.limits.terminateGraceMs);
-      child?.kill('SIGTERM');
+      ignoringErrors(() => child?.kill('SIGTERM'));
     };
     const abort = (): void => stop(processAborted(input.label));
     const armTimeout = (): void => schedule(
-      () => stop(stopped(`${input.label} did not respond within ${String(input.timeoutMs / 1_000)} s and was stopped`)),
+      () => stop(stopped(`${input.label} did not respond within ${String(input.timeoutMs / 1_000)} s and was stopped`, 'timeout')),
       input.timeoutMs,
     );
     const recordActivity = (): void => {
@@ -94,7 +97,7 @@ export const supervise = <T>(input: SupervisionInput<T>): Promise<Result<T, AppE
   });
 };
 
-const stopped = (message: string): Result<never, AppError> => ({
+const stopped = (message: string, reason: MediaStoppedError['reason']): Result<never, AppError> => ({
   ok: false,
-  error: appError('processing_error', message, new ProcessStoppedError(message)),
+  error: appError('processing_error', message, new MediaStoppedError(message, reason)),
 });

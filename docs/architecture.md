@@ -319,20 +319,26 @@ an abort signal. On either stop the process gets SIGTERM, then SIGKILL after a
 grace period, and the call settles even if the process survives both. Audio
 extraction has no total limit, because its duration follows the recording's; it
 stops only when the output size and position ffmpeg reports have not changed for
-ten minutes. Cancelling a job aborts its running media process. The probe that
+ten minutes. The capability queries fluent-ffmpeg runs on its own before a
+command (`ffmpeg -encoders` and the like) are outside `supervise`: when one
+hangs, the call still ends on time, but that process is not killed.
+Cancelling a job aborts its running media process. The probe that
 indexes an already finished analysis is the exception: it ignores the cancel and
 relies on its time limit.
 
 Frame extraction reports what it could not extract. When some frames are
 missing, `extractFrames` returns `missingFrames` with a reason for each, the run
 continues with the rest, and `process` and the faces pass repeat their
-frame-extraction step event with a `warning`. A timeout or a cancel fails the
-extraction.
+frame-extraction step event with a `warning`. One frame that times out counts as
+missing; two timeouts in a row, or a cancel, fail the extraction.
 
 Thumbnails are written to a hidden temporary file next to the target, checked
 for content and then renamed over it, so an interrupted or failed write leaves
 the previous thumbnail untouched. An empty thumbnail file counts as missing
-everywhere the catalog checks for one, and the next pass regenerates it.
+wherever a thumbnail can be generated, and the next pass regenerates it.
+Collection and search pages that only list existing video thumbnails go by the
+directory listing or the catalog record, because a size check per video would
+break the file-system call budget for network drives.
 
 ### Grid thumbnails (~512, frame-first)
 

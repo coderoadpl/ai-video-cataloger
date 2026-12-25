@@ -31,7 +31,8 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - A hung ffmpeg or ffprobe process no longer blocks a run: every call has a time limit (audio extraction stops after ten minutes without progress), and cancelling a job also stops the media process it is waiting for, with SIGTERM and then SIGKILL.
 - Interrupted thumbnail writes no longer leave a broken file that counts as finished: thumbnails are written to a temporary file and renamed into place, and empty thumbnails left by earlier versions are regenerated.
-- `process` and `faces index` report frames that could not be extracted, as a `warning` on the `extracting_frames` and `faces_extracting_frames` events, instead of dropping them silently.
+- `process` and `faces index` report frames that could not be extracted, as a `warning` on the `extracting_frames` and `faces_extracting_frames` events, instead of dropping them silently. One frame that times out is reported this way; two in a row fail the file.
+- Cancelling a drive run no longer counts the file it was processing as failed, and cancelling photo previews stops at the current photo instead of finishing the batch and reporting success.
 - An ffmpeg process that closes its input early now fails that one operation instead of crashing the app with an unhandled `EPIPE`.
 - Large photo libraries respond faster: filtering the Collection by folder or tag, listing folder facets and opening the photo folder list no longer re-check every photo per folder, tag or scan root; results are unchanged.
 - `electron-builder.config.js` pins `dmg.artifactName` to `AI-Video-Cataloger-${arch}.dmg` so release DMG uploads keep the stable download filename expected by the website and in-app update checker.

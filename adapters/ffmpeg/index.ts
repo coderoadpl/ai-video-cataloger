@@ -14,6 +14,7 @@ import {
   type AppError,
   type Result,
 } from '@core/domain/index.js';
+import { mediaStopReason } from '@core/server/index.js';
 import type {
   DependencyStatus,
   ExtractAudioInput,
@@ -30,7 +31,7 @@ import type {
 
 import {
   DEFAULT_PROCESS_LIMITS,
-  isProcessStopped,
+  ignoringErrors,
   processAborted,
   supervise,
   type ProcessLimits,
@@ -46,7 +47,7 @@ const ffprobeDimensionsSchema = z.object({
   })),
 });
 const finiteOrNull = (value: number): number | null => (Number.isFinite(value) ? value : null);
-const ffprobeTagsSchema = z.record(z.string(), z.string());
+const ffprobeTagsSchema = z.record(z.string(), z.union([z.string(), z.number()]).nullable());
 const ffprobeMetadataSchema = z.object({
   format: z.object({
     duration: z.string().transform((value) => finiteOrNull(Number.parseFloat(value))).optional(),
@@ -57,7 +58,7 @@ const ffprobeMetadataSchema = z.object({
     width: z.number().optional(),
     height: z.number().optional(),
     tags: ffprobeTagsSchema.optional(),
-    side_data_list: z.array(z.object({ rotation: z.number().optional() })).optional(),
+    side_data_list: z.array(z.object({ rotation: z.union([z.string(), z.number()]).nullish() })).optional(),
   })).default([]),
 });
 const configuredRuntimes = new WeakMap<FfmpegRuntime, string>();
@@ -72,7 +73,7 @@ export interface FfmpegMetadata {
     width?: number | undefined;
     height?: number | undefined;
     tags?: Record<string, string | number | null | undefined> | undefined;
-    side_data_list?: Array<{ rotation?: number | undefined }> | undefined;
+    side_data_list?: Array<{ rotation?: string | number | null | undefined }> | undefined;
   }>;
 }
 
@@ -203,6 +204,7 @@ export class FfmpegMediaAdapter implements MediaPort {
       const framePaths: string[] = [];
       const missingFrames: MissingFrame[] = [];
       let firstCommandError: AppError | null = null;
+      let previousTimedOut = false;
       for (let index = 1; index <= input.frameCount; index += 1) {
         const timestamp = duration.value * (index / (input.frameCount + 1));
         const framePath = frameOutputPath(input.outputDirectory, index);
@@ -215,11 +217,15 @@ export class FfmpegMediaAdapter implements MediaPort {
           input.signal,
         );
         if (!extracted.ok) {
-          if (isProcessStopped(extracted.error)) return extracted;
+          ignoringErrors(() => rmSync(framePath, { force: true }));
+          const stopReason = mediaStopReason(extracted.error);
+          if (stopReason === 'cancelled' || (stopReason === 'timeout' && previousTimedOut)) return extracted;
+          previousTimedOut = stopReason === 'timeout';
           firstCommandError ??= extracted.error;
           missingFrames.push({ frame: index, reason: extracted.error.message });
           continue;
         }
+        previousTimedOut = false;
         if (hasContent(framePath)) framePaths.push(framePath);
         else missingFrames.push({ frame: index, reason: `FFmpeg wrote no picture at ${timestamp.toFixed(3)} s` });
       }
@@ -269,21 +275,33 @@ export class FfmpegMediaAdapter implements MediaPort {
   }
 
   thumbnail(input: ThumbnailInput): Promise<Result<ThumbnailGeneration, AppError>> {
-    return new Promise((resolve) => {
-      const queue = input.priority === 'foreground'
-        ? this.foregroundThumbnails
-        : this.backgroundThumbnails;
-      queue.push({ job: { kind: 'video', input }, resolve });
-      this.drainThumbnails();
-    });
+    return this.enqueueThumbnail({ kind: 'video', input });
   }
 
   thumbnailFromFrame(input: ThumbnailFromFrameInput): Promise<Result<ThumbnailGeneration, AppError>> {
+    return this.enqueueThumbnail({ kind: 'frame', input });
+  }
+
+  private enqueueThumbnail(job: ThumbnailJob): Promise<Result<ThumbnailGeneration, AppError>> {
+    const { priority, signal } = job.input;
+    if (signal?.aborted === true) return Promise.resolve(processAborted('Thumbnail generation'));
     return new Promise((resolve) => {
-      const queue = input.priority === 'foreground'
-        ? this.foregroundThumbnails
-        : this.backgroundThumbnails;
-      queue.push({ job: { kind: 'frame', input }, resolve });
+      const queue = priority === 'foreground' ? this.foregroundThumbnails : this.backgroundThumbnails;
+      const leaveQueue = (): void => {
+        const position = queue.indexOf(task);
+        if (position === -1) return;
+        queue.splice(position, 1);
+        resolve(processAborted('Thumbnail generation'));
+      };
+      const task: ThumbnailTask = {
+        job,
+        resolve: (result) => {
+          signal?.removeEventListener('abort', leaveQueue);
+          resolve(result);
+        },
+      };
+      signal?.addEventListener('abort', leaveQueue, { once: true });
+      queue.push(task);
       this.drainThumbnails();
     });
   }
@@ -323,7 +341,6 @@ export class FfmpegMediaAdapter implements MediaPort {
     input: ThumbnailInput | ThumbnailFromFrameInput,
     openSource: () => Promise<Result<FfmpegCommand, AppError>>,
   ): Promise<Result<ThumbnailGeneration, AppError>> {
-    if (input.signal?.aborted === true) return processAborted('Thumbnail generation');
     const configured = await this.configure();
     if (!configured.ok) return configured;
     if (!input.force && hasContent(input.thumbnailPath)) {
@@ -352,7 +369,7 @@ export class FfmpegMediaAdapter implements MediaPort {
     } catch (cause) {
       return mediaFailure(cause, 'Failed to generate thumbnail');
     } finally {
-      rmSync(stagedPath, { force: true });
+      ignoringErrors(() => rmSync(stagedPath, { force: true }));
     }
   }
 
@@ -532,9 +549,11 @@ const videoDimensionsFromMetadata = (metadata: FfmpegMetadata): {
 const rotationFromStream = (stream: FfmpegMetadata['streams'][number]): number | null => {
   const tagged = numericMetadataValue(stream.tags?.rotate);
   if (tagged !== null) return normalizeRotation(tagged);
-  const displayMatrix = stream.side_data_list?.find((item) => item.rotation !== undefined)?.rotation;
+  const displayMatrix = (stream.side_data_list ?? [])
+    .map((item) => numericMetadataValue(item.rotation))
+    .find((value) => value !== null) ?? null;
   // ffprobe reports the display matrix counter-clockwise, the legacy rotate tag clockwise
-  return displayMatrix === undefined ? null : normalizeRotation(360 - displayMatrix);
+  return displayMatrix === null ? null : normalizeRotation(360 - displayMatrix);
 };
 
 const numericMetadataValue = (value: string | number | null | undefined): number | null => {

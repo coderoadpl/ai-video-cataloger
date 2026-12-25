@@ -27,7 +27,7 @@ import {
   type FfmpegMetadata,
   type FfmpegRuntime,
 } from './index.js';
-import { DEFAULT_PROCESS_LIMITS, type ProcessLimits } from './supervise.js';
+import { DEFAULT_PROCESS_LIMITS, supervise, type ProcessLimits } from './supervise.js';
 
 const tempRoots: string[] = [];
 
@@ -416,11 +416,115 @@ describe('FfmpegMediaAdapter', () => {
       ok: false,
       error: { code: 'processing_error', message: 'FFmpeg did not respond within 0.02 s and was stopped' },
     });
-    expect(runtime.commands).toHaveLength(1);
-    expect(runtime.commands[0]?.operations.filter((operation) => operation.name === 'kill')).toEqual([
-      { name: 'kill', value: 'SIGTERM' },
-      { name: 'kill', value: 'SIGKILL' },
-    ]);
+    expect(runtime.commands).toHaveLength(2);
+    for (const command of runtime.commands) {
+      expect(command.operations.filter((operation) => operation.name === 'kill')).toEqual([
+        { name: 'kill', value: 'SIGTERM' },
+        { name: 'kill', value: 'SIGKILL' },
+      ]);
+    }
+  });
+
+  it('reports a single timed-out frame as missing, removes its partial file and keeps the rest', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
+    const outputDirectory = path.join(root, 'frames');
+    const frame = (index: number): string => frameOutputPath(outputDirectory, index);
+    runtime.hangingOutputs.add(frame(1)).add(frame(3));
+    const adapter = adapterWithFakeRuntime(runtime, { frameTimeoutMs: 100 });
+
+    const result = await adapter.extractFrames({ videoPath: path.join(root, 'clip.mp4'), outputDirectory, frameCount: 4 });
+
+    const reason = 'FFmpeg did not respond within 0.1 s and was stopped';
+    expect(result).toEqual(ok({
+      framePaths: [frame(2), frame(4)],
+      missingFrames: [{ frame: 1, reason }, { frame: 3, reason }],
+    }));
+    expect(readdirSync(outputDirectory).sort()).toEqual(['frame-002.jpg', 'frame-004.jpg']);
+  });
+
+  it('fails the extraction after two timed-out frames in a row', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.writesOutputs = true;
+    const outputDirectory = path.join(root, 'frames');
+    runtime.hangingOutputs.add(frameOutputPath(outputDirectory, 2)).add(frameOutputPath(outputDirectory, 3));
+    const adapter = adapterWithFakeRuntime(runtime, { frameTimeoutMs: 100 });
+
+    const result = await adapter.extractFrames({ videoPath: path.join(root, 'clip.mp4'), outputDirectory, frameCount: 6 });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 0.1 s and was stopped' } });
+    expect(runtime.commands).toHaveLength(3);
+  });
+
+  it('releases a queued thumbnail as soon as it is cancelled, without waiting for a slot', async () => {
+    const root = await tempRoot();
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const request = (name: string, signal?: AbortSignal): Parameters<FfmpegMediaAdapter['thumbnail']>[0] => ({
+      videoPath: path.join(root, `${name}.mp4`),
+      thumbnailPath: path.join(root, `${name}.jpg`),
+      seekPercent: 0.25,
+      width: 128,
+      height: 72,
+      force: true,
+      signal,
+    });
+    const running = Array.from({ length: THUMBNAIL_CONCURRENCY }, (_value, index) => adapter.thumbnail(request(`running-${String(index)}`)));
+    await expect.poll(() => runtime.commands.length).toBe(THUMBNAIL_CONCURRENCY);
+    const controller = new AbortController();
+    const queued = adapter.thumbnail(request('queued', controller.signal));
+    const next = adapter.thumbnail(request('next'));
+
+    controller.abort();
+    const cancelled = await Promise.race([queued, new Promise((resolve) => setTimeout(() => resolve('still queued'), 500))]);
+
+    expect(cancelled).toMatchObject({ ok: false, error: { message: 'Thumbnail generation was cancelled' } });
+    runtime.commands[0]?.complete();
+    await expect.poll(() => runtime.commands.length).toBe(THUMBNAIL_CONCURRENCY + 1);
+    expect(runtime.commands[THUMBNAIL_CONCURRENCY]?.videoPath).toBe(path.join(root, 'next.mp4'));
+    for (const command of runtime.commands.slice(1)) command.complete();
+    await Promise.all([...running, next]);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the original failure when the temporary thumbnail cannot be removed', async () => {
+    const root = await tempRoot();
+    const thumbnailsDirectory = path.join(root, 'thumbnails');
+    const runtime = new FakeFfmpegRuntime();
+    runtime.autoComplete = false;
+    runtime.writesOutputs = true;
+    const adapter = adapterWithFakeRuntime(runtime);
+    const generation = adapter.thumbnailFromFrame({
+      framePath: path.join(root, 'frame-001.jpg'),
+      thumbnailPath: path.join(thumbnailsDirectory, 'clip.jpg'),
+      width: 128,
+      height: 72,
+      force: true,
+    });
+    await expect.poll(() => runtime.commands.length).toBe(1);
+
+    chmodSync(thumbnailsDirectory, 0o500);
+    runtime.commands[0]?.fail(new Error('drive went away'));
+    const result = await generation.finally(() => chmodSync(thumbnailsDirectory, 0o700));
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'drive went away' } });
+  });
+
+  it('settles a stopped process even when killing and abandoning it throw', async () => {
+    const refuse = (): never => {
+      throw new Error('kill EPERM');
+    };
+
+    const result = await supervise({
+      label: 'FFmpeg',
+      timeoutMs: 10,
+      limits: { ...DEFAULT_PROCESS_LIMITS, terminateGraceMs: 10, killGraceMs: 10 },
+      start: () => ({ kill: refuse, abandon: refuse }),
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'FFmpeg did not respond within 0.01 s and was stopped' } });
   });
 
   it('lets a long audio extraction run while its output grows, and stops it once the status only repeats', async () => {
@@ -1160,6 +1264,47 @@ describe.skipIf(process.platform === 'win32')('FfmpegMediaAdapter with misbehavi
     expect(existsSync(probeLogPath)).toBe(false);
   }, scaledTimeout(15_000));
 
+  it.skipIf(!canRunRealBinaries)('starts no ffprobe of its own while extracting frames from a clip of known length', async () => {
+    const root = await tempRoot();
+    const clip = path.join(root, 'clip.mp4');
+    synthesizeVideo(clip, '64x36');
+    const probeLogPath = path.join(root, 'probes');
+    const ffprobe = script(root, 'ffprobe', `echo "$*" >> '${probeLogPath}'\nexec '${realBinaries.ffprobe.path}' "$@"`);
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: { bundledFfmpegPath: () => realBinaries.ffmpeg.path, bundledFfprobePath: () => ffprobe },
+    });
+
+    const extracted = await adapter.extractFrames({
+      videoPath: clip,
+      outputDirectory: path.join(root, 'frames'),
+      frameCount: 3,
+      durationSeconds: 2,
+    });
+    const requested = await adapter.probe({ videoPath: clip });
+
+    expect(extracted.ok && extracted.value.framePaths.length).toBe(3);
+    expect(requested.ok).toBe(true);
+    expect(readFileSync(probeLogPath, 'utf8').trim().split('\n')).toHaveLength(1);
+  }, scaledTimeout(30_000));
+
+  it.each([
+    { rotation: '"-90"', expected: 90 },
+    { rotation: 'null', expected: null },
+  ])('accepts ffprobe output that reports the rotation as $rotation', async ({ rotation, expected }) => {
+    const root = await tempRoot();
+    const metadata = `{"format":{"duration":"2.0"},"streams":[{"codec_type":"video","width":64,"height":36,"side_data_list":[{"rotation":${rotation}}]}]}`;
+    const adapter = new FfmpegMediaAdapter({
+      binaryResolver: {
+        bundledFfmpegPath: () => '/usr/bin/false',
+        bundledFfprobePath: () => script(root, 'ffprobe', `echo '${metadata}'`),
+      },
+    });
+
+    const result = await adapter.probe({ videoPath: path.join(root, 'clip.mp4') });
+
+    expect(result).toMatchObject({ ok: true, value: { duration: 2, width: 64, height: 36, rotation: expected } });
+  });
+
   it('survives a child that closes stdin before reading its input', async () => {
     const root = await tempRoot();
     const ffmpeg = script(root, 'ffmpeg', 'exec 0<&-\necho rejected >&2\nexit 1');
@@ -1278,6 +1423,7 @@ class FakeFfmpegRuntime implements FfmpegRuntime {
   writesOutputs = false;
   readonly suppressedOutputs = new Set<string>();
   readonly failedOutputs = new Set<string>();
+  readonly hangingOutputs = new Set<string>();
 
   setFfmpegPath(ffmpegPath: string): void {
     const last = this.configurations[this.configurations.length - 1];
@@ -1350,7 +1496,7 @@ class FakeFfmpegCommand implements FfmpegCommand {
 
   constructor(
     readonly videoPath: string,
-    private readonly behaviour: Pick<FakeFfmpegRuntime, 'autoComplete' | 'autoStart' | 'diesOnKill' | 'failedOutputs'>,
+    private readonly behaviour: Pick<FakeFfmpegRuntime, 'autoComplete' | 'autoStart' | 'diesOnKill' | 'failedOutputs' | 'hangingOutputs'>,
     private readonly onStart: () => void,
     private readonly onFinish: () => void,
     private readonly onWriteOutput: (outputPath: string) => void,
@@ -1432,6 +1578,7 @@ class FakeFfmpegCommand implements FfmpegCommand {
       return;
     }
     if (output !== undefined) this.onWriteOutput(output.value);
+    if (output !== undefined && this.behaviour.hangingOutputs.has(output.value)) return;
     if (this.behaviour.autoComplete) this.complete();
   }
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { appError } from '@core/domain/index.js';
 import { GRID_THUMBNAIL_GENERATION_VERSION, ensureGridThumbnail, generateGridThumbnail, generateThumbnail, stagedFrameCandidates } from './thumbnail.js';
+import { MediaStoppedError } from '../ports.js';
 import { InMemoryFileSystem, InMemoryGlobalCatalogStore, InMemoryMedia } from '../../../test/server/usecases/test-fakes.js';
 
 describe('generateThumbnail', () => {
@@ -314,6 +315,27 @@ describe('generateGridThumbnail', () => {
       ok: true,
       value: false,
     });
+  });
+
+  it('keeps the existing grid thumb and returns the error when probing every source times out', async () => {
+    const fs = new InMemoryFileSystem('/work');
+    const media = new InMemoryMedia();
+    const gridThumbnailPath = '/work/.ai-video-cataloger/thumbnails/ph.grid.jpg';
+    fs.addFile('/work/proxy.jpg');
+    fs.addFile(gridThumbnailPath, { size: 1 });
+    const message = 'ffprobe did not respond within 60 s and was stopped';
+    vi.spyOn(media, 'probe').mockResolvedValue({
+      ok: false,
+      error: appError('processing_error', message, new MediaStoppedError(message, 'timeout')),
+    });
+
+    const result = await generateGridThumbnail(
+      { fs, media },
+      { candidates: [{ kind: 'proxy', path: '/work/proxy.jpg' }], gridThumbnailPath, force: true },
+    );
+
+    expect(result).toMatchObject({ ok: false, error: { message } });
+    expect(await fs.exists(gridThumbnailPath)).toEqual({ ok: true, value: true });
   });
 
   it.each([

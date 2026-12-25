@@ -1052,6 +1052,17 @@ export interface MediaProbe {
   createdAtUtc: string | null;
 }
 
+export class MediaStoppedError extends Error {
+  override readonly name = 'MediaStoppedError';
+
+  constructor(message: string, readonly reason: 'cancelled' | 'timeout') {
+    super(message);
+  }
+}
+
+export const mediaStopReason = (error: AppError): MediaStoppedError['reason'] | null =>
+  error.details instanceof MediaStoppedError ? error.details.reason : null;
+
 export interface MediaProbeInput {
   videoPath: string;
   signal?: AbortSignal | undefined;

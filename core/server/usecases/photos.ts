@@ -291,6 +291,9 @@ export const runPhotoScan = async (
 
 const isAborted = (progress: JobExecutionContext | undefined): boolean => progress?.signal.aborted === true;
 
+const cancelledPass = (): Result<never, AppError> =>
+  ({ ok: false, error: appError('processing_error', JOB_CANCELLED_ERROR_MESSAGE) });
+
 const runChainedProxiesPass = async (
   deps: PhotosDeps,
   root: string,
@@ -683,6 +686,7 @@ export const runPhotoProxiesPass = async (
       let cursor = 0;
       const runWorker = async (): Promise<Result<void, AppError>> => {
         for (;;) {
+          if (isAborted(progress)) return cancelledPass();
           const index = cursor;
           cursor += 1;
           if (index >= batch.length) return ok(undefined);
@@ -790,6 +794,7 @@ const processProxyCandidate = async (
       priority: 'background',
       signal: progress?.signal,
     });
+    if (isAborted(progress)) return cancelledPass();
     if (!grid.ok) counters.gridFailed += 1;
     return ok(undefined);
   }
@@ -896,9 +901,7 @@ export const runPhotoGridThumbsPass = async (
       priority: 'background',
       signal: progress?.signal,
     });
-    if (isAborted(progress)) {
-      return { ok: false, error: appError('processing_error', JOB_CANCELLED_ERROR_MESSAGE) };
-    }
+    if (isAborted(progress)) return cancelledPass();
     if (!grid.ok) {
       failed += 1;
       await report(progress, 'photo-grid-thumb-failed', { fingerprint, code: grid.error.code });

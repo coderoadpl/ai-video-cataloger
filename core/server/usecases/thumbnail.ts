@@ -1,6 +1,6 @@
 import { appError, ok, type AppError, type Result } from '@core/domain/index.js';
 
-import type { FileSystemPort, GlobalCatalogStore, MediaPort, ThumbnailGeneration } from '../ports.js';
+import { mediaStopReason, type FileSystemPort, type GlobalCatalogStore, type MediaPort, type ThumbnailGeneration } from '../ports.js';
 import { FRAME_FILE_NAME_PATTERN } from './artifact-store.js';
 import { isNonEmptyFile, isSupportedVideoExtension, artifactPaths, thumbnailArtifactPath, GRID_THUMBNAIL_EDGE } from './shared.js';
 import { discoverArtifactRootForWrite } from './artifact-root.js';
@@ -223,13 +223,17 @@ const selectGridThumbnailSource = async (
   signal: AbortSignal | undefined,
 ): Promise<Result<GridThumbnailSelection | null, AppError>> => {
   let best: GridThumbnailSelection | null = null;
+  let stoppedProbe: Result<never, AppError> | null = null;
   for (const candidate of candidates) {
     const exists = await deps.fs.exists(candidate.path);
     if (!exists.ok) return exists;
     if (!exists.value) continue;
     const probe = await deps.media.probe({ videoPath: candidate.path, signal });
     if (signal?.aborted === true && !probe.ok) return probe;
-    if (!probe.ok) continue;
+    if (!probe.ok) {
+      if (mediaStopReason(probe.error) !== null) stoppedProbe ??= probe;
+      continue;
+    }
     const { width, height } = probe.value;
     const edge = width === null || height === null
       ? GRID_THUMBNAIL_EDGE
@@ -237,7 +241,7 @@ const selectGridThumbnailSource = async (
     if (edge === GRID_THUMBNAIL_EDGE) return ok({ candidate, edge });
     if (best === null || edge > best.edge) best = { candidate, edge };
   }
-  return ok(best);
+  return best === null && stoppedProbe !== null ? stoppedProbe : ok(best);
 };
 
 export const generateGridThumbnail = async (
