@@ -12,6 +12,7 @@ public enum SyntheticActivity {
                 UPDATE files SET hidden_at = 1
                 WHERE fingerprint = (SELECT fingerprint FROM files WHERE hidden_at IS NULL LIMIT 1)
                 """)
+            guard videos.changedRows > 0 else { break }
             commits += 1
             if commits % 4 == 0 { try photos.execute("UPDATE photos SET size = size + 1 WHERE rowid = 1") }
             try await Task.sleep(for: interval)

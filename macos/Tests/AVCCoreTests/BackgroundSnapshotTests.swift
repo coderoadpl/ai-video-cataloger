@@ -42,6 +42,14 @@ struct BackgroundSnapshotTests {
         #expect(source.published.generation == 2)
     }
 
+    @Test func syntheticWriterCountsOnlyTheVideosItHid() async throws {
+        let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion)
+        try await source.open()
+        let visible = try CatalogConnection(source: source).current().reader.count(Self.visible)
+        let commits = try await SyntheticActivity.hideVideos(in: fixture.home, every: .milliseconds(1), for: .seconds(2))
+        #expect(commits == visible)
+    }
+
     @Test func busySourceKeepsTheSnapshotAndRecovers() async throws {
         let isBusy = Mutex(false)
         let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion) { source, destination in

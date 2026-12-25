@@ -30,6 +30,8 @@ final class SQLiteWriter {
         sqlite3_close_v2(handle)
     }
 
+    var changedRows: Int { Int(sqlite3_changes(handle)) }
+
     func execute(_ sql: String) throws {
         guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else { throw failure(sql) }
     }

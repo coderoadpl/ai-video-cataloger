@@ -43,7 +43,7 @@ struct BenchCommand {
                 try await report($0, iterations: max(1, iterations), isDisposable: true, only: option("--only"))
             }
         case "live":
-            let seconds = option("--seconds").flatMap(Int.init) ?? 30
+            let seconds = max(1, option("--seconds").flatMap(Int.init) ?? 30)
             if let home { return try await LiveBenchmark(home: home, seconds: seconds).run() }
             try await withTemporaryCatalog { try await LiveBenchmark(home: $0, seconds: seconds).run() }
         case "write":
