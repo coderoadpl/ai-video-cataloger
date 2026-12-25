@@ -37,7 +37,7 @@ Keys in the grid:
 | Return | Open or close the preview |
 | Esc | Close the preview, then clear a selection of several files, then the search, then the selection |
 | ⌘F | Search |
-| ⌘R | Reload the catalog |
+| ⌘R | Read the latest changes now, keeping the current view |
 
 ⌘-click in the sidebar combines filters. Every active filter is a chip above the
 grid with its own count; click it to remove the filter, or Reset to remove all.
@@ -68,6 +68,18 @@ contains that text.
 | First | A newly opened library, files in the page cache |
 | Uncached | The same library, with the results kept in memory dropped before each run |
 | Warm | Repeated on the same library, as in the app |
+
+To measure an open library while a second process commits to its catalog:
+
+```sh
+swift run -c release avc-bench live
+```
+
+This seeds the same kind of temporary catalog, commits every 250 ms for 30
+seconds and queries the first page every 100 ms. It reports the snapshots built,
+the query latency, the processor time and how long after the last commit the
+library showed it. It changes the catalog, so it refuses a `--home`
+that holds anything but a synthetic one.
 
 To time Electron's own queries on the same data, seed a large catalog and run
 from the repository root:

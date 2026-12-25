@@ -14,6 +14,7 @@ extension LibraryModel {
 
     func selectAll() async {
         guard let library else { return }
+        defer { updateNotices(from: library) }
         let requested = query
         do {
             let all = try await library.identifiers(matching: requested)
@@ -29,6 +30,7 @@ extension LibraryModel {
             totals = nil
             return
         }
+        defer { updateNotices(from: library) }
         do {
             let loaded = try await library.totals(of: Array(picked.ids))
             if !Task.isCancelled { totals = loaded }
@@ -39,6 +41,7 @@ extension LibraryModel {
 
     func revealSelection() async {
         guard let library else { return }
+        defer { updateNotices(from: library) }
         let requested = picked
         do {
             let files = try await library.originals(of: Array(requested.ids))

@@ -17,7 +17,7 @@ struct NativeCatalogApp: App {
             SidebarCommands()
             InspectorCommands()
             CommandGroup(after: .toolbar) {
-                Button(model.text("Reload Catalog")) { Task { await model.open() } }
+                Button(model.text("Reload Catalog")) { Task { await model.reload() } }
                     .keyboardShortcut("r")
             }
         }

@@ -54,12 +54,14 @@ would add a dependency without removing work.
 | Situation | Behaviour |
 |---|---|
 | Any catalog, open elsewhere or closed | Read from a private clone, never from the source. See below. |
-| Source changes while it is being cloned | Up to three attempts. After that, `sourceKeepsChanging` on first open; a library that is already open keeps its previous snapshot and tries again. |
+| Source changes while it is being cloned | Up to three attempts. After that, `sourceKeepsChanging` on first open; a library that is already open keeps its previous snapshot, says so and tries again. |
 | `-wal` is a link to nothing, or to something other than a file | Handled as a source that keeps changing, because reading without the log would hide commits. |
 | Clone fails its integrity check, or SQLite reports it as corrupt or not a database | `snapshotDamaged`; the clone is removed. Other SQLite errors and cancellation are reported as they are. |
 | Schema older than supported | `migrationRequired`: the user is asked to open Electron or run the CLI once. The native app never migrates. |
 | Schema newer than supported | `snapshotIncompatible`, the same meaning as in [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md). |
-| `photos.db` missing | Video-only library. |
+| `photos.db` missing, at launch or later | Video-only library. Photos appear once the file does. |
+| `photos.db` cannot be opened, or a photo query fails | Video-only library with a notice that names the reason; the notice goes away once that query works again. Only `catalog.db` can keep the library from opening. |
+| Refresh fails after the library has opened | The last good snapshot keeps answering, and a notice names the reason until a refresh succeeds. |
 | Catalog replaced by a restore | Detected by its signature and cloned again. |
 
 **Private clones.** A read-only SQLite connection still writes to the catalog
@@ -86,23 +88,41 @@ next launch.
 On APFS a clone is copy-on-write and takes no extra space. If the temporary
 directory is on another volume or file system, it is a full copy. The check reads
 the whole database: opening a 930 MB catalog to the first page takes about 0.9 s,
-nearly all of it in the check of the largest full-text index, and a large library
-pays that again after each change made by another process. Electron opens the
+nearly all of it in the check of the largest full-text index. A large library
+pays that again for each new snapshot, in the background. Electron opens the
 catalog without a check, so its repeated openings are faster.
 
 Supported versions are `catalog.db` 19 and `photos.db` 7. A test compares them
 with the exported TypeScript schema, so a schema bump there has to be followed by
 a re-export here.
 
-**Live updates.** The app compares the source signature every two seconds and
-before each query, and reads from a new clone when another process commits.
+**Live updates.** Each database has a `CatalogSource` that publishes one
+snapshot. Queries only read the published snapshot; they never compare
+signatures, copy or check anything. The app asks both sources to refresh every
+two seconds, and a source decides on its own queue whether a new clone is due:
+
+- A changed database is cloned once its signature is the same in two checks in a
+  row, or ten seconds after the first change if it never settles. A burst of
+  commits therefore costs one clone.
+- The clone, its integrity check and its schema check finish before the snapshot
+  is published. The next query on each connection switches to it.
+- After a failure the source waits 4 s, then twice as long each time up to 60 s.
+  An unsupported schema is not copied again until the file changes. Neither is a
+  damaged database, once a second copy of the same version has confirmed the
+  damage: a single damaged copy can come from a healthy source. Reload Catalog
+  and Try Again refresh at once and keep the current view.
+- Periodic work, including the copy and the checks, runs at utility priority. The
+  first opening, Reload Catalog and Try Again are user-initiated.
+
+The price is freshness: a change appears a few seconds after it was committed,
+and later while another process keeps writing.
 
 ## Query speed
 
 - **Filters start from the smaller side.** A folder, tag, person or search first
   yields its set of files. Up to 2,000 rows are then sorted in memory; larger
   sets are read in index order and tested row by row.
-- **Results are kept until the next commit.** Facets and total counts belong to
+- **Results are kept until the next snapshot.** Facets and total counts belong to
   one clone and are dropped with it, so they cannot describe older data. Video
   and photo facets are computed in parallel and merged once.
 - **Pages use keyset cursors**, so the hundredth page costs as much as the first.

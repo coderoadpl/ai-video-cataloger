@@ -43,12 +43,22 @@ struct SelectionWindowTests {
 
         try app.press(53, "\u{1B}")
         #expect(model.picked.ids.isEmpty)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        try app.click(points[1], modifiers: .command, clicks: 2)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        #expect(!model.isPreviewing)
         try app.click(points[1], clicks: 2)
         try await app.waitUntil("a double click opens the preview") { model.isPreviewing }
     }
 
     @Test func aClusterThatCannotSplitListsItsFiles() async throws {
-        let app = try await HostedApp(prepare: { home in
+        let scratch = try ScratchDirectory()
+        defer { withExtendedLifetime(scratch) {} }
+        let store = try SavedStateStore(in: scratch)
+        var state = SavedState()
+        state.showsInspector = false
+        store.save(state)
+        let app = try await HostedApp(store: store, prepare: { home in
             try Originals.execute([("files", home.catalogDatabase), ("photos", home.photosDatabase)].map { table, database in
                 (database, "UPDATE \(table) SET gps_lat = 50.0614, gps_lon = 19.9366 WHERE gps_lat IS NOT NULL")
             })
@@ -56,14 +66,14 @@ struct SelectionWindowTests {
         defer { app.close() }
         let model = app.model
         let popover = { NSApp.windows.first { $0 !== app.window && $0.isVisible && $0.parent === app.window } }
-        model.showsInspector = false
         model.show(.map)
-        try await app.waitUntil("map totals load") { model.mapTotals != nil }
-        try await Task.sleep(for: .milliseconds(500))
+        let area = try #require(app.window.contentView).bounds.size
+        let cluster = CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2)
+        let besideItsCount = CGPoint(x: cluster.x, y: cluster.y - 10)
+        try await app.waitUntil("the cluster is drawn") { app.color(at: besideItsCount).map { $0.saturationComponent > 0.3 } == true }
         #expect(popover() == nil)
 
-        let area = try #require(app.window.contentView).bounds.size
-        try app.click(CGPoint(x: (Self.gridLeft + area.width) / 2, y: (Self.toolbarHeight + area.height) / 2))
+        try app.click(cluster)
         try await app.waitUntil("the list of files opens") { popover() != nil }
         #expect(model.selection == nil)
         let list = try #require(popover())
