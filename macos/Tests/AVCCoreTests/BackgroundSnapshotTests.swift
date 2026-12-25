@@ -50,6 +50,46 @@ struct BackgroundSnapshotTests {
         #expect(commits == visible)
     }
 
+    @Test(arguments: [
+        ("catalog.db", "UPDATE folders SET current_path = '/elsewhere/album' WHERE rowid = 1"),
+        ("photos.db", "UPDATE photo_folders SET current_path = '/elsewhere/roll' WHERE rowid = 1"),
+        ("catalog.db", "DELETE FROM folders"),
+        ("photos.db", "UPDATE schema_meta SET version = 1"),
+    ])
+    func syntheticWriterRefusesAnyOtherCatalog(database: String, change: String) async throws {
+        try CatalogWriter(path: "\(fixture.home.root)/\(database)").execute(change)
+        let before = try fixture.footprint()
+        await #expect(throws: (any Error).self) {
+            _ = try await SyntheticActivity.hideVideos(in: fixture.home, every: .milliseconds(1), for: .seconds(2))
+        }
+        #expect(try fixture.footprint() == before)
+    }
+
+    @Test func unsupportedSchemaIsCopiedOnceUntilTheFileChanges() async throws {
+        let copies = Mutex(0)
+        let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion) { source, destination in
+            if !destination.hasSuffix("-wal") { copies.withLock { $0 += 1 } }
+            try PrivateClone.copyOnWrite(source, destination)
+        }
+        func refresh(times: Int) async { for _ in 0..<times { await source.refresh() } }
+        try await source.open()
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("UPDATE schema_meta SET version = 20")
+        await refresh(times: 2)
+        #expect(copies.withLock { $0 } == 2)
+        #expect((source.published.failure as? CatalogError)?.isSchemaMismatch == true)
+        await refresh(times: 5)
+        #expect(copies.withLock { $0 } == 2)
+        await source.refresh(immediately: true)
+        #expect(copies.withLock { $0 } == 3)
+
+        try writer.execute("UPDATE schema_meta SET version = 19")
+        await refresh(times: 2)
+        #expect(copies.withLock { $0 } == 4)
+        #expect(source.published.failure == nil)
+        #expect(source.published.generation == 2)
+    }
+
     @Test func busySourceKeepsTheSnapshotAndRecovers() async throws {
         let isBusy = Mutex(false)
         let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion) { source, destination in
@@ -137,6 +177,52 @@ struct RefreshScheduleTests {
     }
 }
 
+@Suite("A failed photo query is remembered only for the snapshot it read")
+struct QueryFailureTests {
+    private static let failure = CatalogError.sqlite(code: 10, message: "disk I/O error")
+
+    private let fixture: SyntheticHome
+    private let library: CatalogLibrary
+    private var source: CatalogSource { library.photoSource }
+
+    init() async throws {
+        fixture = try SyntheticHome()
+        library = try await fixture.library()
+    }
+
+    private func fail(_ query: String, on connection: CatalogConnection) {
+        #expect(throws: Self.failure) { try connection.recording(query) { _ in throw Self.failure } }
+    }
+
+    @Test func aGoodRunOfTheSameQueryClearsIt() {
+        let connection = CatalogConnection(source: source)
+        fail("page", on: connection)
+        #expect(library.status.photosFailure as? CatalogError == Self.failure)
+        #expect(!library.status.hasPhotos)
+        #expect(throws: Never.self) { try connection.recording("total") { _ in } }
+        #expect(!library.status.hasPhotos)
+        #expect(throws: Never.self) { try connection.recording("page") { _ in } }
+        #expect(library.status.photosFailure == nil)
+        #expect(library.status.hasPhotos)
+    }
+
+    @Test func refreshingAnUnchangedLibraryAtOnceClearsIt() async {
+        let revision = library.status.revision
+        fail("page", on: CatalogConnection(source: source))
+        #expect(await !library.refresh().hasPhotos)
+        let status = await library.refresh(immediately: true)
+        #expect(status.photosFailure == nil && status.hasPhotos && status.revision == revision)
+    }
+
+    @Test func aLateFailureOfAnOlderSnapshotIsIgnored() async throws {
+        let older = try #require(source.published.clone)
+        try CatalogWriter(path: fixture.home.photosDatabase).execute("UPDATE photos SET size = size + 1")
+        await library.refresh(immediately: true)
+        source.recordQuery("page", on: older, failure: Self.failure)
+        #expect(library.status.photosFailure == nil && library.status.hasPhotos)
+    }
+}
+
 @Suite("Each database degrades on its own")
 struct DegradedCatalogTests {
     private let fixture: SyntheticHome
@@ -204,6 +290,7 @@ struct DegradedCatalogTests {
         #expect(page.videoTotal > 0)
         #expect(page.photoTotal == 0)
         #expect(library.status.photosFailure is CatalogError)
+        #expect(!library.status.hasPhotos)
     }
 
     @Test func photosFollowTheirDatabase() async throws {

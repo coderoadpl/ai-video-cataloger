@@ -3,6 +3,7 @@ import Foundation
 
 public enum SyntheticActivity {
     public static func hideVideos(in home: CatalogHome, every interval: Duration, for duration: Duration) async throws -> Int {
+        try await SyntheticCatalog.requireSynthetic(home)
         let videos = try SQLiteWriter(path: home.catalogDatabase)
         let photos = try SQLiteWriter(path: home.photosDatabase)
         let end = ContinuousClock.now + duration

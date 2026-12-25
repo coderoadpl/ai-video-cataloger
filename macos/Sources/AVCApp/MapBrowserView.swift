@@ -42,6 +42,7 @@ struct MapBrowserView: View {
                 try? await Task.sleep(for: Self.gesturePause)
                 guard !Task.isCancelled, viewport.width > 1 else { return }
                 if let loaded = try? await library.mapSnapshot(in: viewport), !Task.isCancelled { snapshot = loaded }
+                model.updateNotices(from: library)
             }
             .overlay(alignment: .bottomLeading) { caption }
             .overlay(alignment: .bottomTrailing) { controls }

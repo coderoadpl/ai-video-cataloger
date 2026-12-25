@@ -11,7 +11,7 @@ struct BenchCommand {
       avc-bench live [--home <synthetic-directory>] [--seconds 30]
 
     Without --home, `run` and `live` seed a temporary 65,000-file catalog and remove it afterwards.
-    `live` changes the catalog in --home from a second process, so point it only at synthetic data.
+    `live` changes the catalog in --home from a second process, and refuses one that is not synthetic.
     """
 
     static func main() async {
@@ -44,7 +44,10 @@ struct BenchCommand {
             }
         case "live":
             let seconds = max(1, option("--seconds").flatMap(Int.init) ?? 30)
-            if let home { return try await LiveBenchmark(home: home, seconds: seconds).run() }
+            if let home {
+                try await SyntheticCatalog.requireSynthetic(home)
+                return try await LiveBenchmark(home: home, seconds: seconds).run()
+            }
             try await withTemporaryCatalog { try await LiveBenchmark(home: $0, seconds: seconds).run() }
         case "write":
             guard let home, let seconds = option("--seconds").flatMap(Int.init) else { return print(usage) }

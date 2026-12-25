@@ -78,7 +78,8 @@ swift run -c release avc-bench live
 This seeds the same kind of temporary catalog, commits every 250 ms for 30
 seconds and queries the first page every 100 ms. It reports the snapshots built,
 the query latency, the processor time and how long after the last commit the
-library showed it. It changes the catalog, so `--home` must name a synthetic one.
+library showed it. It changes the catalog, so it refuses a `--home`
+that holds anything but a synthetic one.
 
 To time Electron's own queries on the same data, seed a large catalog and run
 from the repository root:

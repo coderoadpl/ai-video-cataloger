@@ -44,6 +44,27 @@ struct ReadOnlyGuaranteeTests {
         #expect(try fixture.footprint() == before)
     }
 
+    @Test func rebuiltAndRefusedSnapshotsLeaveTheCatalogUntouched() async throws {
+        let library = try await fixture.library()
+        let writers = try [fixture.home.catalogDatabase, fixture.home.photosDatabase].map(CatalogWriter.init)
+        func refreshInBackground() async throws -> CatalogStatus {
+            let before = try fixture.footprint()
+            await library.refresh()
+            let status = await library.refresh()
+            #expect(try fixture.footprint() == before)
+            return status
+        }
+        let opened = library.status.revision
+        for writer in writers { try writer.execute("CREATE TABLE marker (id INTEGER)") }
+        let rebuilt = try await refreshInBackground()
+        #expect(rebuilt.revision == opened.map { $0 + 1 })
+
+        for writer in writers { try writer.execute("UPDATE schema_meta SET version = version + 1") }
+        let refused = try await refreshInBackground()
+        #expect(refused.revision == rebuilt.revision)
+        #expect(refused.catalogFailure != nil && refused.photosFailure != nil)
+    }
+
     @Test func logWithoutSharedMemoryIsReadWithoutCreatingIt() async throws {
         let live = try SyntheticHome()
         let writer = try CatalogWriter(path: live.home.catalogDatabase)

@@ -8,6 +8,7 @@ struct CollectionView: View {
     @Bindable var model: LibraryModel
     private var text: Localization { model.text }
     @State private var columnCount = 1
+    @State private var isPlainClick = true
     @FocusState private var isFocused: Bool
     @FocusState private var isSearching: Bool
 
@@ -121,6 +122,7 @@ struct CollectionView: View {
     private func click(on item: CollectionItem) -> some Gesture {
         func click(_ modifiers: EventModifiers, _ select: @escaping (MediaID) -> Void) -> some Gesture {
             TapGesture().modifiers(modifiers).onEnded {
+                isPlainClick = modifiers.isEmpty
                 select(item.id)
                 isFocused = true
             }
@@ -131,7 +133,7 @@ struct CollectionView: View {
     }
 
     private func open(_ item: CollectionItem) {
-        guard NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
+        guard isPlainClick else { return }
         model.selection = item.id
         model.isPreviewing = true
     }

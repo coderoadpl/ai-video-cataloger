@@ -49,34 +49,36 @@ actor PhotoStore {
 
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    private var queries: PhotoQueries { get throws { PhotoQueries(database: try connection.current()) } }
-    private var locations: LocationQueries {
-        get throws { LocationQueries(database: try connection.current(), media: .photo) }
-    }
-    private var selected: SelectionQueries {
-        get throws { SelectionQueries(database: try connection.current(), media: .photo) }
-    }
-
     init(source: CatalogSource, label: String) {
         queue = DispatchSerialQueue(label: "avc.photos.\(label)", qos: .userInitiated)
         connection = CatalogConnection(source: source)
     }
 
-    private func read<Value>(_ body: (PhotoQueries) throws -> Value) throws -> Value {
-        let queries = try queries
-        return try queries.database.reader.snapshot { try body(queries) }
+    private func read<Value>(_ query: String = #function, _ body: (PhotoQueries) throws -> Value) throws -> Value {
+        try connection.recording(query) { database in
+            try database.reader.snapshot { try body(PhotoQueries(database: database)) }
+        }
+    }
+
+    private func locate<Value>(_ query: String = #function, _ body: (LocationQueries) throws -> Value) throws -> Value {
+        try connection.recording(query) { try body(LocationQueries(database: $0, media: .photo)) }
+    }
+
+    private func select<Value>(_ query: String = #function, _ body: (SelectionQueries) throws -> Value) throws -> Value {
+        try connection.recording(query) { try body(SelectionQueries(database: $0, media: .photo)) }
     }
 
     func page(_ request: SourceRequest) throws -> SourcePage { try read { try $0.collectionPage(request) } }
     func fingerprints(matching request: SourceRequest) throws -> [String] { try read { try $0.fingerprints(matching: request) } }
-    func hiddenFingerprints() throws -> [String] { try queries.hiddenFingerprints() }
+    func hiddenFingerprints() throws -> [String] { try read { try $0.hiddenFingerprints() } }
+    func folderPaths() throws -> [String] { try read { try $0.folderPaths() } }
     func facets() throws -> PhotoFacets { try read { try $0.facets() } }
     func detail(_ fingerprint: String) throws -> MediaDetail? { try read { try $0.detail(fingerprint) } }
-    func points() throws -> [MapPoint] { try locations.points() }
-    func points(in bounds: MapBounds) throws -> [MapPoint] { try locations.points(in: bounds) }
-    func files(in bounds: MapBounds) throws -> [MapFile] { try locations.photos(in: bounds) }
-    func totals(of fingerprints: [String]) throws -> FileTotals { try selected.totals(of: fingerprints) }
-    func originals(of fingerprints: [String]) throws -> [OriginalFile] { try selected.originals(of: fingerprints) }
-    func total() throws -> Int { try locations.total() }
+    func points() throws -> [MapPoint] { try locate { try $0.points() } }
+    func points(in bounds: MapBounds) throws -> [MapPoint] { try locate { try $0.points(in: bounds) } }
+    func files(in bounds: MapBounds) throws -> [MapFile] { try locate { try $0.photos(in: bounds) } }
+    func totals(of fingerprints: [String]) throws -> FileTotals { try select { try $0.totals(of: fingerprints) } }
+    func originals(of fingerprints: [String]) throws -> [OriginalFile] { try select { try $0.originals(of: fingerprints) } }
+    func total() throws -> Int { try locate { try $0.total() } }
     func dropCachedResults() { connection.dropCachedResults() }
 }

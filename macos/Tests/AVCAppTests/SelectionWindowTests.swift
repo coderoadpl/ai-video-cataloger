@@ -43,6 +43,10 @@ struct SelectionWindowTests {
 
         try app.press(53, "\u{1B}")
         #expect(model.picked.ids.isEmpty)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        try app.click(points[1], modifiers: .command, clicks: 2)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+        #expect(!model.isPreviewing)
         try app.click(points[1], clicks: 2)
         try await app.waitUntil("a double click opens the preview") { model.isPreviewing }
     }

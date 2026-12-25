@@ -25,6 +25,7 @@ final class PrivateClone: Sendable {
         _ path: String, name: String, copyFile: CopyFile
     ) throws -> (SourceSignature, CloneDirectory) {
         for attempt in 1...maximumAttempts {
+            try Task.checkCancellation()
             if attempt > 1 { Thread.sleep(forTimeInterval: retryDelay) }
             guard let before = SourceSignature(path: path) else { continue }
             let directory = try CloneDirectory()
@@ -63,6 +64,8 @@ final class PrivateClone: Sendable {
     private static func loadIntoPageCache(_ path: String) throws {
         let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
         defer { try? handle.close() }
-        while try autoreleasepool(invoking: { try handle.read(upToCount: readAheadChunk)?.isEmpty == false }) {}
+        while try autoreleasepool(invoking: { try handle.read(upToCount: readAheadChunk)?.isEmpty == false }) {
+            try Task.checkCancellation()
+        }
     }
 }

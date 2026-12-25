@@ -5,8 +5,10 @@ struct RefreshSchedule {
 
     private var pending: (signature: SourceSignature?, since: ContinuousClock.Instant)?
     private var retry: (after: Duration, at: ContinuousClock.Instant)?
+    private var refusedSignature: SourceSignature?
 
     mutating func isDue(_ signature: SourceSignature?, now: ContinuousClock.Instant) -> Bool {
+        if let refusedSignature, refusedSignature == signature { return false }
         if let retry { return now >= retry.at }
         guard let pending else {
             pending = (signature, now)
@@ -17,6 +19,11 @@ struct RefreshSchedule {
     }
 
     mutating func succeeded() { self = RefreshSchedule() }
+
+    mutating func refused(_ signature: SourceSignature) {
+        self = RefreshSchedule()
+        refusedSignature = signature
+    }
 
     mutating func failed(now: ContinuousClock.Instant) {
         let delay = retry.map { min($0.after * 2, Self.longestRetry) } ?? Self.firstRetry

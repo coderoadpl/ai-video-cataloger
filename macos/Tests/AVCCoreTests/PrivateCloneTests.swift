@@ -160,17 +160,38 @@ struct PrivateCloneTests {
         #expect(log.leftovers.isEmpty)
     }
 
+    @Test func cancelledBeforeTheCopyCopiesNothing() async {
+        let clone = Task { [path, log] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try PrivateClone(of: path, copyFile: log.copy)
+        }
+        await #expect(throws: CancellationError.self) { try await clone.value }
+        #expect(log.databases.isEmpty)
+    }
+
+    @Test func cancelledDuringTheCopyLeavesNothingBehind() async {
+        let clone = Task { [path, log] in
+            _ = try PrivateClone(of: path) { source, destination in
+                try log.copy(source, destination)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await clone.value }
+        #expect(log.databases.count == 1)
+        #expect(log.leftovers.isEmpty)
+    }
+
     @Test func cancelledCheckIsNotReportedAsDamaged() async throws {
         try CatalogWriter(path: path).execute("""
             CREATE TABLE filler AS
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 200000) SELECT i FROM n
             """)
-        let check = Task { [path, log] in
+        let clone = try PrivateClone(of: path)
+        let check = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            _ = try PrivateClone(of: path, copyFile: log.copy)
+            _ = try CloneCheck.run(on: clone.database)
         }
         await #expect(throws: CancellationError.self) { try await check.value }
-        #expect(log.leftovers.isEmpty)
     }
 
     @Test func symlinkedLogIsCopiedAsARegularFile() throws {

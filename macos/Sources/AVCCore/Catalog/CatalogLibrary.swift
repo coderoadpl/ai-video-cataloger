@@ -4,7 +4,7 @@ public final class CatalogLibrary: Sendable {
     public let home: CatalogHome
     public let artwork: ArtworkResolver
     private let videoSource: CatalogSource
-    private let photoSource: CatalogSource
+    let photoSource: CatalogSource
     private let videos: VideoStore
     private let photos: PhotoStore
     private let backgroundVideos: VideoStore
@@ -30,13 +30,14 @@ public final class CatalogLibrary: Sendable {
     public var status: CatalogStatus {
         let (video, photo) = (videoSource.published, photoSource.published)
         return CatalogStatus(
-            revision: [video.generation, photo.generation], hasPhotos: photo.clone != nil,
+            revision: [video.generation, photo.generation], hasPhotos: photo.clone != nil && photo.queryFailure == nil,
             catalogFailure: video.failure, photosFailure: photo.failure
         )
     }
 
     @discardableResult
     public func refresh(immediately: Bool = false) async -> CatalogStatus {
+        if immediately { photoSource.forgetQueryFailures() }
         async let videos: Void = videoSource.refresh(immediately: immediately)
         async let photos: Void = photoSource.refresh(immediately: immediately)
         _ = await (videos, photos)
@@ -52,9 +53,12 @@ public final class CatalogLibrary: Sendable {
             return nil
         } catch let error as CatalogError {
             guard case .sqlite = error else { throw error }
-            photoSource.recordQueryFailure(error)
             return nil
         }
+    }
+
+    package func folderPaths() async throws -> (videos: [String], photos: [String]) {
+        try await (backgroundVideos.folders().map(\.path), backgroundPhotos.folderPaths())
     }
 
     public func page(_ query: CollectionQuery, after cursor: CollectionCursor? = nil) async throws -> CollectionPage {

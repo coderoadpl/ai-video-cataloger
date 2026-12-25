@@ -208,7 +208,7 @@ final class LibraryModel {
     }
 
     func open() async {
-        phase = .opening
+        (phase, status) = (.opening, nil)
         do {
             let library = try await CatalogLibrary(home: home, mounts: MountMonitor.shared.current)
             phase = .ready(library)
@@ -221,8 +221,22 @@ final class LibraryModel {
 
     func reload() async {
         guard let library else { return await open() }
-        status = await library.refresh(immediately: true)
-        generation += 1
+        let known = generation
+        await library.refresh(immediately: true)
+        guard self.library === library else { return }
+        adoptStatus(of: library)
+        if generation == known { generation += 1 }
+    }
+
+    private func adoptStatus(of library: CatalogLibrary) {
+        let current = library.status
+        guard self.library === library, current != status else { return }
+        if current.revision != status?.revision { generation += 1 }
+        status = current
+    }
+
+    func updateNotices(from library: CatalogLibrary) {
+        if library.status.revision == status?.revision { adoptStatus(of: library) }
     }
 
     var notices: [String] {
@@ -238,6 +252,7 @@ final class LibraryModel {
 
     func loadOverview() async {
         guard let library else { return }
+        defer { updateNotices(from: library) }
         do {
             async let facets = library.facets()
             async let people = library.people()
@@ -277,6 +292,7 @@ final class LibraryModel {
 
     func reloadCollection() async {
         guard let library, section == .collection else { return }
+        defer { updateNotices(from: library) }
         let requested = query
         var refreshed = requested
         if requested == loadedQuery { refreshed.limit = max(requested.limit, items.count) }
@@ -325,7 +341,10 @@ final class LibraryModel {
     func loadMoreIfNeeded(at index: Int) async {
         guard index >= items.count - Self.pageSize / 2, !isLoadingMore, let library, let cursor = page?.nextCursor else { return }
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer {
+            isLoadingMore = false
+            updateNotices(from: library)
+        }
         let requested = query
         do {
             let next = try await library.page(requested, after: cursor)
@@ -342,6 +361,7 @@ final class LibraryModel {
             detail = nil
             return
         }
+        defer { updateNotices(from: library) }
         do {
             let loaded = try await library.detail(selection)
             guard !Task.isCancelled else { return }
@@ -353,11 +373,10 @@ final class LibraryModel {
 
     func followChanges() async {
         guard let library else { return }
-        while !Task.isCancelled {
-            try? await Task.sleep(for: Self.revisionPollInterval)
-            let known = status?.revision
-            status = await library.refresh()
-            if status?.revision != known { generation += 1 }
+        while (try? await Task.sleep(for: Self.revisionPollInterval)) != nil {
+            await library.refresh()
+            guard !Task.isCancelled, self.library === library else { return }
+            adoptStatus(of: library)
         }
     }
 

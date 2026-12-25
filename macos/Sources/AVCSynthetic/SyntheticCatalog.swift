@@ -12,6 +12,14 @@ public enum SyntheticCatalog {
         try seedPhotos(at: home.photosDatabase, profile)
     }
 
+    public static func requireSynthetic(_ home: CatalogHome) async throws {
+        let folders = try await CatalogLibrary(home: home).folderPaths()
+        guard !folders.videos.isEmpty,
+              (folders.videos + folders.photos).allSatisfy({ $0.hasPrefix(libraryRoot + "/") }) else {
+            throw SyntheticCatalogError(description: "refusing to write: the catalog is not a synthetic one")
+        }
+    }
+
     static func timestamp(_ index: Int, _ profile: SyntheticProfile) -> String {
         let start = Date(timeIntervalSince1970: 1_704_067_200)
         return start.addingTimeInterval(Double(index * profile.minutesBetweenFiles * 60))

@@ -60,7 +60,7 @@ would add a dependency without removing work.
 | Schema older than supported | `migrationRequired`: the user is asked to open Electron or run the CLI once. The native app never migrates. |
 | Schema newer than supported | `snapshotIncompatible`, the same meaning as in [ADR-0022](../docs/decisions/0022-native-sqlite-wal.md). |
 | `photos.db` missing, at launch or later | Video-only library. Photos appear once the file does. |
-| `photos.db` cannot be opened, or a photo query fails | Video-only library with a notice that names the reason. Only `catalog.db` can keep the library from opening. |
+| `photos.db` cannot be opened, or a photo query fails | Video-only library with a notice that names the reason; the notice goes away once that query works again. Only `catalog.db` can keep the library from opening. |
 | Refresh fails after the library has opened | The last good snapshot keeps answering, and a notice names the reason until a refresh succeeds. |
 | Catalog replaced by a restore | Detected by its signature and cloned again. |
 
@@ -107,9 +107,10 @@ two seconds, and a source decides on its own queue whether a new clone is due:
 - The clone, its integrity check and its schema check finish before the snapshot
   is published. The next query on each connection switches to it.
 - After a failure the source waits 4 s, then twice as long each time up to 60 s.
-  Reload Catalog and Try Again refresh at once and keep the current view.
-- Periodic work runs at utility priority; only the first opening is
-  user-initiated.
+  An unsupported schema is not copied again until the file changes. Reload
+  Catalog and Try Again refresh at once and keep the current view.
+- Periodic work, including the copy and the checks, runs at utility priority. The
+  first opening, Reload Catalog and Try Again are user-initiated.
 
 The price is freshness: a change appears a few seconds after it was committed,
 and later while another process keeps writing.

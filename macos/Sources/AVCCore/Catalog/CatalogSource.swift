@@ -6,9 +6,10 @@ actor CatalogSource {
         fileprivate(set) var clone: PrivateClone?
         fileprivate(set) var generation = 0
         fileprivate(set) var refreshFailure: (any Error)?
-        fileprivate(set) var queryFailure: (any Error)?
+        fileprivate(set) var queryFailures: [String: any Error] = [:]
 
-        var failure: (any Error)? { refreshFailure ?? queryFailure }
+        var queryFailure: (any Error)? { queryFailures.min { $0.key < $1.key }?.value }
+        var failure: (any Error)? { queryFailure ?? refreshFailure }
     }
 
     nonisolated let name: String
@@ -41,10 +42,11 @@ actor CatalogSource {
 
     func openIfPresent() throws {
         guard isPresent else { return }
+        let signature = SourceSignature(path: path)
         do {
             try open()
         } catch let error where !(error is CancellationError) {
-            fail(error)
+            fail(error, at: signature)
         }
     }
 
@@ -57,14 +59,18 @@ actor CatalogSource {
         }
         guard schedule.isDue(signature, now: .now) || immediately else { return }
         do {
-            publish(isPresent || !isOptional ? try prepare(qos: .utility) : nil)
+            publish(isPresent || !isOptional ? try prepare(qos: immediately ? .userInitiated : .utility) : nil)
         } catch {
-            if !(error is CancellationError) { fail(error) }
+            if !(error is CancellationError) { fail(error, at: signature) }
         }
     }
 
-    nonisolated func recordQueryFailure(_ error: any Error) {
-        state.withLock { $0.queryFailure = error }
+    nonisolated func recordQuery(_ query: String, on clone: PrivateClone, failure: (any Error)?) {
+        state.withLock { if $0.clone === clone { $0.queryFailures[query] = failure } }
+    }
+
+    nonisolated func forgetQueryFailures() {
+        state.withLock { $0.queryFailures = [:] }
     }
 
     nonisolated func database(reading clone: PrivateClone) throws -> CatalogDatabase {
@@ -85,9 +91,13 @@ actor CatalogSource {
         schedule.succeeded()
     }
 
-    private func fail(_ error: any Error) {
+    private func fail(_ error: any Error, at signature: SourceSignature?) {
         state.withLock { $0.refreshFailure = error }
-        schedule.failed(now: .now)
+        if let signature, (error as? CatalogError)?.isSchemaMismatch == true {
+            schedule.refused(signature)
+        } else {
+            schedule.failed(now: .now)
+        }
     }
 }
 
@@ -99,11 +109,29 @@ final class CatalogConnection {
         self.source = source
     }
 
-    func current() throws -> CatalogDatabase {
+    func current() throws -> CatalogDatabase { try database(reading: publishedClone()) }
+
+    func recording<Value>(_ query: String, _ read: (CatalogDatabase) throws -> Value) throws -> Value {
+        let clone = try publishedClone()
+        do {
+            let value = try read(database(reading: clone))
+            source.recordQuery(query, on: clone, failure: nil)
+            return value
+        } catch let error as CatalogError {
+            if case .sqlite = error { source.recordQuery(query, on: clone, failure: error) }
+            throw error
+        }
+    }
+
+    private func publishedClone() throws -> PrivateClone {
         guard let clone = source.published.clone else {
             database = nil
             throw CatalogError.databaseMissing(database: source.name)
         }
+        return clone
+    }
+
+    private func database(reading clone: PrivateClone) throws -> CatalogDatabase {
         if let database, database.reads(clone) { return database }
         let opened = try source.database(reading: clone)
         database = opened

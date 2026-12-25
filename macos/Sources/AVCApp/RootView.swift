@@ -39,7 +39,7 @@ struct RootView: View {
             }
             .task(id: DetailKey(selection: model.selection, generation: model.generation)) { await model.loadDetail() }
             .task(id: TotalsKey(ids: model.picked.ids, generation: model.generation)) { await model.loadTotals() }
-            .task(id: model.library.map(ObjectIdentifier.init)) { await model.followChanges() }
+            .task(id: model.library.map(ObjectIdentifier.init), priority: .utility) { await model.followChanges() }
             .onChange(of: model.savedState) { model.saveState() }
             .background { WindowFrameKeeper(frame: model.windowFrame, onChange: model.windowMoved) }
             .environment(\.locale, text.locale)
