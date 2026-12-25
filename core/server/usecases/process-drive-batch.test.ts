@@ -529,6 +529,38 @@ describe('gemini batch drive runs', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'processing_error' } });
   }, scaledTimeout(2000));
 
+  it.each(['upload', 'result'])('does not record a file as failed when the run is cancelled during its %s', async (stage) => {
+    const controller = new AbortController();
+    const cancelledError = appError('provider_error', 'The operation was aborted');
+    const batch = new FakeBatchPort({ statuses: [succeeded()] });
+    const deps = makeDeps(batch);
+    await useGemini(deps);
+    addVideo(deps.fs, '/drive/one.mp4', 'hash-one');
+    if (stage === 'upload') {
+      batch.uploadForBatch = () => {
+        controller.abort();
+        return Promise.resolve({ ok: false, error: cancelledError });
+      };
+    }
+    const steps: string[] = [];
+    const progress = {
+      signal: controller.signal,
+      reportProgress: (event: JobProgress): Promise<Result<void, AppError>> => {
+        const landing = steps.includes('batch_completed');
+        steps.push(event.step);
+        if (!landing) return Promise.resolve(ok(undefined));
+        controller.abort();
+        return Promise.resolve({ ok: false, error: cancelledError });
+      },
+    };
+
+    const result = await processDrive(deps, batchInput, progress, { ...runOptions, runId: 'run-1' });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'Job cancelled' } });
+    expect(steps.includes('batch_completed')).toBe(stage === 'result');
+    expect(await deps.globalCatalog.latestDriveRun()).toMatchObject({ ok: true, value: { filesFailed: 0 } });
+  });
+
   it('keeps the display name after an uncertain submit failure so recovery can find the job', async () => {
     const batch = new FakeBatchPort({ submitError: appError('provider_error', 'fetch failed') });
     const deps = makeDeps(batch);

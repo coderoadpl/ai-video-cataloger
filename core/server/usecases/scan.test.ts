@@ -118,7 +118,7 @@ describe('scanFolder', () => {
         analyzedAt: '2026-01-01T00:00:00.000Z',
       }),
     });
-    fs.addFile('/videos/.ai-video-cataloger/thumbnails/renamed.jpg', { mtimeMs: 42 });
+    fs.addFile('/videos/.ai-video-cataloger/thumbnails/renamed.jpg', { size: 1, mtimeMs: 42 });
     const media = new InMemoryMedia();
     media.durations.set('/videos/renamed.mp4', 65);
     const catalogs = new InMemoryCatalogs([

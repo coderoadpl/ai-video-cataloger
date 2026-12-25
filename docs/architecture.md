@@ -311,6 +311,42 @@ resolve the file first — `finalName` names the file only in the window between
 the catalog write and the rename, so once no file bears it, `fileName` is the
 on-disk truth and the artifacts sit under it.
 
+### Supervised ffmpeg and ffprobe processes
+
+Every process the media adapter starts runs under `supervise`
+(`adapters/ffmpeg/supervise.ts`): it has a time limit, and calls made for a job
+also take its abort signal, including the RGB decode and encode behind
+`FaceEnginePort` and the version check of a system binary. On either stop the
+process gets SIGTERM, then SIGKILL after a grace period. The call settles even
+if the process survives both; the adapter then closes its pipes and drops its
+handle, so the process cannot keep the app alive. Audio
+extraction has no total limit, because its duration follows the recording's; it
+stops only when the output size and position ffmpeg reports have not changed for
+ten minutes. The capability queries fluent-ffmpeg runs on its own before a
+command (`ffmpeg -encoders` and the like) are outside `supervise`: when one
+hangs, the call still ends on time, but that process is not killed.
+Cancelling a job aborts its running media process. The probe that
+indexes an already finished analysis is the exception: it ignores the cancel and
+relies on its time limit. A cancel that arrives while `process` writes the
+thumbnail of a finished analysis keeps that analysis, flushes the catalog and
+ends the job as cancelled.
+
+Frame extraction reports what it could not extract. When some frames are
+missing, `extractFrames` returns `missingFrames` with a reason for each, the run
+continues with the rest, and `process` and the faces pass repeat their
+frame-extraction step event with a `warning`. One frame that times out counts as
+missing; two timeouts in a row, or a cancel, fail the extraction.
+
+Thumbnails and face crops are written to a hidden temporary file next to the
+target, checked for content and then renamed over it, so an interrupted or
+failed write leaves the previous image untouched. The exemplar backfill relies
+on this: it takes any crop file that exists for a finished one. An empty
+thumbnail file counts as missing wherever a thumbnail can be generated, and the
+next pass regenerates it. Collection and search pages that only list existing
+video thumbnails go by the directory listing or the catalog record, because a
+size check per video would break the file-system call budget for network
+drives.
+
 ### Grid thumbnails (~512, frame-first)
 
 Alongside the 128x72 cover, `process`/`process-drive` and `photos proxies`
@@ -353,8 +389,8 @@ placeholder, not by letting one tile letterbox itself into a different
 apparent size than its neighbours. Subfloor outputs record the same source kind,
 primary status and generation version as other outputs, so current primary-source
 outputs are cached. Generation provenance and version distinguish current
-primary-source thumbnails from missing, stale and fallback outputs. Ordinary passes verify cached output
-existence before metadata or media work; `--force` explicitly re-probes changed
+primary-source thumbnails from missing, stale and fallback outputs. Ordinary passes verify that cached output
+exists and is not empty before metadata or media work; `--force` explicitly re-probes changed
 sources. A fallback (non-primary) source remains a repair candidate on every pass,
 bypassing the normal exists-skip.
 

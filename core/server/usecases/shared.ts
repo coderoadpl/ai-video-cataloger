@@ -22,7 +22,7 @@ import { whisperModelNameSchema } from '@core/domain/models.js';
 import { analyzerProviderConfigSchema } from '@core/domain/providers.js';
 import { z } from 'zod';
 
-import type { FileSystemPort } from '../ports.js';
+import type { FileSystemPort, FrameExtraction } from '../ports.js';
 import type { ArtifactRoot } from './artifact-root.js';
 import { parseRichSegments, type HallucinationSegment } from './transcript-hallucinations.js';
 
@@ -162,6 +162,19 @@ export const thumbnailArtifactPath = (fs: FileSystemPort, root: ArtifactRoot, vi
 
 export const gridThumbnailArtifactPath = (fs: FileSystemPort, root: ArtifactRoot, videoPath: string): string =>
   fs.join(root.catalogDirectory, 'thumbnails', `${fs.basenameWithoutExtension(videoPath)}.grid.jpg`);
+
+export const missingFramesWarning = ({ framePaths, missingFrames = [] }: FrameExtraction): string => {
+  const [first] = missingFrames;
+  const reason = first === undefined ? '' : `: ${first.reason}`;
+  const numbers = missingFrames.map(({ frame }) => frame).join(', ');
+  return `Extracted ${framePaths.length} of ${framePaths.length + missingFrames.length} frames; missing ${numbers}${reason}`;
+};
+
+export const isNonEmptyFile = async (fs: FileSystemPort, path: string): Promise<Result<boolean, AppError>> => {
+  const stat = await fs.stat(path);
+  if (stat.ok) return ok(stat.value.size > 0);
+  return stat.error.code === 'file_not_found' ? ok(false) : stat;
+};
 
 export const readRichSegments = async (
   fs: FileSystemPort,

@@ -17,7 +17,7 @@ import { photoArtifactsRoot, photoGridThumbPath, photoProxyPath, photoThumbPath 
 import { discoverArtifactRoot, folderArtifactRoot, type ArtifactRoot } from './artifact-root.js';
 import { batchFoldersOnline, type DirectoryListingIndex, type FolderProbeCache } from './folder-probe-cache.js';
 import { buildSearchMatch, resolveExistingVideoThumbnails, resolveOfflineReason, sanitizeSearchQuery, type SearchDeps } from './search.js';
-import { artifactPaths, type OfflineReason } from './shared.js';
+import { artifactPaths, isNonEmptyFile, type OfflineReason } from './shared.js';
 import { GRID_THUMBNAIL_GENERATION_VERSION } from './thumbnail.js';
 
 export interface CollectionDeps {
@@ -722,7 +722,7 @@ const photoItemFrom = async (
   artifactsRoot: string,
 ): Promise<Result<CollectionPhotoItem, AppError>> => {
   const gridThumbPath = photoGridThumbPath(deps.fs, artifactsRoot, row.fingerprint);
-  const gridExists = await deps.fs.exists(gridThumbPath);
+  const gridExists = await isNonEmptyFile(deps.fs, gridThumbPath);
   if (!gridExists.ok) return gridExists;
   return ok({
     media: 'photo',

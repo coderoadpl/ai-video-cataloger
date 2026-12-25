@@ -402,11 +402,9 @@ const loadArtifacts = async (
     newFilename: newName,
   };
 
-  const thumbnailExists = await fs.exists(paths.thumbnailPath);
-  if (!thumbnailExists.ok) return thumbnailExists;
-  if (thumbnailExists.value) {
-    const thumbnailStat = await fs.stat(paths.thumbnailPath);
-    if (!thumbnailStat.ok) return thumbnailStat;
+  const thumbnailStat = await fs.stat(paths.thumbnailPath);
+  if (!thumbnailStat.ok && thumbnailStat.error.code !== 'file_not_found') return thumbnailStat;
+  if (thumbnailStat.ok && thumbnailStat.value.size > 0) {
     artifacts.thumbnailPath = paths.thumbnailPath;
     artifacts.thumbnailMtime = thumbnailStat.value.mtimeMs;
   }

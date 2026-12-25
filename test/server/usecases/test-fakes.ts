@@ -106,6 +106,9 @@ import type {
   LocalAiRuntimeStatus,
   MediaPort,
   MediaProbe,
+  MediaProbeInput,
+  MissingFrame,
+  FrameExtraction,
   ModelDownloadPort,
   ProvidersPort,
   ProviderTestResult,
@@ -146,6 +149,7 @@ import type {
 } from '../../../core/server/ports.js';
 import { JOB_CANCELLED_ERROR_MESSAGE, SQLITE_SIDECAR_SUFFIXES } from '../../../core/server/ports.js';
 import { isReadOnlyWriteError } from '../../../core/server/usecases/folder-identity.js';
+import { isNonEmptyFile } from '../../../core/server/usecases/shared.js';
 
 export interface FakeFile {
   content: string | null;
@@ -706,11 +710,12 @@ export class InMemoryMedia implements MediaPort {
   readonly frameFailures = new Map<string, AppError>();
   readonly frameFailureMinFrameCount = new Map<string, number>();
   readonly frameLimits = new Map<string, number>();
+  readonly missingFrames = new Map<string, MissingFrame[]>();
   dependenciesValue: DependencyStatus[] = [dependency('ffmpeg', true), dependency('ffprobe', true)];
   hasAudio = true;
   failFromFrame = false;
 
-  probe(input: { videoPath: string }): Promise<Result<MediaProbe, AppError>> {
+  probe(input: MediaProbeInput): Promise<Result<MediaProbe, AppError>> {
     this.mediaProbeInputs.push(input);
     const failure = this.probeFailures.get(input.videoPath);
     if (failure !== undefined) return Promise.resolve({ ok: false, error: failure });
@@ -727,7 +732,7 @@ export class InMemoryMedia implements MediaPort {
     }));
   }
 
-  async extractFrames(input: Parameters<MediaPort['extractFrames']>[0]): Promise<Result<{ framePaths: string[] }, AppError>> {
+  async extractFrames(input: Parameters<MediaPort['extractFrames']>[0]): Promise<Result<FrameExtraction, AppError>> {
     this.frameInputs.push(input);
     const failure = this.frameFailures.get(input.videoPath);
     if (failure !== undefined && input.frameCount >= (this.frameFailureMinFrameCount.get(input.videoPath) ?? 0)) {
@@ -737,14 +742,16 @@ export class InMemoryMedia implements MediaPort {
     const paths = Array.from({ length: framesAvailable }, (_value, index) =>
       path.join(input.outputDirectory, `frame-${String(index + 1).padStart(3, '0')}.jpg`),
     );
-    if (this.fs === undefined) return ok({ framePaths: paths });
+    const missingFrames = this.missingFrames.get(input.videoPath);
+    const extraction = missingFrames === undefined ? { framePaths: paths } : { framePaths: paths, missingFrames };
+    if (this.fs === undefined) return ok(extraction);
     const ensured = await this.fs.ensureDirectory(input.outputDirectory);
     if (!ensured.ok) return ensured;
     for (const framePath of paths) {
       const written = await this.fs.writeTextFile(framePath, 'frame');
       if (!written.ok) return written;
     }
-    return ok({ framePaths: paths });
+    return ok(extraction);
   }
 
   extractAudio(input: { videoPath: string; outputPath: string }): Promise<Result<{ hasAudio: boolean; audioPath: string | null }, AppError>> {
@@ -759,7 +766,7 @@ export class InMemoryMedia implements MediaPort {
       this.thumbnails.add(input.thumbnailPath);
       return ok({ path: input.thumbnailPath, generated: !skipped, skipped });
     }
-    const existing = await this.fs.isFile(input.thumbnailPath);
+    const existing = await isNonEmptyFile(this.fs, input.thumbnailPath);
     if (existing.ok && existing.value && !input.force) {
       return ok({ path: input.thumbnailPath, generated: false, skipped: true });
     }
@@ -774,7 +781,7 @@ export class InMemoryMedia implements MediaPort {
       return { ok: false, error: appError('processing_error', 'Failed to generate thumbnail from frame') };
     }
     if (this.fs !== undefined) {
-      const existing = await this.fs.isFile(input.thumbnailPath);
+      const existing = await isNonEmptyFile(this.fs, input.thumbnailPath);
       if (existing.ok && existing.value && !input.force) {
         return ok({ path: input.thumbnailPath, generated: false, skipped: true });
       }

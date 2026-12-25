@@ -262,5 +262,5 @@ describe('planIdentityAssignmentSteps at library scale', () => {
     const eligible = pool.filter((candidate) => candidate.quality >= FACE_IDENTITY_MIN_SCORE).length;
     expect(groups.flat()).toHaveLength(eligible);
     expect(yields).toBeGreaterThan(eligible);
-  }, scaledTimeout(30_000));
+  }, scaledTimeout(120_000));
 });

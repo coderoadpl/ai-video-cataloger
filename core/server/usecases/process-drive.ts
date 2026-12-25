@@ -382,6 +382,8 @@ export const processDrive = async (
             continue;
           }
         } else {
+          const cancelledEnrolment = cancelled(progress);
+          if (!cancelledEnrolment.ok) return cancelledEnrolment;
           consecutiveFailures += 1;
           const recorded = await recordFileFailure(deps, state, folderCounts, video.path, enrolled.error, now);
           if (!recorded.ok) return recorded;
@@ -418,6 +420,8 @@ export const processDrive = async (
         continue;
       }
 
+      const cancelledFile = cancelled(progress);
+      if (!cancelledFile.ok) return cancelledFile;
       consecutiveFailures += 1;
       const recorded = await recordFileFailure(deps, state, folderCounts, video.path, result.error, now);
       if (!recorded.ok) return recorded;
@@ -832,6 +836,8 @@ const runBatchPass = async (pass: BatchPassInput): Promise<Result<void, AppError
         )
         : outcome;
       if (!completed.ok) {
+        const cancelledFile = cancelled(progress);
+        if (!cancelledFile.ok) return cancelledFile;
         const recorded = await recordFileFailure(deps, state, folder.counts, pending.video.path, completed.error, now);
         if (!recorded.ok) return recorded;
         const budgetPause = await pauseForBudget(deps, state, progress, now, pass.budget);

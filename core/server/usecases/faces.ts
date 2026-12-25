@@ -48,6 +48,7 @@ import {
 } from '../ports.js';
 import { resolveConfigValues } from './config-resolution.js';
 import { photoArtifactsRoot, photoProxyPath } from './photo-artifacts.js';
+import { missingFramesWarning } from './shared.js';
 
 export interface FacesDeps {
   config: ConfigStore;
@@ -491,6 +492,14 @@ const cancelled = (progress: JobExecutionContext | undefined): Result<void, AppE
   return ok(undefined);
 };
 
+const cancelledOr = (
+  progress: JobExecutionContext | undefined,
+  failure: Result<never, AppError>,
+): Result<never, AppError> => {
+  const cancellation = cancelled(progress);
+  return cancellation.ok ? failure : cancellation;
+};
+
 const flushFaceStores = async (deps: Pick<FacesIndexDeps, 'globalCatalog' | 'photos'>): Promise<Result<void, AppError>> => {
   const catalogFlushed = await deps.globalCatalog.flush();
   if (!catalogFlushed.ok) return catalogFlushed;
@@ -616,7 +625,7 @@ export const runFacesIndexPass = async (
         if (isCancellation(progress, outcome.result.error)) {
           const flushedStores = await flushFaceStores(deps);
           if (!flushedStores.ok) return flushedStores;
-          return outcome.result;
+          return cancelledOr(progress, outcome.result);
         }
         const fingerprint = candidate.file.fingerprint;
         const videoPath = deps.fs.join(candidate.folder.currentPath, candidate.file.fileName);
@@ -669,7 +678,7 @@ export const runFacesIndexPass = async (
         if (isCancellation(progress, outcome.result.error)) {
           const flushedStores = await flushFaceStores(deps);
           if (!flushedStores.ok) return flushedStores;
-          return outcome.result;
+          return cancelledOr(progress, outcome.result);
         }
         photosFailed += 1;
         const failed = await report(progress, {
@@ -816,7 +825,7 @@ export const runPhotoFacesIndexPass = async (
         if (isCancellation(progress, outcome.result.error)) {
           const flushedStores = await flushFaceStores(deps);
           if (!flushedStores.ok) return flushedStores;
-          return outcome.result;
+          return cancelledOr(progress, outcome.result);
         }
         failed += 1;
         const failedReport = await report(progress, {
@@ -925,7 +934,19 @@ const indexCandidate = async (
     await deps.fs.deletePath(frameDirectory);
     return { result: frames, pool };
   }
-  const probe = await deps.media.probe({ videoPath });
+  if (frames.value.missingFrames !== undefined) {
+    const warned = await report(progress, {
+      step: 'faces_extracting_frames',
+      current: candidateIndex + 1,
+      total: candidatesTotal,
+      data: { fingerprint, videoPath, warning: missingFramesWarning(frames.value) },
+    });
+    if (!warned.ok) {
+      await deps.fs.deletePath(frameDirectory);
+      return { result: warned, pool };
+    }
+  }
+  const probe = await deps.media.probe({ videoPath, signal: progress?.signal });
   if (!probe.ok) {
     await deps.fs.deletePath(frameDirectory);
     return { result: probe, pool };
@@ -1000,7 +1021,7 @@ const indexPhotoCandidate = async (
   });
   if (!detecting.ok) return { result: detecting, pool };
   const frame: FaceFrameInput = { kind: 'image-path', frameJpegPath: proxyPath };
-  const detections = await deps.faceEngine.detect(frame);
+  const detections = await deps.faceEngine.detect(frame, progress?.signal);
   if (!detections.ok) return { result: detections, pool };
   let observationsAdded = 0;
   let rejectedLowQuality = 0;
@@ -1017,6 +1038,7 @@ const indexPhotoCandidate = async (
       pool,
       existingObsIds,
       'photo',
+      progress?.signal,
       { sourceWidth: photo.value.proxyWidth, sourceHeight: photo.value.proxyHeight },
     );
     if (!indexed.ok) return { result: indexed, pool };
@@ -1183,8 +1205,10 @@ export const runFacesExemplarsPass = async (
           data: { fingerprint, ...sourceEventData(source.value), frameTsS: item.frameTsS },
         });
         if (!detecting.ok) return detecting;
-        const detections = await deps.faceEngine.detect(frame);
+        const detections = await deps.faceEngine.detect(frame, progress?.signal);
         if (!detections.ok) {
+          const cancelledDetection = cancelled(progress);
+          if (!cancelledDetection.ok) return cancelledDetection;
           undecodable = true;
           break;
         }
@@ -1193,10 +1217,10 @@ export const runFacesExemplarsPass = async (
           detectionsMismatched += 1;
           continue;
         }
-        const aligned = await deps.faceEngine.align(frame, detected);
-        if (!aligned.ok) return aligned;
-        const cropPath = await writeObservationCrop(deps, item.obsId, aligned.value);
-        if (typeof cropPath !== 'string') return cropPath;
+        const aligned = await deps.faceEngine.align(frame, detected, progress?.signal);
+        if (!aligned.ok) return cancelledOr(progress, aligned);
+        const cropPath = await writeObservationCrop(deps, item.obsId, aligned.value, progress?.signal);
+        if (typeof cropPath !== 'string') return cancelledOr(progress, cropPath);
         const original = observationByObsId.get(item.obsId);
         if (original === undefined) continue;
         const updated = await deps.globalCatalog.upsertFaceObservation({ ...original, cropPath });
@@ -1269,11 +1293,11 @@ const indexFramesForFile = async (
       videoPath: input.videoPath,
       timestampS,
       fallbackFrameJpegPath: framePath,
-    });
+    }, progress?.signal);
     if (!detections.ok) return detections;
     let detectionIndex = 0;
     for (const detection of detections.value) {
-      const indexed = await indexDetection(deps, { fingerprint: input.fingerprint, frameTsS: timestampS }, framePath, frameIndex, detectionIndex, detection, pool, existingObsIds, 'video');
+      const indexed = await indexDetection(deps, { fingerprint: input.fingerprint, frameTsS: timestampS }, framePath, frameIndex, detectionIndex, detection, pool, existingObsIds, 'video', progress?.signal);
       if (!indexed.ok) return indexed;
       observationsAdded += indexed.value.observationsAdded;
       rejectedLowQuality += indexed.value.rejectedLowQuality;
@@ -1293,17 +1317,18 @@ const indexDetection = async (
   pool: FaceObservation[],
   existingObsIds: ReadonlySet<string>,
   media: FaceObservation['media'],
+  signal: AbortSignal | undefined,
   sourceDimensions?: { sourceWidth: number; sourceHeight: number } | undefined,
 ): Promise<Result<FacesIndexedCandidateCounts, AppError>> => {
   const obsId = `${input.fingerprint}:face:${frameIndex + 1}:${detectionIndex + 1}`;
   if (existingObsIds.has(obsId)) return ok({ observationsAdded: 0, rejectedLowQuality: 0 });
   const boxPx = Math.min(detection.bbox.width, detection.bbox.height);
   if (!passesFaceQuality({ score: detection.score, boxPx })) return ok({ observationsAdded: 0, rejectedLowQuality: 1 });
-  const aligned = await deps.faceEngine.align(frame, detection);
+  const aligned = await deps.faceEngine.align(frame, detection, signal);
   if (!aligned.ok) return aligned;
-  const cropPath = await writeObservationCrop(deps, obsId, aligned.value);
+  const cropPath = await writeObservationCrop(deps, obsId, aligned.value, signal);
   if (typeof cropPath !== 'string') return cropPath;
-  const embedded = await deps.faceEngine.embed(aligned.value);
+  const embedded = await deps.faceEngine.embed(aligned.value, signal);
   if (!embedded.ok) return embedded;
   const embedding = normalizeEmbedding([...embedded.value]);
   const observation: FaceObservation = {
@@ -1423,6 +1448,7 @@ const writeObservationCrop = async (
   deps: Pick<FacesIndexDeps, 'faceEngine' | 'fs' | 'globalCatalog'>,
   obsId: string,
   alignedCrop: AlignedFaceCrop,
+  signal: AbortSignal | undefined,
 ): Promise<string | Result<never, AppError>> => {
   const parsed = parseFaceObsId(obsId);
   if (parsed === null) return { ok: false, error: appError('internal', `Cannot parse face observation id: ${obsId}`) };
@@ -1430,7 +1456,7 @@ const writeObservationCrop = async (
   const ensured = await deps.fs.ensureDirectory(directory);
   if (!ensured.ok) return ensured;
   const cropPath = deps.fs.join(directory, faceCropFileName(parsed));
-  const written = await deps.faceEngine.writeCrop(alignedCrop, cropPath);
+  const written = await deps.faceEngine.writeCrop(alignedCrop, cropPath, signal);
   if (!written.ok) return written;
   return cropPath;
 };

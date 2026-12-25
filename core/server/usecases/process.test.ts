@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   appError,
   defaultGeminiNativeProvider,
   geminiUsageAccounting,
   normalizeTagName,
+  ok,
   type AppError,
   type Result,
   type VideoStatus,
@@ -12,6 +13,7 @@ import {
 
 import { legacyReadOnlyArtifactRoot, readOnlyArtifactRoot } from './artifact-root.js';
 import { exportFolderSnapshot, folderSnapshotPath, importFolderSnapshot } from './catalog-snapshot.js';
+import type { JobProgress } from '../ports.js';
 import { normalizeKebabSlug } from './final-name.js';
 import { enqueueProcess } from './jobs.js';
 import { parseAnalysisResponse, parseTagsLine, processVideoPipeline, tempAudioPath, type ProcessDeps } from './process.js';
@@ -739,6 +741,30 @@ describe('process pipeline global catalog idempotency', () => {
     expect(legacyVariant?.description).toBe('Done elsewhere');
   });
 
+  it.each([
+    { mode: 'a single file', batch: undefined },
+    { mode: 'a drive run', batch: { current: 1, total: 2 } },
+  ])('ends as cancelled but keeps the finished analysis when $mode is cancelled during its thumbnail', async ({ batch }) => {
+    const deps = makeDeps('pending');
+    const globalCatalog = new InMemoryGlobalCatalogStore();
+    const controller = new AbortController();
+    vi.spyOn(deps.media, 'thumbnailFromFrame').mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'FFmpeg was cancelled') });
+    });
+    const flushesBefore = globalCatalog.flushCount;
+
+    const result = await processVideoPipeline({ ...deps, globalCatalog }, { ...baseInput, batch }, {
+      signal: controller.signal,
+      reportProgress: () => Promise.resolve(ok(undefined)),
+    });
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'processing_error', message: 'Job cancelled' } });
+    expect(await deps.catalogs.repo('/work').listVideos()).toMatchObject({ ok: true, value: [{ status: 'completed' }] });
+    expect(await globalCatalog.getAnalysis('hash-clip')).toMatchObject({ ok: true, value: { description: 'A useful clip.' } });
+    expect(globalCatalog.flushCount).toBe(flushesBefore + 1);
+  });
+
   it('stores the container creation time as the catalog capture instant', async () => {
     const deps = makeDeps('pending');
     const globalCatalog = new InMemoryGlobalCatalogStore();
@@ -1295,6 +1321,49 @@ describe('process pipeline global catalog idempotency', () => {
 
     expect(result.ok).toBe(true);
     expect(globalCatalog.flushCount).toBeGreaterThan(0);
+  });
+
+  it('warns about frames that could not be extracted and still completes the analysis', async () => {
+    const deps = makeDeps('pending');
+    deps.media.missingFrames.set(videoPath, [{ frame: 4, reason: 'no output' }, { frame: 6, reason: 'late' }]);
+    const events: JobProgress[] = [];
+
+    const result = await processVideoPipeline(deps, baseInput, {
+      signal: idleSignal,
+      reportProgress: (event) => {
+        events.push(event);
+        return Promise.resolve({ ok: true, value: undefined });
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(events).toContainEqual({
+      step: 'extracting_frames',
+      current: 1,
+      total: 1,
+      data: { video: videoPath, warning: 'Extracted 3 of 5 frames; missing 4, 6: no output' },
+    });
+  });
+
+  it('leaves the video status alone when the sampling probe is cancelled', async () => {
+    const deps = makeDeps('pending');
+    const controller = new AbortController();
+    const probe = vi.spyOn(deps.media, 'probe').mockImplementation((input) => {
+      expect(input.signal).toBe(controller.signal);
+      controller.abort();
+      return Promise.resolve({ ok: false, error: appError('processing_error', 'ffprobe was cancelled') });
+    });
+
+    const result = await processVideoPipeline(
+      deps,
+      { ...baseInput, framesMode: 'rate' },
+      { signal: controller.signal, reportProgress: () => Promise.resolve({ ok: true, value: undefined }) },
+    );
+
+    expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
+    expect(probe).toHaveBeenCalledOnce();
+    probe.mockRestore();
+    expect(await scanFolder(deps, { folder: '/work' })).toMatchObject({ ok: true, value: { videos: [{ status: 'pending' }] } });
   });
 
   it('emits a warning event and does not index when the fingerprint cannot be computed', async () => {

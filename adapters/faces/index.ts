@@ -37,8 +37,8 @@ export interface OrtSessionFactory {
 }
 
 export interface FaceImageIO {
-  decodeFrameRgb(input: FaceFrameInput): Promise<Result<RgbFrame, AppError>>;
-  encodeJpeg(frame: RgbFrame, outputPath: string): Promise<Result<void, AppError>>;
+  decodeFrameRgb(input: FaceFrameInput, signal?: AbortSignal | undefined): Promise<Result<RgbFrame, AppError>>;
+  encodeJpeg(frame: RgbFrame, outputPath: string, signal?: AbortSignal | undefined): Promise<Result<void, AppError>>;
 }
 
 export interface FaceEngineAdapterOptions {
@@ -87,15 +87,15 @@ export const SFACE_ALIGNMENT_TEMPLATE: readonly FacePoint[] = [
 const ffmpegImageIO = (): FaceImageIO => {
   const media = new FfmpegMediaAdapter();
   return {
-    decodeFrameRgb: (input) => input.kind === 'image-path'
-      ? media.decodeFrameRgb({ kind: 'image-path', imagePath: input.frameJpegPath })
+    decodeFrameRgb: (input, signal) => input.kind === 'image-path'
+      ? media.decodeFrameRgb({ kind: 'image-path', imagePath: input.frameJpegPath }, signal)
       : media.decodeFrameRgb({
           kind: 'video-timestamp',
           videoPath: input.videoPath,
           timestampS: input.timestampS,
           ...(input.fallbackFrameJpegPath === undefined ? {} : { fallbackImagePath: input.fallbackFrameJpegPath }),
-        }),
-    encodeJpeg: (frame, outputPath) => media.encodeRgbJpeg(frame, outputPath),
+        }, signal),
+    encodeJpeg: (frame, outputPath, signal) => media.encodeRgbJpeg(frame, outputPath, signal),
   };
 };
 
@@ -128,12 +128,15 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     }
   }
 
-  async detect(frame: FaceFrameInput | string): Promise<Result<FaceDetection[], AppError>> {
+  async detect(
+    frame: FaceFrameInput | string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<FaceDetection[], AppError>> {
     const loaded = await this.load();
     if (!loaded.ok) return loaded;
     if (this.detector === null) return { ok: false, error: appError('internal', 'Face detector session is not loaded') };
     const input = normalizeFrameInput(frame);
-    const decoded = await this.readFrame(input);
+    const decoded = await this.readFrame(input, signal);
     if (!decoded.ok) return decoded;
     const prepared = createYuNetTensor(decoded.value);
     const inputName = this.detector.inputNames[0] ?? 'input';
@@ -144,9 +147,13 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     return ok(parseDetections(output.value, prepared.meta));
   }
 
-  async align(frame: FaceFrameInput | string, detection: FaceDetection): Promise<Result<AlignedFaceCrop, AppError>> {
+  async align(
+    frame: FaceFrameInput | string,
+    detection: FaceDetection,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<AlignedFaceCrop, AppError>> {
     const input = normalizeFrameInput(frame);
-    const decoded = await this.readFrame(input);
+    const decoded = await this.readFrame(input, signal);
     if (!decoded.ok) return decoded;
     const transform = estimateSimilarityTransform(faceAlignmentSource(detection.landmarks), SFACE_ALIGNMENT_TEMPLATE);
     const transformedNose = applySimilarityTransform(transform, detection.landmarks.nose);
@@ -162,11 +169,14 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     });
   }
 
-  async embed(alignedCrop: AlignedFaceCrop): Promise<Result<Float32Array, AppError>> {
+  async embed(
+    alignedCrop: AlignedFaceCrop,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<Float32Array, AppError>> {
     const loaded = await this.load();
     if (!loaded.ok) return loaded;
     if (this.embedder === null) return { ok: false, error: appError('internal', 'Face embedder session is not loaded') };
-    const crop = await this.cropData(alignedCrop);
+    const crop = await this.cropData(alignedCrop, signal);
     if (!crop.ok) return crop;
     const inputName = this.embedder.inputNames[0] ?? 'input';
     const output = await this.runSession(this.embedder, {
@@ -180,7 +190,11 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     return ok(new Float32Array(normalizeEmbedding(values)));
   }
 
-  writeCrop(alignedCrop: AlignedFaceCrop, outputPath: string): Promise<Result<void, AppError>> {
+  writeCrop(
+    alignedCrop: AlignedFaceCrop,
+    outputPath: string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<void, AppError>> {
     const data = alignedCrop.data;
     if (data === undefined) {
       return Promise.resolve({ ok: false, error: appError('processing_error', 'Aligned crop has no pixel data') });
@@ -189,7 +203,7 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
       width: alignedCrop.width,
       height: alignedCrop.height,
       data,
-    }, outputPath);
+    }, outputPath, signal);
   }
 
   dispose(): Promise<Result<void, AppError>> {
@@ -215,12 +229,15 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     });
   }
 
-  private async readFrame(frame: FaceFrameInput | string): Promise<Result<RgbFrame, AppError>> {
+  private async readFrame(
+    frame: FaceFrameInput | string,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<RgbFrame, AppError>> {
     const input = normalizeFrameInput(frame);
     const cacheKey = frameCacheKey(input);
     const cached = this.frameCache.get(cacheKey);
     if (cached !== undefined) return ok(cached);
-    const decoded = await this.imageIO.decodeFrameRgb(input);
+    const decoded = await this.imageIO.decodeFrameRgb(input, signal);
     if (!decoded.ok) return decoded;
     this.frameCache.set(cacheKey, decoded.value);
     if (input.kind === 'video-timestamp' && input.fallbackFrameJpegPath !== undefined) {
@@ -229,11 +246,14 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     return decoded;
   }
 
-  private async cropData(alignedCrop: AlignedFaceCrop): Promise<Result<RgbFrame, AppError>> {
+  private async cropData(
+    alignedCrop: AlignedFaceCrop,
+    signal: AbortSignal | undefined,
+  ): Promise<Result<RgbFrame, AppError>> {
     if (alignedCrop.data !== undefined) {
       return ok({ width: alignedCrop.width, height: alignedCrop.height, data: alignedCrop.data });
     }
-    const aligned = await this.align(alignedCrop.frame, alignedCrop.detection);
+    const aligned = await this.align(alignedCrop.frame, alignedCrop.detection, signal);
     if (!aligned.ok) return aligned;
     const data = aligned.value.data;
     if (data === undefined) return { ok: false, error: appError('processing_error', 'Face alignment produced no pixels') };
