@@ -36,6 +36,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - Interrupted thumbnail and face crop writes no longer leave a broken file that counts as finished: both are written to a temporary file and renamed into place, and empty thumbnails left by earlier versions are regenerated.
 - `process` and `faces index` report frames that could not be extracted, as a `warning` on the `extracting_frames` and `faces_extracting_frames` events, instead of dropping them silently. One frame that times out is reported this way; two in a row fail the file.
 - Cancelling a drive run no longer counts the file it was processing as failed, and cancelling photo previews stops at the current photo instead of finishing the batch and reporting success. A `process` job cancelled while it writes the thumbnail ends as cancelled and keeps the finished analysis.
+- Videos whose rotation is stored only in the display matrix, as most phones record it, now report their rotation, so portrait clips get a portrait preview frame instead of a landscape one.
 - An ffmpeg process that closes its input early now fails that one operation instead of crashing the app with an unhandled `EPIPE`.
 - The partial content fingerprint completes short reads instead of hashing a zero-filled tail, and reports an I/O error (`EIO`, a file truncated after its size was read) as `read_error` instead of an unavailable fingerprint; only a missing path still yields none, and an error while closing the file no longer discards the fingerprint or hides the original read error.
 
