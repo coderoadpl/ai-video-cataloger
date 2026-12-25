@@ -11,13 +11,6 @@ public enum CatalogError: Error, Equatable, Sendable {
     case emptySearchQuery
     case relevanceRequiresQuery
     case sqlite(code: Int32, message: String)
-
-    var isSchemaMismatch: Bool {
-        switch self {
-        case .migrationRequired, .snapshotIncompatible: true
-        default: false
-        }
-    }
 }
 
 extension CatalogError: LocalizedError {

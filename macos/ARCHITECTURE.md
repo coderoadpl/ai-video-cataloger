@@ -107,8 +107,10 @@ two seconds, and a source decides on its own queue whether a new clone is due:
 - The clone, its integrity check and its schema check finish before the snapshot
   is published. The next query on each connection switches to it.
 - After a failure the source waits 4 s, then twice as long each time up to 60 s.
-  An unsupported schema is not copied again until the file changes. Reload
-  Catalog and Try Again refresh at once and keep the current view.
+  An unsupported schema is not copied again until the file changes. Neither is a
+  damaged database, once a second copy of the same version has confirmed the
+  damage: a single damaged copy can come from a healthy source. Reload Catalog
+  and Try Again refresh at once and keep the current view.
 - Periodic work, including the copy and the checks, runs at utility priority. The
   first opening, Reload Catalog and Try Again are user-initiated.
 

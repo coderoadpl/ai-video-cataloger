@@ -65,31 +65,6 @@ struct BackgroundSnapshotTests {
         #expect(try fixture.footprint() == before)
     }
 
-    @Test func unsupportedSchemaIsCopiedOnceUntilTheFileChanges() async throws {
-        let copies = Mutex(0)
-        let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion) { source, destination in
-            if !destination.hasSuffix("-wal") { copies.withLock { $0 += 1 } }
-            try PrivateClone.copyOnWrite(source, destination)
-        }
-        func refresh(times: Int) async { for _ in 0..<times { await source.refresh() } }
-        try await source.open()
-        let writer = try CatalogWriter(path: path)
-        try writer.execute("UPDATE schema_meta SET version = 20")
-        await refresh(times: 2)
-        #expect(copies.withLock { $0 } == 2)
-        #expect((source.published.failure as? CatalogError)?.isSchemaMismatch == true)
-        await refresh(times: 5)
-        #expect(copies.withLock { $0 } == 2)
-        await source.refresh(immediately: true)
-        #expect(copies.withLock { $0 } == 3)
-
-        try writer.execute("UPDATE schema_meta SET version = 19")
-        await refresh(times: 2)
-        #expect(copies.withLock { $0 } == 4)
-        #expect(source.published.failure == nil)
-        #expect(source.published.generation == 2)
-    }
-
     @Test func busySourceKeepsTheSnapshotAndRecovers() async throws {
         let isBusy = Mutex(false)
         let source = CatalogSource(path: path, supportedVersion: CatalogSchema.catalogVersion) { source, destination in
@@ -129,6 +104,136 @@ struct BackgroundSnapshotTests {
         await source.refresh()
         #expect(copies.withLock { $0 } == 2)
         #expect(source.published.generation == 2)
+    }
+}
+
+@Suite("A copy that cannot be used is not made again and again")
+struct RepeatedCopyTests {
+    private final class Probe: Sendable {
+        enum Copy { case faithful, torn, failing }
+
+        private let state = Mutex((copy: Copy.faithful, copies: 0, time: ContinuousClock.now))
+
+        var copies: Int { state.withLock { $0.copies } }
+        func makeCopies(_ copy: Copy) { state.withLock { $0.copy = copy } }
+
+        func source(_ path: String, version: Int) -> CatalogSource {
+            CatalogSource(path: path, supportedVersion: version, copyFile: copyFile, now: { self.state.withLock { $0.time } })
+        }
+
+        func refresh(_ source: CatalogSource, after seconds: Int...) async -> Int {
+            let before = copies
+            for wait in seconds {
+                state.withLock { $0.time += .seconds(wait) }
+                await source.refresh()
+            }
+            return copies - before
+        }
+
+        private func copyFile(_ source: String, _ destination: String) throws {
+            guard !destination.hasSuffix("-wal") else { return try PrivateClone.copyOnWrite(source, destination) }
+            let copy = state.withLock {
+                $0.copies += 1
+                return $0.copy
+            }
+            if copy == .failing { throw CocoaError(.fileReadUnknown) }
+            try PrivateClone.copyOnWrite(source, destination)
+            guard copy == .torn else { return }
+            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: destination))
+            defer { try? handle.close() }
+            let size = try handle.seekToEnd()
+            try handle.seek(toOffset: size / 2)
+            try handle.write(contentsOf: Data(repeating: 0xFF, count: Int(size / 4)))
+        }
+    }
+
+    private static let change = "UPDATE files SET size = size + 1"
+
+    private let fixture: SyntheticHome
+    private let probe = Probe()
+
+    init() throws { fixture = try SyntheticHome() }
+
+    private func openedCatalog() async throws -> CatalogSource {
+        let source = probe.source(fixture.home.catalogDatabase, version: CatalogSchema.catalogVersion)
+        try await source.open()
+        return source
+    }
+
+    private func isDamaged(_ source: CatalogSource) -> Bool {
+        if case .snapshotDamaged = source.published.failure as? CatalogError { true } else { false }
+    }
+
+    @Test func unsupportedSchemaIsCopiedOnceUntilTheFileChanges() async throws {
+        let source = try await openedCatalog()
+        let writer = try CatalogWriter(path: fixture.home.catalogDatabase)
+        try writer.execute("UPDATE schema_meta SET version = 20")
+        #expect(await probe.refresh(source, after: 0, 2) == 1)
+        let failure = CatalogError.snapshotIncompatible(database: "catalog.db", found: 20, supported: 19)
+        #expect(source.published.failure as? CatalogError == failure)
+        #expect(await probe.refresh(source, after: 4, 8, 60, 3600) == 0)
+        await source.refresh(immediately: true)
+        #expect(probe.copies == 3)
+
+        try writer.execute("UPDATE schema_meta SET version = 19")
+        #expect(await probe.refresh(source, after: 0, 2) == 1)
+        #expect(source.published.failure == nil)
+        #expect(source.published.generation == 2)
+    }
+
+    @Test(arguments: [
+        ("catalog.db", "search_documents", CatalogSchema.catalogVersion),
+        ("photos.db", "photo_search_documents", CatalogSchema.photosVersion),
+    ])
+    func damagedDatabaseIsCopiedTwiceUntilTheFileChanges(database: String, table: String, version: Int) async throws {
+        let path = "\(fixture.home.root)/\(database)"
+        let source = probe.source(path, version: version)
+        try await source.open()
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("UPDATE \(table) SET description = description || ' unindexed' WHERE docid = 1")
+        #expect(await probe.refresh(source, after: 0, 2) == 1)
+        #expect(isDamaged(source))
+        #expect(await probe.refresh(source, after: 3) == 0)
+        #expect(await probe.refresh(source, after: 1) == 1)
+        #expect(await probe.refresh(source, after: 4, 8, 60, 3600) == 0)
+        #expect(isDamaged(source) && source.published.generation == 1)
+
+        await source.refresh(immediately: true)
+        #expect(probe.copies == 4)
+        #expect(await probe.refresh(source, after: 4, 8, 60, 3600) == 0)
+
+        try writer.execute("UPDATE \(table) SET description = replace(description, ' unindexed', '') WHERE docid = 1")
+        #expect(await probe.refresh(source, after: 0, 2) == 1)
+        #expect(source.published.failure == nil)
+        #expect(source.published.generation == 2)
+    }
+
+    @Test func aHealthyDatabaseSurvivesOneTornCopy() async throws {
+        let source = try await openedCatalog()
+        try CatalogWriter(path: fixture.home.catalogDatabase).execute(Self.change)
+        probe.makeCopies(.torn)
+        #expect(await probe.refresh(source, after: 0, 2) == 1)
+        #expect(isDamaged(source))
+        probe.makeCopies(.faithful)
+        #expect(await probe.refresh(source, after: 4) == 1)
+        #expect(source.published.failure == nil)
+        #expect(source.published.generation == 2)
+    }
+
+    @Test func aFailedCopyIsRetriedEvenAfterDamage() async throws {
+        let source = try await openedCatalog()
+        try CatalogWriter(path: fixture.home.catalogDatabase).execute(Self.change)
+        probe.makeCopies(.failing)
+        #expect(await probe.refresh(source, after: 0, 2, 4, 8, 16, 32, 60, 60) == 7)
+        probe.makeCopies(.torn)
+        #expect(await probe.refresh(source, after: 60, 60, 60, 60) == 2)
+
+        probe.makeCopies(.failing)
+        await source.refresh(immediately: true)
+        #expect(source.published.failure is CocoaError)
+        #expect(await probe.refresh(source, after: 4, 8) == 2)
+        probe.makeCopies(.torn)
+        #expect(await probe.refresh(source, after: 16, 32, 60) == 1)
     }
 }
 

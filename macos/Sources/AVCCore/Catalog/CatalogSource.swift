@@ -17,6 +17,7 @@ actor CatalogSource {
     private let supportedVersion: Int
     private let isOptional: Bool
     private let copyFile: PrivateClone.CopyFile
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let queue: DispatchSerialQueue
     private let state = Mutex(Published())
     private var schedule = RefreshSchedule()
@@ -26,7 +27,8 @@ actor CatalogSource {
 
     init(
         path: String, supportedVersion: Int, isOptional: Bool = false,
-        copyFile: @escaping PrivateClone.CopyFile = PrivateClone.copyOnWrite
+        copyFile: @escaping PrivateClone.CopyFile = PrivateClone.copyOnWrite,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         name = (path as NSString).lastPathComponent
         queue = DispatchSerialQueue(label: "avc.snapshot.\(name)")
@@ -34,6 +36,7 @@ actor CatalogSource {
         self.supportedVersion = supportedVersion
         self.isOptional = isOptional
         self.copyFile = copyFile
+        self.now = now
     }
 
     func open() throws {
@@ -57,7 +60,7 @@ actor CatalogSource {
             state.withLock { $0.refreshFailure = nil }
             return schedule.succeeded()
         }
-        guard schedule.isDue(signature, now: .now) || immediately else { return }
+        guard schedule.isDue(signature, now: now()) || immediately else { return }
         do {
             publish(isPresent || !isOptional ? try prepare(qos: immediately ? .userInitiated : .utility) : nil)
         } catch {
@@ -93,10 +96,13 @@ actor CatalogSource {
 
     private func fail(_ error: any Error, at signature: SourceSignature?) {
         state.withLock { $0.refreshFailure = error }
-        if let signature, (error as? CatalogError)?.isSchemaMismatch == true {
+        switch (error as? CatalogError, signature) {
+        case (.migrationRequired, let signature?), (.snapshotIncompatible, let signature?):
             schedule.refused(signature)
-        } else {
-            schedule.failed(now: .now)
+        case (.snapshotDamaged, let signature?):
+            schedule.damaged(signature, now: now())
+        default:
+            schedule.failed(now: now())
         }
     }
 }
