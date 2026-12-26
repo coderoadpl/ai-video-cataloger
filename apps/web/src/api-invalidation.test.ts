@@ -12,6 +12,7 @@ const cases = [
   ['faces', actions.petsStatus, actions.petArtifacts],
   ['pets', actions.petsPeople, actions.modelsWhisper],
   ['pets', actions.petsStatus, actions.faceArtifacts],
+  ['pets', actions.doctor, actions.providers],
   ['drive', actions.petsStatus, actions.petArtifacts],
   ['config', actions.petsStatus, actions.petsPeople],
   ['config', actions.readiness(), actions.facesPeople],

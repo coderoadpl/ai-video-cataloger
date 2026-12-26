@@ -306,6 +306,11 @@ succeeds and reports `pets_pass_skipped` (`photo-pets-skipped` for photos), and
 `ai-video-cataloger pets index <root>` builds the index afterwards
 ([ADR-0024](docs/decisions/0024-local-pet-recognition.md)).
 
+In the desktop app the same switch is **Settings → Pet recognition**, right after the face
+controls. Turning it on without the model pack offers the installation there; **Models**
+also shows the pack and removes it. Turning the switch off deletes nothing. **Delete all pet
+data** appears in Settings while any pet data is stored and never touches people.
+
 The `pets` commands mirror the `faces` ones: `pets list` shows every pet with its species
 and its name, or `Pet N` without one, and `pets recluster`, `name`, `merge`, `forget` and
 `purge` work on pets only. `pets status` always answers; indexing and regrouping need

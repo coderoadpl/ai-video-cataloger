@@ -373,6 +373,24 @@ export interface Dictionary {
     downloading: string;
     deleteModelTitle: string;
     deleteModelText: (modelName: string | null) => string;
+    pack: {
+      sectionTitle: string;
+      titles: { face: string; pet: string };
+      states: { installed: string; missing: string; damaged: string };
+      size: (mib: number) => string;
+      install: string;
+      reinstall: string;
+      remove: string;
+      actionName: (action: string, title: string) => string;
+      downloading: (title: string) => string;
+      installing: (title: string) => string;
+      installed: (title: string) => string;
+      installFailed: (message: string) => string;
+      removed: (title: string) => string;
+      removePetsTitle: string;
+      removePetsBody: (mib: number) => string;
+      inUse: string;
+    };
     terminal: {
       downloadingWhisper: (model: string) => string;
       whisperDownloaded: (model: string) => string;
@@ -697,6 +715,14 @@ export interface Dictionary {
     facesPairScopeCareful: string;
     facesPairScopeStandard: string;
     facesPairScopeWide: string;
+    petsSectionTitle: string;
+    petsEnableLabel: string;
+    petsHelper: string;
+    petsDisableHelper: string;
+    petsPurge: string;
+    petsPurgeBody: string;
+    petsPurged: string;
+    petsPurgeFailed: string;
     geminiBatchSectionTitle: string;
     geminiBatchEnableLabel: string;
     geminiBatchHelper: string;
@@ -1501,6 +1527,24 @@ export const en: Dictionary = {
     downloading: 'Downloading',
     deleteModelTitle: 'Delete model',
     deleteModelText: (modelName) => `Delete the ${modelName} Whisper model from disk? You can download it again later.`,
+    pack: {
+      sectionTitle: 'Recognition models',
+      titles: { face: 'Face grouping models', pet: 'Pet recognition models' },
+      states: { installed: 'Installed', missing: 'Not installed', damaged: 'Damaged' },
+      size: (mib) => `about ${String(mib)} MiB`,
+      install: 'Install models',
+      reinstall: 'Install again',
+      remove: 'Remove models',
+      actionName: (action, title) => `${action}: ${title}`,
+      downloading: (title) => `Downloading: ${title}`,
+      installing: (title) => `${title}: downloading…`,
+      installed: (title) => `${title}: installed`,
+      installFailed: (message) => `Could not install the models: ${message}`,
+      removed: (title) => `${title}: removed`,
+      removePetsTitle: 'Remove the pet recognition models?',
+      removePetsBody: (mib) => `This frees about ${String(mib)} MiB. Pets already found stay, but new photos and videos are not checked for pets until you install the models again.`,
+      inUse: 'These models are being used or downloaded right now, in the app or from the command line. Try again when that finishes.',
+    },
     terminal: {
       downloadingWhisper: (model) => `Downloading Whisper model: ${model}…`,
       whisperDownloaded: (model) => `Model ${model} downloaded successfully`,
@@ -1861,6 +1905,14 @@ export const en: Dictionary = {
     facesPairScopeCareful: 'Careful',
     facesPairScopeStandard: 'Standard',
     facesPairScopeWide: 'Wide',
+    petsSectionTitle: 'Pet recognition',
+    petsEnableLabel: 'Enable pet recognition',
+    petsHelper: 'Recognizes dogs and cats in photos and videos. Works only on this computer and needs a separate model pack.',
+    petsDisableHelper: 'Turning this off pauses recognition and deletes nothing: the pets already found and their names stay.',
+    petsPurge: 'Delete all pet data',
+    petsPurgeBody: 'This permanently deletes every recognized pet with its name, image crops and your answers about it. People are not affected. It cannot be undone.',
+    petsPurged: 'Deleted all pet data',
+    petsPurgeFailed: 'Failed to delete all pet data',
     geminiBatchSectionTitle: 'Gemini batch mode (whole-tree runs)',
     geminiBatchEnableLabel: 'Send whole-tree runs to the Gemini Batch API (half price)',
     geminiBatchHelper: 'Files are uploaded one by one, then the whole run waits for a single batch job. '
@@ -2726,6 +2778,24 @@ export const pl: Dictionary = {
     downloading: 'Pobieranie',
     deleteModelTitle: 'Usuń model',
     deleteModelText: (modelName) => `Usunąć model Whisper ${modelName} z dysku? Możesz pobrać go ponownie później.`,
+    pack: {
+      sectionTitle: 'Modele rozpoznawania',
+      titles: { face: 'Modele grupowania twarzy', pet: 'Modele rozpoznawania zwierząt' },
+      states: { installed: 'Zainstalowane', missing: 'Niezainstalowane', damaged: 'Uszkodzone' },
+      size: (mib) => `ok. ${String(mib)} MiB`,
+      install: 'Zainstaluj modele',
+      reinstall: 'Zainstaluj ponownie',
+      remove: 'Usuń modele',
+      actionName: (action, title) => `${action}: ${title}`,
+      downloading: (title) => `Pobieranie: ${title}`,
+      installing: (title) => `${title}: pobieranie…`,
+      installed: (title) => `${title}: zainstalowano`,
+      installFailed: (message) => `Nie udało się zainstalować modeli: ${message}`,
+      removed: (title) => `${title}: usunięto`,
+      removePetsTitle: 'Usunąć modele rozpoznawania zwierząt?',
+      removePetsBody: (mib) => `Zwolni to ok. ${String(mib)} MiB. Znalezione zwierzęta zostaną, ale na nowych zdjęciach i filmach nie będą rozpoznawane, dopóki nie zainstalujesz modeli ponownie.`,
+      inUse: 'Te modele są teraz używane lub pobierane, w aplikacji albo z wiersza poleceń. Spróbuj ponownie, gdy to się skończy.',
+    },
     terminal: {
       downloadingWhisper: (model) => `Pobieranie modelu Whisper: ${model}…`,
       whisperDownloaded: (model) => `Model ${model} pobrany`,
@@ -3094,6 +3164,14 @@ export const pl: Dictionary = {
     facesPairScopeCareful: 'Ostrożnie',
     facesPairScopeStandard: 'Standardowo',
     facesPairScopeWide: 'Szeroko',
+    petsSectionTitle: 'Rozpoznawanie zwierząt',
+    petsEnableLabel: 'Włącz rozpoznawanie zwierząt',
+    petsHelper: 'Rozpoznaje psy i koty na zdjęciach i filmach. Działa tylko na tym komputerze i wymaga osobnego pakietu modeli.',
+    petsDisableHelper: 'Wyłączenie wstrzymuje rozpoznawanie i niczego nie usuwa: znalezione zwierzęta i ich imiona zostają.',
+    petsPurge: 'Usuń wszystkie dane o zwierzętach',
+    petsPurgeBody: 'To trwale usuwa wszystkie rozpoznane zwierzęta, ich imiona, wycinki obrazów i Twoje odpowiedzi na ich temat. Dane osób pozostaną bez zmian. Tego nie można cofnąć.',
+    petsPurged: 'Usunięto wszystkie dane o zwierzętach',
+    petsPurgeFailed: 'Nie udało się usunąć wszystkich danych o zwierzętach',
     geminiBatchSectionTitle: 'Tryb wsadowy Gemini (analiza drzewa folderów)',
     geminiBatchEnableLabel: 'Wysyłaj analizę drzewa przez Gemini Batch API (połowa ceny)',
     geminiBatchHelper: 'Pliki są wysyłane po kolei, a potem cały przebieg czeka na jedno zadanie wsadowe. '

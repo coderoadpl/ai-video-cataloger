@@ -18,6 +18,7 @@ import { useCatalogIndex } from './features/library/use-catalog-index.js';
 import { MapView } from './features/map/MapView.js';
 import { useCatalogLocations, type CatalogLocation } from './features/map/use-catalog-locations.js';
 import { ModelManagerModal } from './features/models/ModelManagerModal.js';
+import { ModelPack } from './features/models/ModelPack.js';
 import { FacesIndexAction } from './features/people/FacesIndexAction.js';
 import { PeopleView } from './features/people/PeopleView.js';
 import { PhotosAnalysisSidebar } from './features/photos/PhotosAnalysisSidebar.js';
@@ -334,6 +335,9 @@ export const AppLayoutWorkspace = () => {
             onClose={close}
             onSaved={() => { void readiness.refresh(); }}
             onRunWizard={() => open('setup')}
+            renderPetModelPack={(petsEnabled) => (
+              <ModelPack kind="pet" addLine={terminal.addLine} quietWhenMissing={!petsEnabled} />
+            )}
           />
           <ModelManagerModal open={modal === 'models'} onClose={close} addLine={terminal.addLine} />
           <PrerequisitesModal

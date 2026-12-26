@@ -30,7 +30,7 @@ const affectedKeys = {
   drive: [...catalog, ...browse, family(actions.variants({ fingerprint: ' ' })), ...people],
   photos: [family(actions.photosStatus()), ...browse, actions.indexStatus.queryKey],
   faces: [...people, actions.faceArtifacts.queryKey, ...browse],
-  pets: [...people, actions.petArtifacts.queryKey, ...browse],
+  pets: [...people, actions.petArtifacts.queryKey, actions.doctor.queryKey, ...browse],
   config,
   credentials: [actions.providers.queryKey, ...readiness],
   localAi,

@@ -162,6 +162,17 @@ opened through the fullscreen media viewer.
 | FACE-12 | P1 | Faces on, models installed, unanalyzed folder tree | 1. Run a folder-tree analysis (GUI or `process-drive`). | Groupings appear in People **without** clicking *Index faces*; run summary reports `faces: indexed …`. |
 | FACE-13 | P1 | Faces on, models **missing** | 1. Run `process-drive <root> --json`. | Run exits 0; a `faces_pass_skipped` event with `reason: "artifacts_missing"`; `run-summary` carries `faces.ran: false`; the human line names `models faces install`. |
 
+### 3.5a PETS — opt-in, model pack, purge
+
+| ID | Pri | Preconditions | Steps | Expected |
+|---|---|---|---|---|
+| PET-01 | P1 | Fresh install, folder open | 1. Open Settings. | **Enable pet recognition (Włącz rozpoznawanie zwierząt)** follows the face controls and is off; the copy says it works only on this computer, recognizes dogs and cats, and that turning it off deletes nothing. |
+| PET-02 | P1 | Pack not installed | 1. Turn the switch on. 2. **Install models (Zainstaluj modele)**. | The pack row appears under the switch with about 124 MiB and Apache-2.0; progress runs to 100% without going back; state becomes **Installed (Zainstalowane)**. |
+| PET-03 | P2 | Pack download running | 1. Close and reopen Settings or Models. | The same download is shown, no second one starts. |
+| PET-04 | P1 | Pack installed, app open | 1. Models → **Remove models (Usuń modele)**. 2. Cancel, then repeat and confirm. | Cancel changes nothing; confirming removes the pack from disk, pets already found stay. |
+| PET-05 | P2 | `pets index` running from the command line | 1. Remove the models in the app. | The dialog stays open and says the models are in use; nothing is deleted. |
+| PET-06 | P1 | Pet data stored, switch off | 1. Settings → **Delete all pet data (Usuń wszystkie dane o zwierzętach)**, confirm. | The dialog says people are not affected. **Verify**: `pets status --json` returns `petCount:0, observationCount:0`; `faces status --json` is unchanged; the button disappears. |
+
 ### 3.6 SETTINGS + WIZARD — languages, models, readiness
 
 | ID | Pri | Preconditions | Steps | Expected |

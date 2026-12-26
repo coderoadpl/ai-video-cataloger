@@ -1,6 +1,7 @@
 import { useState, type ReactElement } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,7 @@ import {
   configValueSourcesSchema,
   type localAiRequirementsOutputSchema,
   type localAiTierSchema,
+  type petsStatusOutputSchema,
   type storedConfigSchema,
 } from '@core/contract/index.js';
 
@@ -239,8 +241,22 @@ const stubEndpoints = (
       HttpResponse.json({ ok: true, data: requirements(tiers) }),
     ),
     http.get('/api/index/status', () => HttpResponse.json({ ok: true, data: indexStatus(spend) })),
+    http.get('/api/pets/status', () => HttpResponse.json({ ok: true, data: petsStatus({}) })),
   );
 };
+
+const petsStatus = (overrides: Partial<z.output<typeof petsStatusOutputSchema>>): z.output<typeof petsStatusOutputSchema> => ({
+  enabled: false,
+  artifactsInstalled: false,
+  videosIndexed: 0,
+  photosWithPets: 0,
+  photosProcessed: 0,
+  staleVideoFiles: 0,
+  stalePhotoFiles: 0,
+  petCount: 0,
+  observationCount: 0,
+  ...overrides,
+});
 
 describe('settings modal', () => {
   it('asks for a folder when none is selected', () => {
@@ -928,7 +944,7 @@ describe('settings modal', () => {
 
     expect(await screen.findByText('Local face grouping (experimental)')).toBeDefined();
     expect(screen.getByText(/face grouping is opt-in/u).textContent).toContain('grouping');
-    expect(screen.queryByText(/recognition/iu)).toBeNull();
+    expect(screen.queryByText(/face recognition/iu)).toBeNull();
     expect(screen.getByTestId('faces-disable-helper').textContent).toBe(en.settingsModal.facesDisableHelper);
 
     fireEvent.click(screen.getByTestId('faces-enabled-switch'));
@@ -1005,6 +1021,123 @@ describe('settings modal', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('settings-faces-pair-scope-wide').getAttribute('disabled')).toBeNull());
+  });
+
+  it('offers pet recognition right after the face controls, off by default, and saves it', async () => {
+    const bodies: unknown[] = [];
+    stubEndpoints(emptyConfig);
+    server.use(
+      http.post('/api/config', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({
+          ok: true,
+          data: { key: 'pets_enabled', value: 'true', previousValue: null, scope: 'home' as const, ignoredFolderValue: null },
+        });
+      }),
+    );
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    renderThemed(<SettingsModal open folder={FOLDER} onClose={onClose} />);
+
+    const petsSwitch = await screen.findByRole('switch', { name: en.settingsModal.petsEnableLabel });
+    expect(petsSwitch.matches(':checked')).toBe(false);
+    const section = screen.getByTestId('settings-pets');
+    expect(screen.getByTestId('settings-faces').nextElementSibling).toBe(section);
+    expect(section.textContent).toContain(en.settingsModal.petsSectionTitle);
+    expect(section.textContent).toContain(en.settingsModal.petsHelper);
+    expect(screen.getByTestId('pets-disable-helper').textContent).toBe(en.settingsModal.petsDisableHelper);
+
+    petsSwitch.focus();
+    await user.keyboard(' ');
+    expect(petsSwitch.matches(':checked')).toBe(true);
+    expect(bodies).toEqual([]);
+    await user.click(screen.getByTestId('settings-save'));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(bodies).toEqual([{ key: 'pets_enabled', value: 'true' }]);
+  });
+
+  it('tells the pack slot whether pets are wanted, as soon as the switch moves', async () => {
+    stubEndpoints(emptyConfig);
+    renderThemed(
+      <SettingsModal
+        open
+        folder={FOLDER}
+        onClose={vi.fn()}
+        renderPetModelPack={(petsEnabled) => <p data-testid="pack-slot">{petsEnabled ? 'wanted' : 'not wanted'}</p>}
+      />,
+    );
+
+    expect((await screen.findByTestId('pack-slot')).textContent).toBe('not wanted');
+    fireEvent.click(screen.getByRole('switch', { name: en.settingsModal.petsEnableLabel }));
+    expect(screen.getByTestId('pack-slot').textContent).toBe('wanted');
+    expect(screen.getByTestId('settings-pets').contains(screen.getByTestId('pack-slot'))).toBe(true);
+  });
+
+  it('hides the pet purge while there is no pet data', async () => {
+    stubEndpoints({ ...emptyConfig, pets_enabled: 'true' });
+    const { queryClient } = renderThemed(<SettingsModal open folder={FOLDER} onClose={vi.fn()} />);
+
+    await screen.findByTestId('settings-pets');
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole('button', { name: en.settingsModal.petsPurge })).toBeNull();
+  });
+
+  it('purges pets with the switch off, only after a confirmation that people stay', async () => {
+    stubEndpoints(emptyConfig);
+    let observations = 4;
+    const purges: unknown[] = [];
+    server.use(
+      http.get('/api/pets/status', () => HttpResponse.json({ ok: true, data: petsStatus({ observationCount: observations }) })),
+      http.post('/api/pets/purge', async ({ request }) => {
+        purges.push(await request.json());
+        observations = 0;
+        return HttpResponse.json({ ok: true, data: { petsDeleted: 0, observationsDeleted: 4, cropPathsDeleted: 4 } });
+      }),
+    );
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    renderThemed(<><SettingsModal open folder={FOLDER} onClose={onClose} /><SavedSnackbar /></>);
+
+    await user.click(await screen.findByRole('button', { name: en.settingsModal.petsPurge }));
+    const dialog = await screen.findByTestId('pets-purge-confirm-dialog');
+    expect(dialog.textContent).toContain(en.settingsModal.petsPurgeBody);
+    expect(en.settingsModal.petsPurgeBody).toContain('People are not affected');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('pets-purge-confirm-dialog')).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(purges).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: en.settingsModal.petsPurge }));
+    await user.click(await screen.findByTestId('pets-purge-confirm'));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: en.settingsModal.petsPurge })).toBeNull());
+    expect(purges).toEqual([{ force: true }]);
+    expect(await screen.findByText(en.settingsModal.petsPurged)).toBeDefined();
+    expect(screen.getByTestId('settings-modal')).toBeDefined();
+  });
+
+  it('keeps the purge dialog open with the reason when it fails', async () => {
+    stubEndpoints(emptyConfig);
+    server.use(
+      http.get('/api/pets/status', () => HttpResponse.json({ ok: true, data: petsStatus({ petCount: 1, observationCount: 4 }) })),
+      http.post('/api/pets/purge', () => HttpResponse.json(
+        { ok: false, error: { code: 'internal', message: 'disk full' } },
+        { status: 500 },
+      )),
+    );
+    const user = userEvent.setup();
+    renderThemed(<SettingsModal open folder={FOLDER} onClose={vi.fn()} />);
+
+    await user.click(await screen.findByRole('button', { name: en.settingsModal.petsPurge }));
+    await user.click(await screen.findByTestId('pets-purge-confirm'));
+
+    expect((await screen.findByTestId('pets-purge-confirm-error')).textContent).toBe(`${en.settingsModal.petsPurgeFailed}: disk full`);
+  });
+
+  it('names the pet controls in natural Polish', () => {
+    expect(pl.settingsModal.petsSectionTitle).toBe('Rozpoznawanie zwierząt');
+    expect(pl.settingsModal.petsPurge).toBe('Usuń wszystkie dane o zwierzętach');
   });
 
   it('saves the UI language globally so the switch applies and persists', async () => {
