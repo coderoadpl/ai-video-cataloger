@@ -310,3 +310,32 @@ it.each([3000, 30000, 100000, 300000])('bounds retained row storage without disa
   expect(rowCount).toBeLessThanOrEqual(peopleCount);
   expect(rowCount * (rowLimit * 4 * Float64Array.BYTES_PER_ELEMENT + 256)).toBeLessThanOrEqual(8 * 1024 * 1024);
 });
+
+describe('pet pair band', () => {
+  const pets = (similarity: number): PeoplePairCandidatesInput => {
+    const input = pairInput([
+      { ...pairPerson('a', 0), centroid: [1, 0] },
+      { ...pairPerson('b', 0), centroid: [similarity, Math.sqrt(1 - similarity ** 2)] },
+    ]);
+    return { ...input, kind: 'pet', askLow: 0.2, cut: 0.35 };
+  };
+  it.each([[0.1999, 0], [0.2, 1], [0.35, 1], [0.5999, 1], [0.6001, 0], [1, 0]])('offers a centroid similarity of %s: %s', (similarity, pending) => {
+    expect(buildPeoplePairCandidates(pets(similarity)).pending).toBe(pending);
+  });
+  it('does not let one look-alike frame pull a pair from below the band', () => {
+    const exemplarEmbeddings = new Map([['a', new Float32Array([1, 0])], ['b', new Float32Array([1, 0])]]);
+    expect(buildPeoplePairCandidates({ ...pets(0.1), exemplarEmbeddings }).pending).toBe(0);
+    expect(buildPeoplePairCandidates({ ...pets(0.1), kind: 'face', exemplarEmbeddings }).pending).toBe(1);
+  });
+  it('separates animals on hidden photos too', () => {
+    const together = pets(0.4);
+    const hidden = (personId: string): FaceObservationSummary => ({ ...pairObs(`hidden-${personId}`, personId, 1, 'ph_shared'), media: 'photo' });
+    expect(buildPeoplePairCandidates({ ...together, anchorObservations: [hidden('a'), hidden('b')] }).pending).toBe(0);
+  });
+  it('does not reuse a face score cache for pets', () => {
+    const scoreCache: PeoplePairScoreCache = {};
+    const input = { ...pets(0.9), scoreCache, peopleVersion: 'same' };
+    expect(buildPeoplePairCandidates({ ...input, kind: 'face' }).pending).toBe(1);
+    expect(buildPeoplePairCandidates(input).pending).toBe(0);
+  });
+});

@@ -616,7 +616,7 @@ const traitsOf = (profile: SubjectClusteringProfile, sighting: SubjectSighting):
         species: new Set(sighting.species === null || sighting.species === undefined ? [] : [sighting.species]),
       };
 
-const areDistinctAnimals = (left: SubjectTraits, right: SubjectTraits): boolean => {
+export const areDistinctAnimals = (left: SubjectTraits, right: SubjectTraits): boolean => {
   const [fewer, more] = left.photos.size <= right.photos.size ? [left.photos, right.photos] : [right.photos, left.photos];
   for (const photo of fewer) if (more.has(photo)) return true;
   for (const species of left.species) if (right.species.size > 0 && !right.species.has(species)) return true;

@@ -3,6 +3,8 @@ import {
   FACE_ARTIFACTS,
   FACE_ENGINE_VERSION,
   FACE_IDENTITY_MIN_SCORE,
+  SUBJECT_KINDS,
+  animalTraitsByPerson,
   appError,
   boxIoU,
   faceObsId,
@@ -16,7 +18,9 @@ import {
   type FaceObservationSummary,
   type Person,
   type PersonObservationTotals,
+  type PetSpecies,
   type Result,
+  type SubjectKind,
 } from '@core/domain/index.js';
 
 import type {
@@ -32,10 +36,11 @@ import type {
   MediaPort,
   ModelDownloadPort,
   PhotosStore,
+  SubjectKindFilter,
 } from '../ports.js';
 import { photoArtifactsRoot, photoProxyPath } from './photo-artifacts.js';
 import { appliedFailure, cleanupObservationCrops, prepareObservationCropPath, reanchorFaceCropPath } from './subject-crops.js';
-import { artifactsInstalled, ensureSubjectEnabled, subjectEnabled } from './subject-gates.js';
+import { artifactsInstalled, ensureSubjectEnabled, subjectEnabled, type SubjectGateDeps } from './subject-gates.js';
 import {
   failAbortedIndex,
   runPhotoSubjectIndexPass,
@@ -121,6 +126,7 @@ interface FacePersonView extends Person {
   };
   exemplarCropPath: string | null;
   exemplarCropPaths: string[];
+  species?: PetSpecies | undefined;
 }
 
 export const facesIndex = async (
@@ -239,12 +245,43 @@ export const runFacesReclusterPass = (
 ): Promise<Result<FacesReclusterOutput, AppError>> =>
   runSubjectReclusterPass(deps, { kind: 'face', clusteringStep: 'faces_clustering', doneStep: 'faces_done' }, input, progress);
 
-export const facesPeople = async (deps: FacesPeopleDeps): Promise<Result<{ people: FacePersonView[] }, AppError>> => {
-  const enabled = await ensureFacesEnabled(deps);
-  if (!enabled.ok) return enabled;
-  const people = await deps.globalCatalog.listPeople('face');
+const enabledKinds = async (deps: SubjectGateDeps): Promise<Result<SubjectKind[], AppError>> => {
+  const kinds: SubjectKind[] = [];
+  for (const kind of SUBJECT_KINDS) {
+    const enabled = await subjectEnabled(deps, kind);
+    if (!enabled.ok) return enabled;
+    if (enabled.value) kinds.push(kind);
+  }
+  return ok(kinds);
+};
+
+const requestedKinds = async (deps: SubjectGateDeps, kind: SubjectKindFilter): Promise<Result<SubjectKind[], AppError>> => {
+  if (kind === 'all') {
+    const kinds = await enabledKinds(deps);
+    if (!kinds.ok || kinds.value.length > 0) return kinds;
+  }
+  const single = kind === 'all' ? 'face' : kind;
+  const enabled = await ensureSubjectEnabled(deps, single);
+  return enabled.ok ? ok([single]) : enabled;
+};
+
+const ensureTargetsEnabled = async (deps: FacesDeps, personIds: readonly string[]): Promise<Result<void, AppError>> => {
+  const kinds = new Set<SubjectKind>();
+  for (const personId of personIds) {
+    const person = await deps.globalCatalog.getPerson(personId);
+    if (!person.ok) return person;
+    if (person.value !== null) kinds.add(person.value.kind);
+  }
+  const [kind] = kinds;
+  // WHY: an unknown target and a cross-kind pair have no kind to gate on; the store answers them.
+  const allowed = await requestedKinds(deps, kind === undefined || kinds.size > 1 ? 'all' : kind);
+  return allowed.ok ? ok(undefined) : allowed;
+};
+
+export const loadSubjectPeople = async (deps: FacesPeopleDeps, kind: SubjectKind) => {
+  const people = await deps.globalCatalog.listPeople(kind);
   if (!people.ok) return people;
-  const observations = await deps.globalCatalog.listFaceObservationSummaries('face');
+  const observations = await deps.globalCatalog.listFaceObservationSummaries(kind);
   if (!observations.ok) return observations;
   const hiddenVideos = await deps.globalCatalog.listHiddenFingerprints();
   if (!hiddenVideos.ok) return hiddenVideos;
@@ -252,7 +289,31 @@ export const facesPeople = async (deps: FacesPeopleDeps): Promise<Result<{ peopl
   if (!hiddenPhotos.ok) return hiddenPhotos;
   const hidden = new Set([...hiddenVideos.value, ...hiddenPhotos.value]);
   const visible = observations.value.filter((observation) => !hidden.has(observation.fingerprint));
-  return ok({ people: buildVisiblePeople(people.value, visible, deps.fs.dirname(deps.globalCatalog.databasePath())) });
+  const catalogDir = deps.fs.dirname(deps.globalCatalog.databasePath());
+  return ok({ allPeople: people.value, visible, anchors: observations.value, people: buildVisiblePeople(people.value, visible, catalogDir), catalogDir });
+};
+
+export const facesPeople = async (
+  deps: FacesPeopleDeps,
+  input: { kind?: SubjectKindFilter | undefined } = {},
+): Promise<Result<{ people: FacePersonView[] }, AppError>> => {
+  const kinds = await requestedKinds(deps, input.kind ?? 'face');
+  if (!kinds.ok) return kinds;
+  const people: FacePersonView[] = [];
+  for (const kind of kinds.value) {
+    const loaded = await loadSubjectPeople(deps, kind);
+    if (!loaded.ok) return loaded;
+    people.push(...(kind === 'pet' ? withSpecies(loaded.value.people, loaded.value.anchors) : loaded.value.people));
+  }
+  return ok({ people });
+};
+
+const withSpecies = (people: readonly FacePersonView[], observations: readonly FaceObservationSummary[]): FacePersonView[] => {
+  const traits = animalTraitsByPerson(observations);
+  return people.map((person) => {
+    const [species] = traits.get(person.personId)?.species ?? [];
+    return species === undefined ? person : { ...person, species };
+  });
 };
 
 export const buildVisiblePeople = (people: readonly Person[], observations: readonly FaceObservationSummary[], currentCatalogDir: string): FacePersonView[] => {
@@ -277,7 +338,7 @@ export const facesName = async (
   deps: FacesDeps,
   input: { personId: string; displayName: string },
 ): Promise<Result<{ personId: string; displayName: string; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureFacesEnabled(deps);
+  const enabled = await ensureTargetsEnabled(deps, [input.personId]);
   if (!enabled.ok) return enabled;
   const named = await deps.globalCatalog.setPersonName(input.personId, input.displayName.trim());
   if (!named.ok) return named;
@@ -290,7 +351,7 @@ export const facesMerge = async (
   deps: FacesDeps,
   input: { fromPersonId: string; toPersonId: string },
 ): Promise<Result<{ fromPersonId: string; toPersonId: string; movedObservations: number; decisionsInvalidated: number; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureFacesEnabled(deps);
+  const enabled = await ensureTargetsEnabled(deps, [input.fromPersonId, input.toPersonId]);
   if (!enabled.ok) return enabled;
   if (input.fromPersonId === input.toPersonId) {
     return { ok: false, error: appError('validation', 'Cannot merge a person into itself') };
@@ -306,7 +367,7 @@ export const facesForget = async (
   deps: FacesDeps,
   input: { personId: string; force: boolean },
 ): Promise<Result<{ personId: string; deleted: boolean; cropPathsDeleted: number; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureFacesEnabled(deps);
+  const enabled = await ensureTargetsEnabled(deps, [input.personId]);
   if (!enabled.ok) return enabled;
   if (!input.force) return { ok: false, error: appError('confirmation_required', 'Forget requires --force flag') };
   const forgotten = await deps.globalCatalog.forgetPerson(input.personId);

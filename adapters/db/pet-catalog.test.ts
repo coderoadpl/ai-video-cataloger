@@ -16,6 +16,17 @@ import {
   type SubjectKind,
 } from '@core/domain/index.js';
 
+import { facesForget, facesMerge, facesName } from '@core/server/index.js';
+
+import {
+  InMemoryConfig,
+  InMemoryDownloads,
+  InMemoryFaceEngine,
+  InMemoryFileSystem,
+  InMemoryJobs,
+  InMemoryMedia,
+  InMemoryPhotosStore,
+} from '../../test/server/usecases/test-fakes.js';
 import { SqliteGlobalCatalogStore } from './global-catalog.js';
 import { SqlitePhotosStore } from './photos-store.js';
 import { SqliteClient, openHomeDatabase, openReadOnlyDatabase } from './sqlite-client.js';
@@ -322,6 +333,42 @@ describe('subject kinds in the catalog', () => {
     } finally {
       client.close();
     }
+  });
+
+  it('keeps full-text search in sync when a pet is named, merged and forgotten with only pets enabled', async () => {
+    const home = await tempHome();
+    const store = openCatalog(home);
+    await seedBothKinds(store);
+    const config = new InMemoryConfig();
+    await config.set({ kind: 'home' }, 'pets_enabled', 'true');
+    const deps = {
+      config,
+      downloads: new InMemoryDownloads(),
+      faceEngine: new InMemoryFaceEngine(),
+      fs: new InMemoryFileSystem(),
+      globalCatalog: store,
+      jobs: new InMemoryJobs(),
+      media: new InMemoryMedia(),
+      photos: new InMemoryPhotosStore(),
+    };
+    const filesFor = (name: string): unknown[] => {
+      const client = openReadOnlyDatabase(store.databasePath());
+      try {
+        return client.exec(`SELECT d.fingerprint FROM search_documents_fts f JOIN search_documents d ON d.rowid = f.rowid WHERE search_documents_fts MATCH '${name}' ORDER BY d.fingerprint`)[0]?.values.flat() ?? [];
+      } finally {
+        client.close();
+      }
+    };
+
+    expect((await facesName(deps, { personId: 'pet-b', displayName: 'Mruczek' })).ok).toBe(true);
+    expect(filesFor('Mruczek')).toEqual(['fp-two']);
+    expect(filesFor('Rex')).toEqual(['fp-one']);
+    expect((await facesMerge(deps, { fromPersonId: 'pet-b', toPersonId: 'pet-a' })).ok).toBe(true);
+    expect(filesFor('Mruczek')).toEqual([]);
+    expect(filesFor('Rex')).toEqual(['fp-one', 'fp-two']);
+    expect((await facesForget(deps, { personId: 'pet-a', force: true })).ok).toBe(true);
+    expect(filesFor('Rex')).toEqual([]);
+    expect(filesFor('Human')).toEqual(['fp-one']);
   });
 
   it('reclusters one kind and leaves the other byte for byte', async () => {
