@@ -296,6 +296,8 @@ describe('subject kinds in the catalog', () => {
       people: 2, observations: 3, assignedObservations: 2, unassignedObservations: 1, videosIndexed: 2, staleVersionFiles: 0,
     });
     expect(valueOf(await store.faceStatus('face'))).toMatchObject({ people: 1, observations: 2 });
+    expect(valueOf(await store.countFaceIndexFiles('pet'))).toBe(1);
+    expect(valueOf(await store.countFaceIndexFiles('face'))).toBe(1);
   });
 
   it('updates a pet centroid in its own dimension', async () => {
