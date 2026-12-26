@@ -1,54 +1,53 @@
 import {
   EXEMPLAR_BBOX_MIN_IOU,
+  FACE_ARTIFACTS,
   FACE_ENGINE_VERSION,
   FACE_IDENTITY_MIN_SCORE,
-  FACE_LIMITS,
-  FACE_ARTIFACTS,
+  appError,
   boxIoU,
-  clusterFaceObservationSteps,
-  normalizeEmbedding,
+  faceObsId,
+  ok,
   parseFaceObsId,
   passesFaceQuality,
   planExemplarBackfill,
-  planIdentityAssignmentSteps,
-  faceCropFileName,
-  selectDisplayedExemplars,
-  pairDecisionIsActive,
   totalsByPerson,
-  appError,
-  ok,
   type AppError,
   type ExemplarPlanObservation,
-  type FaceClusterInput,
-  type FaceObservation,
   type FaceObservationSummary,
   type Person,
   type PersonObservationTotals,
   type Result,
 } from '@core/domain/index.js';
 
-import {
-  JOB_CANCELLED_ERROR_MESSAGE,
-  type AlignedFaceCrop,
-  type AnalyzedFileLocation,
-  type FaceDetection,
-  type FaceEnginePort,
-  type FaceIndexCandidate,
-  type FaceFrameInput,
-  type FileSystemPort,
-  type GlobalCatalogStore,
-  type JobExecutionContext,
-  type JobProgress,
-  type JobsPort,
-  type MediaPort,
-  type ModelDownloadPort,
-  type PhotoFaceIndexCandidate,
-  type PhotosStore,
-  type ConfigStore,
+import type {
+  AlignedFaceCrop,
+  AnalyzedFileLocation,
+  ConfigStore,
+  FaceEnginePort,
+  FaceFrameInput,
+  FileSystemPort,
+  GlobalCatalogStore,
+  JobExecutionContext,
+  JobsPort,
+  MediaPort,
+  ModelDownloadPort,
+  PhotosStore,
 } from '../ports.js';
-import { resolveConfigValues } from './config-resolution.js';
 import { photoArtifactsRoot, photoProxyPath } from './photo-artifacts.js';
-import { missingFramesWarning } from './shared.js';
+import { appliedFailure, cleanupObservationCrops, prepareObservationCropPath, reanchorFaceCropPath } from './subject-crops.js';
+import { artifactsInstalled, ensureSubjectEnabled, subjectEnabled } from './subject-gates.js';
+import {
+  failAbortedIndex,
+  runPhotoSubjectIndexPass,
+  runSubjectIndexPass,
+  type SubjectIndexFailure,
+  type SubjectIndexOutput,
+  type SubjectIndexer,
+} from './subject-index.js';
+import { cancelled, cancelledOr, report } from './subject-progress.js';
+import { runSubjectReclusterPass, type SubjectReclusterOutput } from './subject-recluster.js';
+
+export { reanchorFaceCropPath } from './subject-crops.js';
 
 export interface FacesDeps {
   config: ConfigStore;
@@ -86,54 +85,12 @@ export interface FacesExemplarsOutput {
   elapsedMs: number;
 }
 
-export interface FacesReclusterOutput {
-  constraintsApplied: { mustLink: number; cannotLink: number };
-  constraintConflicts: number;
-  constraintsStale: number;
-  nameConflicts: number;
-  dryRun: boolean;
-  observations: number;
-  personsBefore: number;
-  personsAfter: number;
-  observationsReassigned: number;
-  observationsAssigned: number;
-  observationsUnassigned: number;
-  namesCarried: number;
-  namesDropped: string[];
-  personsWithoutExemplar: number;
-  largestClusters: { personId: string; observations: number }[];
-  elapsedMs: number;
-}
+export type FacesReclusterOutput = SubjectReclusterOutput;
 
-const maxConsecutiveFailures = 5;
+export type FacesIndexFailure = SubjectIndexFailure;
 
-export interface FacesIndexFailure {
-  path: string;
-  fingerprint: string;
-  code: AppError['code'];
-  message: string;
-}
-
-export interface FacesIndexOutput {
-  root: string;
-  foldersMatched: number;
-  filesInScope: number;
-  filesScanned: number;
-  filesIndexed: number;
-  observationsAdded: number;
-  rejectedLowQuality: number;
+export interface FacesIndexOutput extends Omit<SubjectIndexOutput, 'created'> {
   peopleCreated: number;
-  filesFailed: number;
-  failures: FacesIndexFailure[];
-  aborted: boolean;
-  photo: {
-    inScope: number;
-    scanned: number;
-    indexed: number;
-    observationsAdded: number;
-    rejectedLowQuality: number;
-    failed: number;
-  };
 }
 
 export type PhotoFacesIndexOutput = FacesIndexOutput['photo'];
@@ -180,23 +137,72 @@ export const facesIndex = async (
   });
 };
 
-export const runFacesIndexJob = async (
+const faceIndexer = (engine: FaceEnginePort): SubjectIndexer => ({
+  kind: 'face',
+  engineVersion: FACE_ENGINE_VERSION,
+  artifacts: FACE_ARTIFACTS,
+  artifactsMissingMessage: 'Face artifacts are not installed',
+  createdField: 'peopleCreated',
+  personIdPrefix: 'person-',
+  frameDirectory: 'faces',
+  identityMinScore: FACE_IDENTITY_MIN_SCORE,
+  steps: {
+    scanning: 'faces_scanning',
+    extractingFrames: 'faces_extracting_frames',
+    detecting: 'faces_detecting',
+    fileFailed: 'faces_file_failed',
+    clustering: 'faces_clustering',
+    done: 'faces_done',
+    photoScanning: 'photo-faces-scanning',
+    photoDetecting: 'photo-faces-detecting',
+    photoFileFailed: 'photo-faces-file-failed',
+    photoSummary: 'photo-faces-summary',
+  },
+  obsId: faceObsId,
+  load: () => engine.load(),
+  dispose: () => engine.dispose(),
+  detect: async (frame, signal) => {
+    const detections = await engine.detect(frame, signal);
+    if (!detections.ok) return detections;
+    const alignmentFrame = frame.kind === 'video-timestamp' ? frame.fallbackFrameJpegPath ?? frame : frame;
+    return ok(detections.value.map((detection) => ({
+      bbox: detection.bbox,
+      score: detection.score,
+      accepted: passesFaceQuality({ score: detection.score, boxPx: Math.min(detection.bbox.width, detection.bbox.height) }),
+      capture: async (cropPath, captureSignal) => {
+        const aligned = await engine.align(alignmentFrame, detection, captureSignal);
+        if (!aligned.ok) return aligned;
+        const written = await engine.writeCrop(aligned.value, cropPath, captureSignal);
+        if (!written.ok) return written;
+        return engine.embed(aligned.value, captureSignal);
+      },
+    })));
+  },
+});
+
+export const runFacesIndexPass = async (
   deps: FacesIndexDeps,
   input: { root: string },
   progress?: JobExecutionContext,
 ): Promise<Result<FacesIndexOutput, AppError>> => {
-  const pass = await runFacesIndexPass(deps, input, progress);
-  if (!pass.ok || !pass.value.aborted) return pass;
-  const lastCode = pass.value.failures[pass.value.failures.length - 1]?.code ?? 'processing_error';
-  return {
-    ok: false,
-    error: appError(
-      'drive_run_aborted',
-      `Aborted faces index after ${maxConsecutiveFailures} consecutive ${lastCode} failures. Re-run the same root to resume.`,
-      { root: input.root, filesIndexed: pass.value.filesIndexed, failures: pass.value.failures },
-    ),
-  };
+  const pass = await runSubjectIndexPass(deps, faceIndexer(deps.faceEngine), input, progress);
+  if (!pass.ok) return pass;
+  const { created, ...counts } = pass.value;
+  return ok({ ...counts, peopleCreated: created });
 };
+
+export const runPhotoFacesIndexPass = (
+  deps: FacesIndexDeps & { photos: PhotosStore },
+  input: { root: string },
+  progress?: JobExecutionContext,
+): Promise<Result<PhotoFacesIndexOutput, AppError>> =>
+  runPhotoSubjectIndexPass(deps, faceIndexer(deps.faceEngine), input, progress);
+
+export const runFacesIndexJob = async (
+  deps: FacesIndexDeps,
+  input: { root: string },
+  progress?: JobExecutionContext,
+): Promise<Result<FacesIndexOutput, AppError>> => failAbortedIndex(await runFacesIndexPass(deps, input, progress), 'faces');
 
 export const facesRecluster = async (
   deps: FacesDeps,
@@ -226,140 +232,12 @@ export const facesExemplars = async (
   });
 };
 
-export const runFacesReclusterPass = async (
+export const runFacesReclusterPass = (
   deps: FacesReclusterDeps,
   input: { dryRun: boolean },
   progress?: JobExecutionContext,
-): Promise<Result<FacesReclusterOutput, AppError>> => {
-  const startedAt = Date.now();
-  const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
-  if (!observations.ok) return observations;
-  const peopleBefore = await deps.globalCatalog.listPeople('face');
-  if (!peopleBefore.ok) return peopleBefore;
-
-  const started = await report(progress, {
-    step: 'faces_clustering',
-    percentage: 0,
-    total: Math.max(observations.value.length, 1),
-    data: { dryRun: input.dryRun, observations: observations.value.length },
-  });
-  if (!started.ok) return started;
-
-  const preCancellation = cancelled(progress);
-  if (!preCancellation.ok) return preCancellation;
-
-  const clusterInputs: FaceClusterInput[] = observations.value.map((observation) => ({
-    obsId: observation.obsId,
-    embedding: observation.embedding,
-    quality: observation.quality,
-    boxPx: Math.min(observation.bbox.width, observation.bbox.height),
-  }));
-  const decisions = await deps.globalCatalog.listPeoplePairDecisions('face');
-  if (!decisions.ok) return decisions;
-  const active = decisions.value.filter((d) => pairDecisionIsActive(d, new Date().toISOString()));
-  const mustLink: [string, string][] = active.filter((d) => d.decision === 'same').map((d) => [d.obsAId, d.obsBId]);
-  const cannotLink: [string, string][] = active.filter((d) => d.decision === 'different').map((d) => [d.obsAId, d.obsBId]);
-  const clustered = await drainCooperatively(
-    clusterFaceObservationSteps(clusterInputs, { constraints: { mustLink, cannotLink } }),
-    progress,
-    (phase) => report(progress, { step: 'faces_clustering', data: { phase } }),
-  );
-  if (!clustered.ok) return clustered;
-  const outcome = clustered.value;
-
-  const postCancellation = cancelled(progress);
-  if (!postCancellation.ok) return postCancellation;
-
-  const namedPeople = new Map(peopleBefore.value.filter((p) => p.displayName !== null).map((p) => [p.personId, p]));
-  const oldMembers = new Map<string, string[]>();
-  const oldOwners = new Map(observations.value.map((o) => [o.obsId, o.personId]));
-  for (const observation of observations.value) {
-    if (observation.personId === null) continue;
-    const members = oldMembers.get(observation.personId) ?? [];
-    members.push(observation.obsId);
-    oldMembers.set(observation.personId, members);
-  }
-  const carried = new Set<string>();
-  const newNames = new Map<string, string>();
-  let nameConflicts = 0;
-  for (const cluster of outcome.clusters) {
-    const members = new Set(cluster.memberObsIds);
-    const owners = new Set(cluster.memberObsIds.flatMap((id) => {
-      const owner = oldOwners.get(id);
-      return owner == null ? [] : [owner];
-    }));
-    const namedOwners = [...owners].filter((id) => namedPeople.has(id));
-    if (namedOwners.length > 1) { nameConflicts += 1; continue; }
-    const owner = namedOwners[0];
-    if (owner === undefined || owners.size !== 1 || !(oldMembers.get(owner) ?? []).every((id) => members.has(id))) continue;
-    const name = namedPeople.get(owner)?.displayName;
-    if (name == null) continue;
-    carried.add(owner);
-    newNames.set(cluster.personId, name);
-  }
-  const namesDropped = [...namedPeople.values()].filter((p) => !carried.has(p.personId))
-    .flatMap((p) => p.displayName === null ? [] : [p.displayName]).sort();
-
-  const nowIso = new Date().toISOString();
-  const people: Person[] = outcome.clusters.map((cluster) => ({
-    personId: cluster.personId,
-    displayName: newNames.get(cluster.personId) ?? null,
-    kind: 'face',
-    createdAt: nowIso,
-    centroid: cluster.centroid,
-    exemplarCount: cluster.memberObsIds.length,
-  }));
-  const assignments: { obsId: string; personId: string | null }[] = [
-    ...outcome.clusters.flatMap((cluster) => cluster.memberObsIds.map((obsId) => ({ obsId, personId: cluster.personId }))),
-    ...outcome.unassignedObsIds.map((obsId) => ({ obsId, personId: null })),
-  ];
-
-  const observationByObsId = new Map(observations.value.map((observation) => [observation.obsId, observation]));
-  const personsWithoutExemplar = outcome.clusters.filter((cluster) => {
-    const members = cluster.memberObsIds
-      .map((obsId) => observationByObsId.get(obsId))
-      .filter((observation): observation is FaceObservation => observation !== undefined);
-    return selectDisplayedExemplars(members).length === 0;
-  }).length;
-
-  let observationsReassigned: number;
-  if (input.dryRun) {
-    const before = new Map(observations.value.map((observation) => [observation.obsId, observation.personId]));
-    observationsReassigned = assignments.filter((assignment) => before.get(assignment.obsId) !== assignment.personId).length;
-  } else {
-    const replaced = await deps.globalCatalog.replaceFaceClustering({ kind: 'face', people, assignments });
-    if (!replaced.ok) return replaced;
-    observationsReassigned = replaced.value.observationsReassigned;
-    const flushed = await deps.globalCatalog.flush();
-    if (!flushed.ok) return flushed;
-  }
-
-  const output: FacesReclusterOutput = {
-    dryRun: input.dryRun,
-    observations: observations.value.length,
-    personsBefore: peopleBefore.value.length,
-    personsAfter: people.length,
-    observationsReassigned,
-    observationsAssigned: outcome.clusters.reduce((sum, cluster) => sum + cluster.memberObsIds.length, 0),
-    observationsUnassigned: outcome.unassignedObsIds.length,
-    constraintsApplied: outcome.constraintsApplied,
-    constraintConflicts: outcome.constraintConflicts,
-    constraintsStale: outcome.constraintsStale,
-    nameConflicts,
-    namesCarried: carried.size,
-    namesDropped,
-    personsWithoutExemplar,
-    largestClusters: outcome.clusters
-      .map((cluster) => ({ personId: cluster.personId, observations: cluster.memberObsIds.length }))
-      .sort((left, right) => right.observations - left.observations || left.personId.localeCompare(right.personId))
-      .slice(0, 5),
-    elapsedMs: Date.now() - startedAt,
-  };
-
-  const done = await report(progress, { step: 'faces_done', percentage: 100, data: { ...output } });
-  if (!done.ok) return done;
-  return ok(output);
-};
+): Promise<Result<FacesReclusterOutput, AppError>> =>
+  runSubjectReclusterPass(deps, { kind: 'face', clusteringStep: 'faces_clustering', doneStep: 'faces_done' }, input, progress);
 
 export const facesPeople = async (deps: FacesPeopleDeps): Promise<Result<{ people: FacePersonView[] }, AppError>> => {
   const enabled = await ensureFacesEnabled(deps);
@@ -404,7 +282,7 @@ export const facesName = async (
   const named = await deps.globalCatalog.setPersonName(input.personId, input.displayName.trim());
   if (!named.ok) return named;
   const flushed = await deps.globalCatalog.flush();
-  if (!flushed.ok) return appliedFaceFailure(flushed.error, 'durability');
+  if (!flushed.ok) return appliedFailure(flushed.error, 'durability');
   return named;
 });
 
@@ -420,7 +298,7 @@ export const facesMerge = async (
   const merged = await deps.globalCatalog.mergePeople(input);
   if (!merged.ok) return merged;
   const flushed = await deps.globalCatalog.flush();
-  if (!flushed.ok) return appliedFaceFailure(flushed.error, 'durability');
+  if (!flushed.ok) return appliedFailure(flushed.error, 'durability');
   return merged;
 });
 
@@ -434,8 +312,8 @@ export const facesForget = async (
   const forgotten = await deps.globalCatalog.forgetPerson(input.personId);
   if (!forgotten.ok) return forgotten;
   const flushed = await deps.globalCatalog.flush();
-  if (!flushed.ok) return appliedFaceFailure(flushed.error, 'durability');
-  const deleted = await cleanupFaceCrops(deps, forgotten.value.cropPaths);
+  if (!flushed.ok) return appliedFailure(flushed.error, 'durability');
+  const deleted = await cleanupObservationCrops(deps, forgotten.value.cropPaths);
   if (!deleted.ok) return deleted;
   return ok({
     personId: forgotten.value.personId,
@@ -455,8 +333,8 @@ export const facesPurge = async (
   const purged = await deps.globalCatalog.purgeFaces('face');
   if (!purged.ok) return purged;
   const flushed = await deps.globalCatalog.flush();
-  if (!flushed.ok) return appliedFaceFailure(flushed.error, 'durability');
-  const deleted = await cleanupFaceCrops(deps, purged.value.cropPaths);
+  if (!flushed.ok) return appliedFailure(flushed.error, 'durability');
+  const deleted = await cleanupObservationCrops(deps, purged.value.cropPaths);
   if (!deleted.ok) return deleted;
   return ok({
     peopleDeleted: purged.value.peopleDeleted,
@@ -483,571 +361,6 @@ export const facesStatus = async (deps: FacesDeps): Promise<Result<FacesStatusOu
     photosProcessed: photosProcessed.value,
     stalePhotoFiles: stalePhotoFiles.value,
   });
-};
-
-const cancelled = (progress: JobExecutionContext | undefined): Result<void, AppError> => {
-  if (progress?.signal.aborted === true) {
-    return { ok: false, error: appError('processing_error', JOB_CANCELLED_ERROR_MESSAGE) };
-  }
-  return ok(undefined);
-};
-
-const cancelledOr = (
-  progress: JobExecutionContext | undefined,
-  failure: Result<never, AppError>,
-): Result<never, AppError> => {
-  const cancellation = cancelled(progress);
-  return cancellation.ok ? failure : cancellation;
-};
-
-const flushFaceStores = async (deps: Pick<FacesIndexDeps, 'globalCatalog' | 'photos'>): Promise<Result<void, AppError>> => {
-  const catalogFlushed = await deps.globalCatalog.flush();
-  if (!catalogFlushed.ok) return catalogFlushed;
-  if (deps.photos === undefined) return ok(undefined);
-  return deps.photos.flush();
-};
-
-const report = (
-  progress: JobExecutionContext | undefined,
-  progressInput: JobProgress,
-): Promise<Result<void, AppError>> =>
-  progress === undefined ? Promise.resolve(ok(undefined)) : progress.reportProgress(progressInput);
-
-const COOPERATIVE_SLICE_MS = 8;
-
-const drainCooperatively = async <Phase, T>(
-  steps: Generator<Phase, T>,
-  progress: JobExecutionContext | undefined,
-  onSlice: (phase: Phase) => Promise<Result<void, AppError>> = () => Promise.resolve(ok(undefined)),
-): Promise<Result<T, AppError>> => {
-  let step = steps.next();
-  let lastYield = Date.now();
-  while (step.done !== true) {
-    if (Date.now() - lastYield >= COOPERATIVE_SLICE_MS) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      const sliced = await onSlice(step.value);
-      if (!sliced.ok) return sliced;
-      lastYield = Date.now();
-    }
-    const cancellation = cancelled(progress);
-    if (!cancellation.ok) return cancellation;
-    step = steps.next();
-  }
-  return ok(step.value);
-};
-
-export const runFacesIndexPass = async (
-  deps: FacesIndexDeps,
-  input: { root: string },
-  progress?: JobExecutionContext,
-): Promise<Result<FacesIndexOutput, AppError>> => {
-  const artifactsReady = await faceArtifactsInstalled(deps.downloads);
-  if (!artifactsReady.ok) return artifactsReady;
-  if (!artifactsReady.value) return { ok: false, error: appError('model_not_installed', 'Face artifacts are not installed') };
-  const rootExists = await deps.fs.exists(input.root);
-  if (!rootExists.ok) return rootExists;
-  if (!rootExists.value) return { ok: false, error: appError('folder_not_found', `Root not found: ${input.root}`) };
-  const scope = await deps.globalCatalog.listFaceIndexCandidates(input.root, 'face');
-  if (!scope.ok) return scope;
-  const photoScope = deps.photos === undefined
-    ? ok({ inScope: 0, candidates: [] })
-    : await deps.photos.listPhotoFaceIndexCandidates(input.root, 'face');
-  if (!photoScope.ok) return photoScope;
-  if (scope.value.foldersMatched === 0 && photoScope.value.inScope === 0) {
-    return {
-      ok: false,
-      error: appError('drive_root_empty', `No catalog folders found under: ${input.root}`, {
-        root: input.root,
-        catalogFolders: 0,
-        photosInScope: 0,
-      }),
-    };
-  }
-  const started = await report(progress, {
-    step: 'faces_scanning',
-    percentage: 0,
-    total: Math.max(scope.value.candidates.length, 1),
-    data: {
-      root: input.root,
-      filesTotal: scope.value.candidates.length,
-      foldersTotal: scope.value.foldersMatched,
-      filesInScope: scope.value.filesInScope,
-    },
-  });
-  if (!started.ok) return started;
-  if (deps.photos !== undefined) {
-    const photoStarted = await report(progress, {
-      step: 'photo-faces-scanning',
-      percentage: 0,
-      total: Math.max(photoScope.value.candidates.length, 1),
-      data: {
-        root: input.root,
-        photosTotal: photoScope.value.candidates.length,
-        photosInScope: photoScope.value.inScope,
-      },
-    });
-    if (!photoStarted.ok) return photoStarted;
-  }
-
-  let filesIndexed = 0;
-  let observationsAdded = 0;
-  let rejectedLowQuality = 0;
-  let peopleCreated = 0;
-  let filesFailed = 0;
-  let aborted = false;
-  const failures: FacesIndexFailure[] = [];
-  let streak = 0;
-  let streakCode: AppError['code'] | null = null;
-  let photosCompleted = 0;
-  let photoObservationsAdded = 0;
-  let photoRejectedLowQuality = 0;
-  let photoPeopleCreated = 0;
-  let photosFailed = 0;
-  const seeded = await deps.globalCatalog.listUnassignedFaceObservations('face');
-  if (!seeded.ok) return seeded;
-  let pool: FaceObservation[] = [...seeded.value];
-  const loaded = await deps.faceEngine.load();
-  if (!loaded.ok) return loaded;
-
-  try {
-    for (let candidateIndex = 0; candidateIndex < scope.value.candidates.length; candidateIndex += 1) {
-      const candidate = scope.value.candidates[candidateIndex];
-      if (candidate === undefined) continue;
-      const cancellation = cancelled(progress);
-      if (!cancellation.ok) {
-        const flushedStores = await flushFaceStores(deps);
-        if (!flushedStores.ok) return flushedStores;
-        return cancellation;
-      }
-      const outcome = await indexCandidate(deps, candidate, pool, progress, candidateIndex, scope.value.candidates.length);
-      pool = outcome.pool;
-      if (!outcome.result.ok) {
-        if (isCancellation(progress, outcome.result.error)) {
-          const flushedStores = await flushFaceStores(deps);
-          if (!flushedStores.ok) return flushedStores;
-          return cancelledOr(progress, outcome.result);
-        }
-        const fingerprint = candidate.file.fingerprint;
-        const videoPath = deps.fs.join(candidate.folder.currentPath, candidate.file.fileName);
-        const failureCode = outcome.result.error.code;
-        failures.push({ path: videoPath, fingerprint, code: failureCode, message: outcome.result.error.message });
-        filesFailed += 1;
-        const failed = await report(progress, {
-          step: 'faces_file_failed',
-          current: candidateIndex + 1,
-          total: scope.value.candidates.length,
-          data: { fingerprint, videoPath, code: failureCode, message: outcome.result.error.message },
-        });
-        if (!failed.ok) return failed;
-        streak = failureCode === streakCode ? streak + 1 : 1;
-        streakCode = failureCode;
-        if (streak >= maxConsecutiveFailures) {
-          aborted = true;
-          break;
-        }
-        continue;
-      }
-      observationsAdded += outcome.result.value.observationsAdded;
-      rejectedLowQuality += outcome.result.value.rejectedLowQuality;
-      filesIndexed += 1;
-      streak = 0;
-      streakCode = null;
-    }
-    for (let candidateIndex = 0; candidateIndex < photoScope.value.candidates.length; candidateIndex += 1) {
-      if (aborted) break;
-      const candidate = photoScope.value.candidates[candidateIndex];
-      if (candidate === undefined) continue;
-      const cancellation = cancelled(progress);
-      if (!cancellation.ok) {
-        const flushedStores = await flushFaceStores(deps);
-        if (!flushedStores.ok) return flushedStores;
-        return cancellation;
-      }
-      if (deps.photos === undefined) continue;
-      const outcome = await indexPhotoCandidate(
-        deps,
-        deps.photos,
-        candidate,
-        pool,
-        progress,
-        candidateIndex,
-        photoScope.value.candidates.length,
-      );
-      pool = outcome.pool;
-      if (!outcome.result.ok) {
-        if (isCancellation(progress, outcome.result.error)) {
-          const flushedStores = await flushFaceStores(deps);
-          if (!flushedStores.ok) return flushedStores;
-          return cancelledOr(progress, outcome.result);
-        }
-        photosFailed += 1;
-        const failed = await report(progress, {
-          step: 'photo-faces-file-failed',
-          current: candidateIndex + 1,
-          total: photoScope.value.candidates.length,
-          data: {
-            fingerprint: candidate.fingerprint,
-            photoPath: candidate.currentPath,
-            code: outcome.result.error.code,
-            message: outcome.result.error.message,
-          },
-        });
-        if (!failed.ok) return failed;
-        continue;
-      }
-      photosCompleted += 1;
-      photoObservationsAdded += outcome.result.value.observationsAdded;
-      photoRejectedLowQuality += outcome.result.value.rejectedLowQuality;
-    }
-  } finally {
-    await deps.faceEngine.dispose();
-  }
-
-  const identities = await assignPoolIdentities(deps, pool, progress);
-  if (!identities.ok) {
-    const flushedStores = await flushFaceStores(deps);
-    if (!flushedStores.ok) return flushedStores;
-    return identities;
-  }
-  peopleCreated = identities.value.peopleCreated;
-  photoPeopleCreated = identities.value.photoPeopleCreated;
-
-  const flushed = await deps.globalCatalog.flush();
-  if (!flushed.ok) return flushed;
-  if (deps.photos !== undefined) {
-    const photosFlushed = await deps.photos.flush();
-    if (!photosFlushed.ok) return photosFlushed;
-  }
-
-  const photo = {
-    inScope: photoScope.value.inScope,
-    scanned: photoScope.value.candidates.length,
-    indexed: photosCompleted,
-    observationsAdded: photoObservationsAdded,
-    rejectedLowQuality: photoRejectedLowQuality,
-    failed: photosFailed,
-  };
-  if (deps.photos !== undefined) {
-    const photoDone = await report(progress, {
-      step: 'photo-faces-summary',
-      percentage: 100,
-      data: { root: input.root, ...photo, peopleCreated: photoPeopleCreated },
-    });
-    if (!photoDone.ok) return photoDone;
-  }
-
-  const done = await report(progress, {
-    step: 'faces_done',
-    percentage: 100,
-    data: { filesIndexed, observationsAdded, rejectedLowQuality, peopleCreated, filesFailed, aborted, photo },
-  });
-  if (!done.ok) return done;
-  return ok({
-    root: input.root,
-    foldersMatched: scope.value.foldersMatched,
-    filesInScope: scope.value.filesInScope,
-    filesScanned: scope.value.candidates.length,
-    filesIndexed,
-    observationsAdded,
-    rejectedLowQuality,
-    peopleCreated,
-    filesFailed,
-    failures,
-    aborted,
-    photo,
-  });
-};
-
-export const runPhotoFacesIndexPass = async (
-  deps: FacesIndexDeps & { photos: PhotosStore },
-  input: { root: string },
-  progress?: JobExecutionContext,
-): Promise<Result<PhotoFacesIndexOutput, AppError>> => {
-  const artifactsReady = await faceArtifactsInstalled(deps.downloads);
-  if (!artifactsReady.ok) return artifactsReady;
-  if (!artifactsReady.value) return { ok: false, error: appError('model_not_installed', 'Face artifacts are not installed') };
-  const scope = await deps.photos.listPhotoFaceIndexCandidates(input.root, 'face');
-  if (!scope.ok) return scope;
-  const started = await report(progress, {
-    step: 'photo-faces-scanning',
-    percentage: 0,
-    total: Math.max(scope.value.candidates.length, 1),
-    data: { root: input.root, photosTotal: scope.value.candidates.length, photosInScope: scope.value.inScope },
-  });
-  if (!started.ok) return started;
-  if (scope.value.candidates.length === 0) {
-    const output: PhotoFacesIndexOutput = {
-      inScope: scope.value.inScope,
-      scanned: 0,
-      indexed: 0,
-      observationsAdded: 0,
-      rejectedLowQuality: 0,
-      failed: 0,
-    };
-    const done = await report(progress, {
-      step: 'photo-faces-summary',
-      percentage: 100,
-      data: { root: input.root, ...output, peopleCreated: 0 },
-    });
-    return done.ok ? ok(output) : done;
-  }
-  const seeded = await deps.globalCatalog.listUnassignedFaceObservations('face');
-  if (!seeded.ok) return seeded;
-  let pool: FaceObservation[] = [...seeded.value];
-  const loaded = await deps.faceEngine.load();
-  if (!loaded.ok) return loaded;
-  let indexed = 0;
-  let observationsAdded = 0;
-  let rejectedLowQuality = 0;
-  let peopleCreated = 0;
-  let failed = 0;
-  try {
-    for (let candidateIndex = 0; candidateIndex < scope.value.candidates.length; candidateIndex += 1) {
-      const candidate = scope.value.candidates[candidateIndex];
-      if (candidate === undefined) continue;
-      const cancellation = cancelled(progress);
-      if (!cancellation.ok) {
-        const flushedStores = await flushFaceStores(deps);
-        if (!flushedStores.ok) return flushedStores;
-        return cancellation;
-      }
-      const outcome = await indexPhotoCandidate(
-        deps,
-        deps.photos,
-        candidate,
-        pool,
-        progress,
-        candidateIndex,
-        scope.value.candidates.length,
-      );
-      pool = outcome.pool;
-      if (!outcome.result.ok) {
-        if (isCancellation(progress, outcome.result.error)) {
-          const flushedStores = await flushFaceStores(deps);
-          if (!flushedStores.ok) return flushedStores;
-          return cancelledOr(progress, outcome.result);
-        }
-        failed += 1;
-        const failedReport = await report(progress, {
-          step: 'photo-faces-file-failed',
-          current: candidateIndex + 1,
-          total: scope.value.candidates.length,
-          data: {
-            fingerprint: candidate.fingerprint,
-            photoPath: candidate.currentPath,
-            code: outcome.result.error.code,
-            message: outcome.result.error.message,
-          },
-        });
-        if (!failedReport.ok) return failedReport;
-        continue;
-      }
-      indexed += 1;
-      observationsAdded += outcome.result.value.observationsAdded;
-      rejectedLowQuality += outcome.result.value.rejectedLowQuality;
-    }
-  } finally {
-    await deps.faceEngine.dispose();
-  }
-  const identities = await assignPoolIdentities(deps, pool, progress);
-  if (!identities.ok) {
-    const flushedStores = await flushFaceStores(deps);
-    if (!flushedStores.ok) return flushedStores;
-    return identities;
-  }
-  peopleCreated = identities.value.peopleCreated;
-  const catalogFlushed = await deps.globalCatalog.flush();
-  if (!catalogFlushed.ok) return catalogFlushed;
-  const photosFlushed = await deps.photos.flush();
-  if (!photosFlushed.ok) return photosFlushed;
-  const output: PhotoFacesIndexOutput = {
-    inScope: scope.value.inScope,
-    scanned: scope.value.candidates.length,
-    indexed,
-    observationsAdded,
-    rejectedLowQuality,
-    failed,
-  };
-  const done = await report(progress, {
-    step: 'photo-faces-summary',
-    percentage: 100,
-    data: { root: input.root, ...output, peopleCreated },
-  });
-  if (!done.ok) return done;
-  return ok(output);
-};
-
-const isCancellation = (progress: JobExecutionContext | undefined, error: AppError): boolean =>
-  progress?.signal.aborted === true || error.message === JOB_CANCELLED_ERROR_MESSAGE;
-
-interface IndexCandidateOutcome {
-  result: Result<FacesIndexedCandidateCounts, AppError>;
-  pool: FaceObservation[];
-}
-
-interface FacesIndexedCandidateCounts {
-  observationsAdded: number;
-  rejectedLowQuality: number;
-}
-
-const indexCandidate = async (
-  deps: FacesIndexDeps,
-  candidate: FaceIndexCandidate,
-  poolIn: FaceObservation[],
-  progress: JobExecutionContext | undefined,
-  candidateIndex: number,
-  candidatesTotal: number,
-): Promise<IndexCandidateOutcome> => {
-  let pool = poolIn;
-  const fingerprint = candidate.file.fingerprint;
-  const stale = candidate.previousEngineVersion !== null && candidate.previousEngineVersion < FACE_ENGINE_VERSION;
-  if (stale) {
-    const purged = await deps.globalCatalog.deleteFaceObservationsForFile(fingerprint, 'face');
-    if (!purged.ok) return { result: purged, pool };
-    const currentCatalogDir = deps.fs.dirname(deps.globalCatalog.databasePath());
-    const removedCrops = await deleteCropPaths(
-      deps.fs,
-      purged.value.cropPaths.map((path) => reanchorFaceCropPath(currentCatalogDir, path)),
-    );
-    if (!removedCrops.ok) return { result: removedCrops, pool };
-    pool = pool.filter((observation) => observation.fingerprint !== fingerprint);
-  }
-  const existing = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
-  if (!existing.ok) return { result: existing, pool };
-  const existingObsIds = new Set(existing.value.map((observation) => observation.obsId));
-  const videoPath = deps.fs.join(candidate.folder.currentPath, candidate.file.fileName);
-  const frameDirectory = deps.fs.join(deps.fs.tempDirectory(), 'ai-video-cataloger', 'faces', fingerprint);
-  const extracting = await report(progress, {
-    step: 'faces_extracting_frames',
-    current: candidateIndex + 1,
-    total: candidatesTotal,
-    data: { fingerprint, videoPath },
-  });
-  if (!extracting.ok) return { result: extracting, pool };
-  const frames = await deps.media.extractFrames({
-    videoPath,
-    outputDirectory: frameDirectory,
-    frameCount: FACE_LIMITS.maxFramesPerVideo,
-    signal: progress?.signal,
-  });
-  if (!frames.ok) {
-    await deps.fs.deletePath(frameDirectory);
-    return { result: frames, pool };
-  }
-  if (frames.value.missingFrames !== undefined) {
-    const warned = await report(progress, {
-      step: 'faces_extracting_frames',
-      current: candidateIndex + 1,
-      total: candidatesTotal,
-      data: { fingerprint, videoPath, warning: missingFramesWarning(frames.value) },
-    });
-    if (!warned.ok) {
-      await deps.fs.deletePath(frameDirectory);
-      return { result: warned, pool };
-    }
-  }
-  const probe = await deps.media.probe({ videoPath, signal: progress?.signal });
-  if (!probe.ok) {
-    await deps.fs.deletePath(frameDirectory);
-    return { result: probe, pool };
-  }
-  const added = await indexFramesForFile(deps, {
-    fingerprint,
-    videoPath,
-    durationS: probe.value.duration,
-    framePaths: frames.value.framePaths,
-  }, pool, existingObsIds, progress);
-  if (!added.ok) {
-    await deps.fs.deletePath(frameDirectory);
-    return { result: added, pool };
-  }
-  const completed = await deps.globalCatalog.completeFaceIndex(fingerprint, FACE_ENGINE_VERSION, 'face');
-  if (!completed.ok) {
-    await deps.fs.deletePath(frameDirectory);
-    return { result: completed, pool };
-  }
-  // best effort: a leftover temp frame directory is a disk-space leak, not a reason to
-  // fail an index that is already stored
-  await deps.fs.deletePath(frameDirectory);
-  return { result: added, pool };
-};
-
-const indexPhotoCandidate = async (
-  deps: FacesIndexDeps,
-  photos: PhotosStore,
-  candidate: PhotoFaceIndexCandidate,
-  poolIn: FaceObservation[],
-  progress: JobExecutionContext | undefined,
-  candidateIndex: number,
-  candidatesTotal: number,
-): Promise<IndexCandidateOutcome> => {
-  let pool = poolIn;
-  const fingerprint = candidate.fingerprint;
-  const stale = candidate.previousEngineVersion !== null && candidate.previousEngineVersion < FACE_ENGINE_VERSION;
-  if (stale) {
-    const purged = await deps.globalCatalog.deleteFaceObservationsForFile(fingerprint, 'face');
-    if (!purged.ok) return { result: purged, pool };
-    const currentCatalogDir = deps.fs.dirname(deps.globalCatalog.databasePath());
-    const removedCrops = await deleteCropPaths(
-      deps.fs,
-      purged.value.cropPaths.map((cropPath) => reanchorFaceCropPath(currentCatalogDir, cropPath)),
-    );
-    if (!removedCrops.ok) return { result: removedCrops, pool };
-    pool = pool.filter((observation) => observation.fingerprint !== fingerprint);
-  }
-  const photo = await photos.getPhoto(fingerprint);
-  if (!photo.ok) return { result: photo, pool };
-  if (photo.value === null) {
-    return { result: { ok: false, error: appError('file_not_found', `Photo not found: ${fingerprint}`) }, pool };
-  }
-  if (photo.value.proxyWidth === null || photo.value.proxyHeight === null) {
-    return { result: { ok: false, error: appError('processing_error', `Photo proxy dimensions are unavailable: ${fingerprint}`) }, pool };
-  }
-  const proxyPath = photoProxyPath(deps.fs, photoArtifactsRoot(deps.fs, photos), fingerprint);
-  const existing = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
-  if (!existing.ok) return { result: existing, pool };
-  const existingObsIds = new Set(existing.value.map((observation) => observation.obsId));
-  const completedAtCurrentVersion = candidate.previousEngineVersion !== null && candidate.previousEngineVersion >= FACE_ENGINE_VERSION;
-  if (completedAtCurrentVersion && existing.value.length > 0) {
-    const completed = await photos.completePhotoFaceIndex(fingerprint, FACE_ENGINE_VERSION, 'face');
-    if (!completed.ok) return { result: completed, pool };
-    return { result: ok({ observationsAdded: 0, rejectedLowQuality: 0 }), pool };
-  }
-  const detecting = await report(progress, {
-    step: 'photo-faces-detecting',
-    current: candidateIndex + 1,
-    total: candidatesTotal,
-    data: { fingerprint, photoPath: candidate.currentPath, proxyPath },
-  });
-  if (!detecting.ok) return { result: detecting, pool };
-  const frame: FaceFrameInput = { kind: 'image-path', frameJpegPath: proxyPath };
-  const detections = await deps.faceEngine.detect(frame, progress?.signal);
-  if (!detections.ok) return { result: detections, pool };
-  let observationsAdded = 0;
-  let rejectedLowQuality = 0;
-  for (let detectionIndex = 0; detectionIndex < detections.value.length; detectionIndex += 1) {
-    const detection = detections.value[detectionIndex];
-    if (detection === undefined) continue;
-    const indexed = await indexDetection(
-      deps,
-      { fingerprint, frameTsS: null },
-      frame,
-      0,
-      detectionIndex,
-      detection,
-      pool,
-      existingObsIds,
-      'photo',
-      progress?.signal,
-      { sourceWidth: photo.value.proxyWidth, sourceHeight: photo.value.proxyHeight },
-    );
-    if (!indexed.ok) return { result: indexed, pool };
-    observationsAdded += indexed.value.observationsAdded;
-    rejectedLowQuality += indexed.value.rejectedLowQuality;
-  }
-  const completed = await photos.completePhotoFaceIndex(fingerprint, FACE_ENGINE_VERSION, 'face');
-  if (!completed.ok) return { result: completed, pool };
-  return { result: ok({ observationsAdded, rejectedLowQuality }), pool };
 };
 
 type ExemplarSource =
@@ -1268,182 +581,6 @@ export const runFacesExemplarsPass = async (
   return ok(output);
 };
 
-const indexFramesForFile = async (
-  deps: FacesIndexDeps,
-  input: { fingerprint: string; videoPath: string; durationS: number | null; framePaths: string[] },
-  pool: FaceObservation[],
-  existingObsIds: ReadonlySet<string>,
-  progress: JobExecutionContext | undefined,
-): Promise<Result<FacesIndexedCandidateCounts, AppError>> => {
-  let observationsAdded = 0;
-  let rejectedLowQuality = 0;
-  for (let frameIndex = 0; frameIndex < input.framePaths.length; frameIndex += 1) {
-    const framePath = input.framePaths[frameIndex];
-    if (framePath === undefined) continue;
-    const detecting = await report(progress, {
-      step: 'faces_detecting',
-      current: frameIndex + 1,
-      total: input.framePaths.length,
-      data: { fingerprint: input.fingerprint, framePath },
-    });
-    if (!detecting.ok) return detecting;
-    const timestampS = frameTimestamp(input.durationS, frameIndex, input.framePaths.length);
-    const detections = await deps.faceEngine.detect({
-      kind: 'video-timestamp',
-      videoPath: input.videoPath,
-      timestampS,
-      fallbackFrameJpegPath: framePath,
-    }, progress?.signal);
-    if (!detections.ok) return detections;
-    let detectionIndex = 0;
-    for (const detection of detections.value) {
-      const indexed = await indexDetection(deps, { fingerprint: input.fingerprint, frameTsS: timestampS }, framePath, frameIndex, detectionIndex, detection, pool, existingObsIds, 'video', progress?.signal);
-      if (!indexed.ok) return indexed;
-      observationsAdded += indexed.value.observationsAdded;
-      rejectedLowQuality += indexed.value.rejectedLowQuality;
-      detectionIndex += 1;
-    }
-  }
-  return ok({ observationsAdded, rejectedLowQuality });
-};
-
-const indexDetection = async (
-  deps: FacesIndexDeps,
-  input: { fingerprint: string; frameTsS: number | null },
-  frame: FaceFrameInput | string,
-  frameIndex: number,
-  detectionIndex: number,
-  detection: FaceDetection,
-  pool: FaceObservation[],
-  existingObsIds: ReadonlySet<string>,
-  media: FaceObservation['media'],
-  signal: AbortSignal | undefined,
-  sourceDimensions?: { sourceWidth: number; sourceHeight: number } | undefined,
-): Promise<Result<FacesIndexedCandidateCounts, AppError>> => {
-  const obsId = `${input.fingerprint}:face:${frameIndex + 1}:${detectionIndex + 1}`;
-  if (existingObsIds.has(obsId)) return ok({ observationsAdded: 0, rejectedLowQuality: 0 });
-  const boxPx = Math.min(detection.bbox.width, detection.bbox.height);
-  if (!passesFaceQuality({ score: detection.score, boxPx })) return ok({ observationsAdded: 0, rejectedLowQuality: 1 });
-  const aligned = await deps.faceEngine.align(frame, detection, signal);
-  if (!aligned.ok) return aligned;
-  const cropPath = await writeObservationCrop(deps, obsId, aligned.value, signal);
-  if (typeof cropPath !== 'string') return cropPath;
-  const embedded = await deps.faceEngine.embed(aligned.value, signal);
-  if (!embedded.ok) return embedded;
-  const embedding = normalizeEmbedding([...embedded.value]);
-  const observation: FaceObservation = {
-    obsId,
-    fingerprint: input.fingerprint,
-    kind: 'face',
-    frameTsS: input.frameTsS,
-    bbox: sourceDimensions === undefined ? detection.bbox : { ...detection.bbox, ...sourceDimensions },
-    embedding,
-    quality: detection.score,
-    personId: null,
-    cropPath,
-    media,
-  };
-  const stored = await deps.globalCatalog.upsertFaceObservation(observation);
-  if (!stored.ok) return stored;
-  if (detection.score >= FACE_IDENTITY_MIN_SCORE) pool.push(observation);
-  return ok({ observationsAdded: 1, rejectedLowQuality: 0 });
-};
-
-interface IdentityPassCounts {
-  peopleCreated: number;
-  photoPeopleCreated: number;
-}
-
-const assignPoolIdentities = async (
-  deps: FacesIndexDeps,
-  pool: readonly FaceObservation[],
-  progress: JobExecutionContext | undefined,
-): Promise<Result<IdentityPassCounts, AppError>> => {
-  const candidates = pool.filter((observation) => observation.personId === null);
-  if (candidates.length === 0) return ok({ peopleCreated: 0, photoPeopleCreated: 0 });
-  const people = await deps.globalCatalog.listPeople('face');
-  if (!people.ok) return people;
-  const decisions = await deps.globalCatalog.listPeoplePairDecisions('face');
-  if (!decisions.ok) return decisions;
-  const nowIso = new Date().toISOString();
-  const cannotLink = decisions.value
-    .filter((decision) => decision.decision === 'different' && pairDecisionIsActive(decision, nowIso))
-    .map((decision): [string, string] => [decision.obsAId, decision.obsBId]);
-  const memberObsIds = new Map<string, string[]>();
-  if (cannotLink.length > 0) {
-    const summaries = await deps.globalCatalog.listFaceObservationSummaries('face');
-    if (!summaries.ok) return summaries;
-    for (const summary of summaries.value) {
-      if (summary.personId === null) continue;
-      memberObsIds.set(summary.personId, [...(memberObsIds.get(summary.personId) ?? []), summary.obsId]);
-    }
-  }
-  const reported = await report(progress, {
-    step: 'faces_clustering',
-    data: { observations: candidates.length, people: people.value.length },
-  });
-  if (!reported.ok) return reported;
-  const planned = await drainCooperatively(planIdentityAssignmentSteps(
-    candidates.map((observation) => ({ obsId: observation.obsId, embedding: observation.embedding, quality: observation.quality })),
-    people.value.map((person) => ({
-      personId: person.personId,
-      centroid: person.centroid,
-      exemplarCount: person.exemplarCount,
-      memberObsIds: memberObsIds.get(person.personId) ?? [],
-    })),
-    cannotLink,
-  ), progress);
-  if (!planned.ok) return planned;
-  const steps = planned.value;
-  const observationByObsId = new Map(candidates.map((observation) => [observation.obsId, observation]));
-  const createdPersonIds = new Map<number, string>();
-  const counts: IdentityPassCounts = { peopleCreated: 0, photoPeopleCreated: 0 };
-  for (const step of steps) {
-    const cancellation = cancelled(progress);
-    if (!cancellation.ok) return cancellation;
-    if (step.kind === 'create') {
-      const personId = `person-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      const person: Person = {
-        personId,
-        displayName: null,
-        kind: 'face',
-        createdAt: nowIso,
-        centroid: step.centroid,
-        exemplarCount: step.memberObsIds.length,
-      };
-      const storedPerson = await deps.globalCatalog.upsertPerson(person);
-      if (!storedPerson.ok) return storedPerson;
-      for (const obsId of step.memberObsIds) {
-        const assigned = await deps.globalCatalog.assignFaceObservation(obsId, personId);
-        if (!assigned.ok) return assigned;
-      }
-      createdPersonIds.set(step.index, personId);
-      counts.peopleCreated += 1;
-      if (step.memberObsIds.some((obsId) => observationByObsId.get(obsId)?.media === 'photo')) counts.photoPeopleCreated += 1;
-      continue;
-    }
-    const personId = step.target.kind === 'existing' ? step.target.personId : createdPersonIds.get(step.target.index);
-    const observation = observationByObsId.get(step.obsId);
-    if (personId === undefined || observation === undefined) continue;
-    const assigned = await deps.globalCatalog.assignFaceObservation(step.obsId, personId);
-    if (!assigned.ok) return assigned;
-    const updated = await updatePersonCentroid(deps.globalCatalog, personId, observation.embedding);
-    if (!updated.ok) return updated;
-  }
-  return ok(counts);
-};
-
-const frameTimestamp = (durationS: number | null, frameIndex: number, frameCount: number): number =>
-  durationS === null ? frameIndex + 1 : durationS * ((frameIndex + 1) / (frameCount + 1));
-
-const updatePersonCentroid = async (
-  store: GlobalCatalogStore,
-  personId: string,
-  embedding: readonly number[],
-): Promise<Result<void, AppError>> => {
-  return store.updatePersonCentroid(personId, embedding);
-};
-
 const writeObservationCrop = async (
   deps: Pick<FacesIndexDeps, 'faceEngine' | 'fs' | 'globalCatalog'>,
   obsId: string,
@@ -1452,52 +589,25 @@ const writeObservationCrop = async (
 ): Promise<string | Result<never, AppError>> => {
   const parsed = parseFaceObsId(obsId);
   if (parsed === null) return { ok: false, error: appError('internal', `Cannot parse face observation id: ${obsId}`) };
-  const directory = deps.fs.join(deps.fs.dirname(deps.globalCatalog.databasePath()), 'faces', 'obs', parsed.fingerprint);
-  const ensured = await deps.fs.ensureDirectory(directory);
-  if (!ensured.ok) return ensured;
-  const cropPath = deps.fs.join(directory, faceCropFileName(parsed));
-  const written = await deps.faceEngine.writeCrop(alignedCrop, cropPath, signal);
+  const cropPath = await prepareObservationCropPath(deps, 'face', parsed);
+  if (!cropPath.ok) return cropPath;
+  const written = await deps.faceEngine.writeCrop(alignedCrop, cropPath.value, signal);
   if (!written.ok) return written;
-  return cropPath;
+  return cropPath.value;
 };
 
-export const facesEnabled = async (
+export const facesEnabled = (
   deps: Pick<FacesDeps, 'config' | 'fs'>,
   folder?: string | undefined,
-): Promise<Result<boolean, AppError>> => {
-  const resolved = await resolveConfigValues(deps.config, folder === undefined ? undefined : deps.fs.resolve(folder));
-  if (!resolved.ok) return resolved;
-  const enabled = resolved.value.effective.faces_enabled;
-  return ok(enabled === 'true' || enabled === 'yes' || enabled === '1');
-};
+): Promise<Result<boolean, AppError>> => subjectEnabled(deps, 'face', folder);
 
-export const ensureFacesEnabled = async (
+export const ensureFacesEnabled = (
   deps: Pick<FacesDeps, 'config' | 'fs'>,
   folder?: string | undefined,
-): Promise<Result<void, AppError>> => {
-  const enabled = await facesEnabled(deps, folder);
-  if (!enabled.ok) return enabled;
-  if (enabled.value) return ok(undefined);
-  return { ok: false, error: appError('faces_disabled', 'Face indexing is disabled. Set faces_enabled=true to enable it.') };
-};
+): Promise<Result<void, AppError>> => ensureSubjectEnabled(deps, 'face', folder);
 
-export const faceArtifactsInstalled = async (downloads: ModelDownloadPort): Promise<Result<boolean, AppError>> => {
-  for (const artifact of FACE_ARTIFACTS) {
-    const downloaded = await downloads.isFileArtifactDownloaded(artifact);
-    if (!downloaded.ok) return downloaded;
-    if (!downloaded.value) return ok(false);
-  }
-  return ok(true);
-};
-
-export const reanchorFaceCropPath = (currentCatalogDir: string, stored: string): string => {
-  if (stored.startsWith(currentCatalogDir)) return stored;
-  const marker = '/.ai-video-cataloger/';
-  const markerIndex = stored.indexOf(marker);
-  if (markerIndex === -1) return stored;
-  const suffix = stored.slice(markerIndex + marker.length);
-  return `${currentCatalogDir}/${suffix}`;
-};
+export const faceArtifactsInstalled = (downloads: ModelDownloadPort): Promise<Result<boolean, AppError>> =>
+  artifactsInstalled(downloads, FACE_ARTIFACTS);
 
 const personView = (
   person: Person,
@@ -1518,34 +628,4 @@ const personView = (
     exemplarCropPath: exemplarCropPaths[0] ?? null,
     exemplarCropPaths,
   };
-};
-
-export const deleteCropPaths = async (fs: FileSystemPort, cropPaths: readonly string[]): Promise<Result<number, AppError>> => {
-  let deleted = 0;
-  for (const cropPath of cropPaths) {
-    const result = await fs.deleteFile(cropPath);
-    if (!result.ok) return result;
-    deleted += 1;
-  }
-  return ok(deleted);
-};
-
-const appliedFaceFailure = (error: AppError, phase: 'durability' | 'cleanup', cleanup?: { cropPathsDeleted: number; cropPathsPending: number }): Result<never, AppError> => ({
-  ok: false,
-  error: appError(error.code, error.message, { applied: true, phase, ...cleanup }),
-});
-
-const cleanupFaceCrops = async (deps: FacesDeps, cropPaths: readonly string[]): Promise<Result<number, AppError>> => {
-  const currentCatalogDir = deps.fs.dirname(deps.globalCatalog.databasePath());
-  let count = 0;
-  for (const cropPath of cropPaths) {
-    const deleted = await deleteCropPaths(deps.fs, [reanchorFaceCropPath(currentCatalogDir, cropPath)]);
-    if (!deleted.ok) return appliedFaceFailure(deleted.error, 'cleanup', { cropPathsDeleted: count, cropPathsPending: cropPaths.length - count });
-    count += deleted.value;
-    const completed = await deps.globalCatalog.completeFaceCropCleanup(cropPath);
-    if (!completed.ok) return appliedFaceFailure(completed.error, 'cleanup', { cropPathsDeleted: count, cropPathsPending: cropPaths.length - count + 1 });
-  }
-  const flushed = await deps.globalCatalog.flush();
-  if (!flushed.ok) return appliedFaceFailure(flushed.error, 'durability');
-  return ok(count);
 };
