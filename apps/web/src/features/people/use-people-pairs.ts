@@ -4,8 +4,9 @@ import type { z } from 'zod';
 
 import { ApiError, invalidatePairReviewQueue, invalidatePeopleMergeConsumers } from '@core/client/index.js';
 import type { facesPairsOutputSchema } from '@core/contract/index.js';
-import { PAIR_REVIEW_DEFAULT_LIMIT, type PeoplePairDecisionKind } from '@core/domain/index.js';
+import { PAIR_REVIEW_DEFAULT_LIMIT, type PeoplePairDecisionKind, type SubjectKind } from '@core/domain/index.js';
 
+import { invalidateAffected } from '../../api-invalidation.js';
 import { actions } from '../../api.js';
 import { useMountGuard } from '../../components/ui/use-mount-guard.js';
 
@@ -41,6 +42,7 @@ export interface PeoplePairsState {
 
 interface UsePeoplePairsOptions {
   enabled: boolean;
+  kind?: SubjectKind;
 }
 
 const messageOf = (error: unknown): string => {
@@ -53,10 +55,10 @@ const isSamePair = (candidate: FacesPairCandidate, personAId: string, personBId:
   (candidate.a.personId === personAId && candidate.b.personId === personBId)
   || (candidate.a.personId === personBId && candidate.b.personId === personAId);
 
-export const usePeoplePairs = ({ enabled }: UsePeoplePairsOptions): PeoplePairsState => {
+export const usePeoplePairs = ({ enabled, kind = 'face' }: UsePeoplePairsOptions): PeoplePairsState => {
   const guard = useMountGuard();
   const queryClient = useQueryClient();
-  const pairs = useQuery({ ...actions.facesPairs(), enabled });
+  const pairs = useQuery({ ...actions.facesPairs({ kind }), enabled });
   const decideMutation = useMutation(actions.facesPairsDecide);
   const undoMutation = useMutation(actions.facesPairsUndo);
 
@@ -84,8 +86,11 @@ export const usePeoplePairs = ({ enabled }: UsePeoplePairsOptions): PeoplePairsS
   }, []);
 
   const refreshQueue = useCallback(
-    (merged: boolean) => merged ? invalidatePeopleMergeConsumers(queryClient) : invalidatePairReviewQueue(queryClient),
-    [queryClient],
+    (merged: boolean) => {
+      if (!merged) return invalidatePairReviewQueue(queryClient);
+      return kind === 'pet' ? invalidateAffected(queryClient, 'pets') : invalidatePeopleMergeConsumers(queryClient);
+    },
+    [kind, queryClient],
   );
 
   const decide = useCallback(
@@ -101,6 +106,7 @@ export const usePeoplePairs = ({ enabled }: UsePeoplePairsOptions): PeoplePairsS
             personAId: candidate.a.personId,
             personBId: candidate.b.personId,
             decision,
+            kind,
             ...(survivorPersonId === undefined ? {} : { survivorPersonId }),
           });
           if (!guard.isMounted()) return;
@@ -121,7 +127,7 @@ export const usePeoplePairs = ({ enabled }: UsePeoplePairsOptions): PeoplePairsS
         }
       })();
     },
-    [decideMutation, guard, queue, refreshQueue],
+    [decideMutation, guard, kind, queue, refreshQueue],
   );
 
   const undo = useCallback(() => {
@@ -132,7 +138,7 @@ export const usePeoplePairs = ({ enabled }: UsePeoplePairsOptions): PeoplePairsS
     void (async () => {
       setError(null);
       try {
-        const output = await undoMutation.mutateAsync({});
+        const output = await undoMutation.mutateAsync({ kind });
         if (!guard.isMounted()) return;
         if (!output.undone) {
           if (output.reason === 'merge_not_undoable') setUndoRefused(true);
@@ -154,7 +160,7 @@ export const usePeoplePairs = ({ enabled }: UsePeoplePairsOptions): PeoplePairsS
         }
       }
     })();
-  }, [answered, guard, refreshQueue, undoMutation, undoRefused]);
+  }, [answered, guard, kind, refreshQueue, undoMutation, undoRefused]);
 
   return {
     status: pairs.status,

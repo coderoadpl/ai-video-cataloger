@@ -478,6 +478,7 @@ const PeopleHeaderFixture = () => (
       subtitle={dictionary.people.subtitle}
       actions={(
         <PeopleHeaderActions
+        kind="face"
           minObservations={10}
           onMinObservationsChange={noop}
           sort="frequent"

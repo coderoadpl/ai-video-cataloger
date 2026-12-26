@@ -19,13 +19,13 @@ import {
   Typography,
 } from '@mui/material';
 
-import type { PeoplePairDecisionKind } from '@core/domain/index.js';
+import type { PeoplePairDecisionKind, SubjectKind } from '@core/domain/index.js';
 
 import { CardGridSkeleton } from '../../components/ui/CardGridSkeleton.js';
 import { EmptyState } from '../../components/ui/EmptyState.js';
 import { PlaceholderTile } from '../../components/ui/PlaceholderTile.js';
 import { type Dictionary } from '../../i18n/dictionary.js';
-import { personLabel } from '../../i18n/person-label.js';
+import { personLabel, subjectCopy } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { mediaUrl } from '../../lib/media-url.js';
 import { PAIR_REVIEW_SHEET_MAX_WIDTH } from '../../theme.js';
@@ -33,6 +33,7 @@ import { mergeNameChoices, personTotalsLabel } from './core/index.js';
 import type { FacesPairCandidate, FacesPairPerson, PeoplePairsState } from './use-people-pairs.js';
 
 interface PairReviewProps {
+  kind?: SubjectKind;
   state: PeoplePairsState;
   disabled: boolean;
   lockReason: string | undefined;
@@ -69,8 +70,9 @@ const keyboardIsClaimedElsewhere = (target: EventTarget | null): boolean => {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 };
 
-export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewProps) => {
+export const PairReview = ({ kind = 'face', state, disabled, lockReason, onBack }: PairReviewProps) => {
   const dictionary = useDictionary();
+  const copy = subjectCopy(dictionary, kind);
   const [confirming, setConfirming] = useState<FacesPairCandidate | null>(null);
   const [chosenNamePersonId, setChosenNamePersonId] = useState<string | null>(null);
   const current = state.current;
@@ -98,7 +100,7 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  if (state.isLoading) return <CardGridSkeleton label={dictionary.people.loadingPeople} testId="people-pair-review-loading" cards={2} />;
+  if (state.isLoading) return <CardGridSkeleton label={copy.loadingPeople} testId="people-pair-review-loading" cards={2} />;
   if (state.isError) return <Alert severity="error" data-testid="people-pair-review-error">{state.queryError}</Alert>;
 
   if (current === null) {
@@ -107,13 +109,13 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
       <Box data-testid="people-pair-review" sx={{ display: 'flex', flexDirection: 'column' }}>
         <EmptyState
           testId={done ? 'people-pair-review-done' : 'people-pair-review-empty'}
-          title={done ? dictionary.people.pairReviewDoneTitle : dictionary.people.pairReviewEmptyTitle}
-          body={done ? dictionary.people.pairReviewDoneBody(state.answeredThisSession) : dictionary.people.pairReviewEmptyBody}
+          title={done ? copy.pairReviewDoneTitle : copy.pairReviewEmptyTitle}
+          body={done ? copy.pairReviewDoneBody(state.answeredThisSession) : copy.pairReviewEmptyBody}
           {...(done
             ? {
                 action: (
                   <Button variant="contained" onClick={onBack} data-testid="people-pair-review-done-back">
-                    {dictionary.people.backToMainPeople}
+                    {copy.backToMainPeople}
                   </Button>
                 ),
               }
@@ -128,26 +130,26 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
       testId: 'people-pair-review-same',
       decision: 'same',
       variant: 'contained',
-      label: dictionary.people.pairReviewSame,
-      hint: dictionary.people.pairReviewKeyHint('1'),
+      label: copy.pairReviewSame,
+      hint: copy.pairReviewKeyHint('1'),
       onClick: askSame,
     },
     {
       testId: 'people-pair-review-different',
       decision: 'different',
       variant: 'outlined',
-      label: dictionary.people.pairReviewDifferent,
-      hint: dictionary.people.pairReviewKeyHint('2'),
-      caption: dictionary.people.pairReviewDifferentCaption,
+      label: copy.pairReviewDifferent,
+      hint: copy.pairReviewKeyHint('2'),
+      caption: copy.pairReviewDifferentCaption,
       onClick: () => state.decide('different'),
     },
     {
       testId: 'people-pair-review-skip',
       decision: 'skip',
       variant: 'text',
-      label: dictionary.people.pairReviewSkip,
-      hint: dictionary.people.pairReviewKeyHint('3'),
-      caption: dictionary.people.pairReviewSkipCaption,
+      label: copy.pairReviewSkip,
+      hint: copy.pairReviewKeyHint('3'),
+      caption: copy.pairReviewSkipCaption,
       onClick: () => state.decide('skip'),
     },
   ];
@@ -158,25 +160,25 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
     <Box data-testid="people-pair-review" sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, flexWrap: 'wrap' }}>
         <Typography variant="h2" data-testid="people-pair-review-question">
-          {dictionary.people.pairReviewQuestion}
+          {copy.pairReviewQuestion}
         </Typography>
         <Typography variant="body2" role="status" aria-live="polite" data-testid="people-pair-review-position">
-          {dictionary.people.pairReviewPosition(
+          {copy.pairReviewPosition(
             state.answeredThisSession + 1,
             state.answeredThisSession + state.queueLength,
           )}
         </Typography>
         {state.truncated ? (
           <Typography variant="caption" data-testid="people-pair-review-truncated">
-            {dictionary.people.pairReviewTruncated(state.limit)}
+            {copy.pairReviewTruncated(state.limit)}
           </Typography>
         ) : null}
       </Box>
 
       <Box sx={{ position: 'relative' }} aria-busy={state.isBusy}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2, opacity: state.isBusy ? 0.55 : 1 }}>
-          <PairPersonPanel testId="people-pair-review-person-a" person={current.a} />
-          <PairPersonPanel testId="people-pair-review-person-b" person={current.b} />
+          <PairPersonPanel kind={kind} testId="people-pair-review-person-a" person={current.a} />
+          <PairPersonPanel kind={kind} testId="people-pair-review-person-b" person={current.b} />
         </Box>
         {state.isBusy ? (
           <Box
@@ -192,7 +194,7 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
       )}
       {state.notUndoable ? (
         <Alert severity="info" data-testid="people-pair-review-not-undoable">
-          {dictionary.people.pairReviewNotUndoable}
+          {copy.pairReviewNotUndoable}
         </Alert>
       ) : null}
 
@@ -236,24 +238,24 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
             onClick={state.undo}
             data-testid="people-pair-review-undo"
           >
-            {dictionary.people.pairReviewUndo}
+            {copy.pairReviewUndo}
           </Button>
         </Box>
       </Box>
 
       <Dialog open={confirming !== null} onClose={() => setConfirming(null)} fullWidth maxWidth="xs">
-        <DialogTitle>{dictionary.people.pairReviewConfirmTitle}</DialogTitle>
+        <DialogTitle>{copy.pairReviewConfirmTitle}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }} data-testid="people-pair-review-confirm">
           {confirming === null ? null : (
             <DialogContentText>
-              {dictionary.people.pairReviewConfirmBody(
-                personLabel(dictionary, confirming.a),
-                personLabel(dictionary, confirming.b),
+              {copy.pairReviewConfirmBody(
+                personLabel(dictionary, { ...confirming.a, kind }),
+                personLabel(dictionary, { ...confirming.b, kind }),
               )}
             </DialogContentText>
           )}
           {nameChoices.length === 2 ? <FormControl>
-            <FormLabel id="people-pair-review-name-label">{dictionary.people.mergeNameChoice}</FormLabel>
+            <FormLabel id="people-pair-review-name-label">{copy.mergeNameChoice}</FormLabel>
             <RadioGroup
               aria-labelledby="people-pair-review-name-label"
               value={chosenNamePersonId ?? ''}
@@ -263,7 +265,7 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
                 <FormControlLabel
                   key={person.personId}
                   value={person.personId}
-                  label={personLabel(dictionary, person)}
+                  label={personLabel(dictionary, { ...person, kind })}
                   control={<Radio />}
                 />
               ))}
@@ -282,7 +284,7 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
               setConfirming(null);
             }}
           >
-            {dictionary.people.merge}
+            {copy.merge}
           </Button>
         </DialogActions>
       </Dialog>
@@ -290,15 +292,16 @@ export const PairReview = ({ state, disabled, lockReason, onBack }: PairReviewPr
   );
 };
 
-const PairPersonPanel = ({ testId, person }: { testId: string; person: FacesPairPerson }) => {
+const PairPersonPanel = ({ kind, testId, person }: { kind: SubjectKind; testId: string; person: FacesPairPerson }) => {
   const dictionary = useDictionary();
-  const name = personLabel(dictionary, person);
+  const copy = subjectCopy(dictionary, kind);
+  const name = personLabel(dictionary, { ...person, kind });
 
   return (
     <Card variant="outlined" data-testid={testId} data-person-id={person.personId}>
       <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Typography variant="subtitle2" noWrap title={name}>{name}</Typography>
-        <Typography variant="caption">{personTotalsLabel(dictionary.people, person)}</Typography>
+        <Typography variant="caption">{personTotalsLabel(copy, person)}</Typography>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 0.75, maxWidth: PAIR_REVIEW_SHEET_MAX_WIDTH }}>
           {person.cropPaths.length === 0 ? (
             <Box sx={{ aspectRatio: '1 / 1' }}>
@@ -315,7 +318,7 @@ const PairPersonPanel = ({ testId, person }: { testId: string; person: FacesPair
                 component="img"
                 loading="lazy"
                 data-testid="people-pair-review-crop"
-                alt={dictionary.people.pairReviewCrop(name)}
+                alt={copy.pairReviewCrop(name)}
                 src={mediaUrl(cropPath)}
                 sx={{ width: '100%', aspectRatio: '1 / 1', objectFit: 'cover', borderRadius: 1 }}
               />

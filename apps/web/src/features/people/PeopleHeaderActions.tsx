@@ -1,8 +1,11 @@
 import { useState, type MouseEvent } from 'react';
 import { Box, Button, Popover, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
 
+import type { SubjectKind } from '@core/domain/index.js';
+
 import { TuneIcon } from '../../components/ui/icons.js';
 import { SliderField } from '../../components/ui/SliderField.js';
+import { subjectCopy } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { HEADER_ACTION_CONTROL_SX } from '../../theme.js';
 import {
@@ -18,6 +21,7 @@ import {
 const PEOPLE_MERGE_HINT_ID = 'people-merge-hint';
 
 interface PeopleHeaderActionsProps {
+  kind: SubjectKind;
   minObservations: PeopleMinObservations;
   onMinObservationsChange: (next: PeopleMinObservations) => void;
   sort: PeopleSort;
@@ -33,6 +37,7 @@ interface PeopleHeaderActionsProps {
 }
 
 export const PeopleHeaderActions = ({
+  kind,
   minObservations,
   onMinObservationsChange,
   sort,
@@ -46,7 +51,7 @@ export const PeopleHeaderActions = ({
   onOpenPairReview,
   lockReason,
 }: PeopleHeaderActionsProps) => {
-  const dictionary = useDictionary();
+  const copy = subjectCopy(useDictionary(), kind);
   const [thresholdAnchor, setThresholdAnchor] = useState<HTMLElement | null>(null);
   const badge = pairReviewBadge(pairPending, pairLimit);
 
@@ -66,7 +71,7 @@ export const PeopleHeaderActions = ({
           onClick={(event: MouseEvent<HTMLButtonElement>) => setThresholdAnchor(event.currentTarget)}
           data-testid="people-threshold-button"
         >
-          {dictionary.people.minObservationButton(minObservations)}
+          {copy.minObservationButton(minObservations)}
         </Button>
         <ToggleButtonGroup
           size="small"
@@ -77,10 +82,10 @@ export const PeopleHeaderActions = ({
           data-testid="people-sort"
         >
           <ToggleButton value="frequent" data-testid="people-sort-frequency">
-            {dictionary.people.sortFrequent}
+            {copy.sortFrequent}
           </ToggleButton>
           <ToggleButton value="order" data-testid="people-sort-order">
-            {dictionary.people.sortOrder}
+            {copy.sortOrder}
           </ToggleButton>
         </ToggleButtonGroup>
         <Button
@@ -93,7 +98,7 @@ export const PeopleHeaderActions = ({
           onClick={onMerge}
           data-testid="people-merge-selected"
         >
-          {dictionary.people.mergeSelected}
+          {copy.mergeSelected}
         </Button>
         {pairPending === 0 ? null : (
           <Button
@@ -105,13 +110,13 @@ export const PeopleHeaderActions = ({
             onClick={onOpenPairReview}
             data-testid="people-pair-review-open"
           >
-            {dictionary.people.pairReviewOpen(badge.count, badge.truncated)}
+            {copy.pairReviewOpen(badge.count, badge.truncated)}
           </Button>
         )}
       </Box>
       {mergeHintVisible ? (
         <Typography id={PEOPLE_MERGE_HINT_ID} variant="caption" data-testid="people-merge-hint">
-          {dictionary.people.mergeSelectHint}
+          {copy.mergeSelectHint}
         </Typography>
       ) : null}
       <Popover
@@ -123,25 +128,25 @@ export const PeopleHeaderActions = ({
         slotProps={{
           paper: {
             role: 'dialog',
-            'aria-label': dictionary.people.minObservationThresholdAria,
+            'aria-label': copy.minObservationThresholdAria,
             sx: { p: 2, width: 280 },
           },
         }}
       >
         <SliderField
-          label={dictionary.people.minObservationThresholdAria}
+          label={copy.minObservationThresholdAria}
           valueLabel={String(minObservations)}
           testId="people-threshold-slider"
           min={0}
           max={PEOPLE_MIN_OBSERVATION_OPTIONS.length - 1}
           step={1}
           marks={[...peopleMinObservationMarks]}
-          helper={dictionary.people.minObservationHint}
+          helper={copy.minObservationHint}
           value={peopleMinObservationIndex(minObservations)}
           valueLabelFormat={(current) => String(peopleMinObservationAtIndex(current) ?? '')}
           getAriaValueText={(current) => {
             const threshold = peopleMinObservationAtIndex(current);
-            return threshold === null ? '' : dictionary.people.minObservationThreshold(threshold);
+            return threshold === null ? '' : copy.minObservationThreshold(threshold);
           }}
           onChange={(next) => {
             const threshold = peopleMinObservationAtIndex(next);
