@@ -279,7 +279,7 @@ describe('faces people management', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.movedObservations).toBe(2);
     expect(result.value.decisionsInvalidated).toBe(0);
-    const people = await deps.globalCatalog.listPeople();
+    const people = await deps.globalCatalog.listPeople('face');
     expect(people.ok && people.value.map((person) => person.personId)).toEqual(['to']);
   });
 
@@ -293,7 +293,7 @@ describe('faces people management', () => {
     const result = await facesMerge(deps, { fromPersonId: 'from', toPersonId: 'to' });
 
     expect(result.ok).toBe(true);
-    const people = await deps.globalCatalog.listPeople();
+    const people = await deps.globalCatalog.listPeople('face');
     expect(people.ok && people.value.map((person) => person.displayName)).toEqual(['Alice']);
   });
 
@@ -306,7 +306,7 @@ describe('faces people management', () => {
 
     await facesMerge(deps, { fromPersonId: 'from', toPersonId: 'to' });
 
-    const people = await deps.globalCatalog.listPeople();
+    const people = await deps.globalCatalog.listPeople('face');
     expect(people.ok && people.value.map((person) => person.displayName)).toEqual(['Bob']);
   });
 
@@ -343,9 +343,9 @@ describe('faces forget and purge delete crop files', () => {
     expect(result.value.cropPathsDeleted).toBe(1);
     const exists = await deps.fs.exists(cropPath);
     expect(exists.ok && exists.value).toBe(false);
-    const people = await deps.globalCatalog.listPeople();
+    const people = await deps.globalCatalog.listPeople('face');
     expect(people.ok && people.value.length).toBe(0);
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-a' });
     expect(observations.ok && observations.value.length).toBe(0);
   });
 
@@ -384,7 +384,7 @@ describe('faces forget and purge delete crop files', () => {
       fingerprint: 'ph_0000000000000001',
       media: 'photo',
     }));
-    await deps.photos.completePhotoFaceIndex('ph_0000000000000002', FACE_ENGINE_VERSION - 1);
+    await deps.photos.completePhotoFaceIndex('ph_0000000000000002', FACE_ENGINE_VERSION - 1, 'face');
 
     const result = await facesStatus(deps);
 
@@ -587,7 +587,7 @@ describe('facesIndex', () => {
     expect(result.value.observationsAdded).toBe(6);
     expect(result.value.rejectedLowQuality).toBe(0);
     expect(result.value.peopleCreated).toBe(0);
-    const observations = await deps.globalCatalog.listFaceObservations();
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value).toHaveLength(6);
@@ -673,7 +673,7 @@ describe('facesIndex', () => {
     });
     expect(deps.faceEngine.detectInputs).toContainEqual({ kind: 'image-path', frameJpegPath: firstProxy });
     expect(deps.faceEngine.detectInputs).toContainEqual({ kind: 'image-path', frameJpegPath: secondProxy });
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: firstFingerprint });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: firstFingerprint });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error(observations.error.message);
     expect(observations.value).toEqual([
@@ -715,7 +715,7 @@ describe('facesIndex', () => {
     expect(result.value.photo).toMatchObject({ indexed: 1, observationsAdded: 1 });
     expect(deps.faceEngine.detectInputs).toEqual([{ kind: 'image-path', frameJpegPath: proxyPath }]);
     expect(deps.photos.faceIndexState.get(fingerprint)).toBe(FACE_ENGINE_VERSION);
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error(observations.error.message);
     expect(observations.value.map((observation) => observation.obsId).sort()).toEqual([
@@ -735,7 +735,7 @@ describe('facesIndex', () => {
       media: 'photo',
       frameTsS: null,
     }));
-    await deps.photos.completePhotoFaceIndex(fingerprint, FACE_ENGINE_VERSION);
+    await deps.photos.completePhotoFaceIndex(fingerprint, FACE_ENGINE_VERSION, 'face');
 
     const result = await runFacesIndexPass(deps, { root: '/work/photos' });
 
@@ -754,7 +754,7 @@ describe('facesIndex', () => {
     expect(result.ok).toBe(true);
 
     expect(deps.faceEngine.cropWrites).toHaveLength(6);
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-clip' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-clip' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error(observations.error.message);
     expect(observations.value).toHaveLength(6);
@@ -814,7 +814,7 @@ describe('facesIndex', () => {
       expect(cropPath).toMatch(/faces\/obs\/fp-clip\/\d+-\d+\.jpg$/);
       expect(cropPath).not.toMatch(/person-/);
     }
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-clip' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-clip' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error(observations.error.message);
     const directories = new Set(observations.value.map((observation) => observation.cropPath?.split('/').slice(0, -1).join('/')));
@@ -1086,7 +1086,7 @@ describe('facesIndex cross-run clustering', () => {
     expect(afterSecond.value.assignedObservations).toBe(2);
     expect(afterSecond.value.unassignedObservations).toBe(0);
 
-    const reloaded = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    const reloaded = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-a' });
     expect(reloaded.ok).toBe(true);
     if (!reloaded.ok) throw new Error(reloaded.error.message);
     expect(reloaded.value.every((observation) => observation.personId !== null)).toBe(true);
@@ -1105,7 +1105,7 @@ describe('facesIndex stale-version re-indexing', () => {
       embedding: unit128(5),
     }));
     await deps.globalCatalog.recordPeoplePairDecision({ obsAId: 'fp-clip:face:9:9', obsBId: 'other-anchor', personAId: null, personBId: null, decision: 'different', source: 'user', decidedAt: '2026-01-01T00:00:00.000Z' });
-    await deps.globalCatalog.completeFaceIndex('fp-clip', 1);
+    await deps.globalCatalog.completeFaceIndex('fp-clip', 1, 'face');
 
     const beforeStatus = await facesStatus(deps);
     expect(beforeStatus.ok && beforeStatus.value.staleVersionFiles).toBe(1);
@@ -1116,13 +1116,13 @@ describe('facesIndex stale-version re-indexing', () => {
     const run = await facesIndex(deps, { root: '/work/videos' });
     expect(run.ok).toBe(true);
 
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-clip' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-clip' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error(observations.error.message);
     expect(observations.value.map((observation) => observation.obsId)).not.toContain('fp-clip:face:9:9');
     expect(observations.value.length).toBe(3);
 
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toEqual(ok([]));
     expect(await runFacesReclusterPass(deps, { dryRun: true })).toMatchObject({ value: { constraintsStale: 0 } });
     const afterStatus = await facesStatus(deps);
     expect(afterStatus.ok).toBe(true);
@@ -1144,7 +1144,7 @@ describe('facesIndex stale-version re-indexing', () => {
       embedding: unit128(5),
       cropPath: '/old-home/.ai-video-cataloger/faces/obs/fp-clip/9-9.jpg',
     }));
-    await deps.globalCatalog.completeFaceIndex('fp-clip', 1);
+    await deps.globalCatalog.completeFaceIndex('fp-clip', 1, 'face');
 
     const engine = new ScriptedFaceEngine();
     engine.maxDetections = 0;
@@ -1355,7 +1355,7 @@ describe('facesIndex seeded person keeps its detection-time crops', () => {
     const status = await facesStatus(deps);
     expect(status.ok && status.value.people).toBe(1);
 
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-a' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error(observations.error.message);
     const assigned = observations.value.filter((observation) => observation.personId !== null);
@@ -1497,7 +1497,7 @@ describe('facesRecluster', () => {
       { personId: 'person-b0', observations: 2 },
     ]);
 
-    const people = await deps.globalCatalog.listPeople();
+    const people = await deps.globalCatalog.listPeople('face');
     expect(people.ok).toBe(true);
     if (!people.ok) throw new Error('expected people');
     expect(people.value.every((person) => person.displayName === null)).toBe(true);
@@ -1525,7 +1525,7 @@ describe('facesRecluster', () => {
     expect(dryRunResult.value.observationsReassigned).toBe(realResult.value.observationsReassigned);
     expect(dryStore.flushCount).toBe(flushCountBefore);
 
-    const peopleAfterDry = await dryDeps.globalCatalog.listPeople();
+    const peopleAfterDry = await dryDeps.globalCatalog.listPeople('face');
     expect(peopleAfterDry.ok).toBe(true);
     if (!peopleAfterDry.ok) throw new Error('expected people');
     expect(peopleAfterDry.value.some((person) => person.personId === 'legacy-person')).toBe(true);
@@ -1569,7 +1569,7 @@ describe('facesRecluster', () => {
     expect(result.value.observationsAssigned).toBe(2);
     expect(result.value.observationsUnassigned).toBe(2);
 
-    const observations = await deps.globalCatalog.listFaceObservations();
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value.filter((observation) => observation.personId === null).map((observation) => observation.obsId).sort()).toEqual(['small-box', 'stored-low-score']);
@@ -1596,7 +1596,7 @@ describe('facesRecluster', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.personsAfter).toBe(1);
 
-    const observations = await deps.globalCatalog.listFaceObservations();
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(new Set(observations.value.map((observation) => observation.personId)).size).toBe(1);
@@ -1656,7 +1656,7 @@ describe('facesRecluster', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.personsWithoutExemplar).toBe(1);
 
-    const reloaded = await deps.globalCatalog.listFaceObservations();
+    const reloaded = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(reloaded.ok).toBe(true);
     if (!reloaded.ok) throw new Error('expected observations');
     const carried = reloaded.value.find((observation) => observation.obsId === 'a0');
@@ -1684,10 +1684,10 @@ describe('facesRecluster', () => {
     if (!status.ok) throw new Error(status.error.message);
     expect(status.value.personsWithoutExemplar).toBe(0);
 
-    const people = await deps.globalCatalog.listPeople();
+    const people = await deps.globalCatalog.listPeople('face');
     expect(people.ok).toBe(true);
     if (!people.ok) throw new Error('expected people');
-    const observations = await deps.globalCatalog.listFaceObservations();
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     for (const person of people.value) {
@@ -1731,21 +1731,21 @@ describe('facesRecluster does not invalidate the engine version', () => {
     const deps = buildDeps();
     await enableFaces(deps);
     await seedCatalogFor(deps);
-    await deps.globalCatalog.completeFaceIndex('fp-clip', FACE_ENGINE_VERSION);
+    await deps.globalCatalog.completeFaceIndex('fp-clip', FACE_ENGINE_VERSION, 'face');
     await deps.globalCatalog.upsertFaceObservation(observationFixture({ obsId: 'o1', fingerprint: 'fp-clip', embedding: unit128(0) }));
 
     const before = deps.globalCatalog.deleteFaceObservationsForFileCalls;
     const indexed = await runFacesIndexPass(deps, { root: '/work/videos' });
     expect(indexed.ok).toBe(true);
     expect(deps.globalCatalog.deleteFaceObservationsForFileCalls).toBe(before);
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-clip' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-clip' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value.map((observation) => observation.obsId)).toContain('o1');
 
     const reclustered = await runFacesReclusterPass(deps, { dryRun: false });
     expect(reclustered.ok).toBe(true);
-    const status = await deps.globalCatalog.faceStatus();
+    const status = await deps.globalCatalog.faceStatus('face');
     expect(status.ok && status.value.staleVersionFiles).toBe(0);
   });
 });
@@ -1858,7 +1858,7 @@ describe('facesExemplars', () => {
     expect(result.value.peopleWithoutExemplarBefore).toBe(2);
     expect(result.value.peopleWithoutExemplarAfter).toBe(0);
 
-    const observations = await deps.globalCatalog.listFaceObservations();
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value.every((observation) => observation.cropPath !== null)).toBe(true);
@@ -1888,7 +1888,7 @@ describe('facesExemplars', () => {
     expect(result.value.cropPathsNormalized).toBe(1);
     expect(result.value.peopleWithoutExemplarBefore).toBe(0);
     expect(result.value.peopleWithoutExemplarAfter).toBe(0);
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-a' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value[0]?.cropPath).toBe(currentCropPath);
@@ -1930,7 +1930,7 @@ describe('facesExemplars', () => {
     const result = await runFacesExemplarsPass(deps, { dryRun: false, limit: null }, events([], controller.signal));
 
     expect(result).toMatchObject({ ok: false, error: { message: 'Job cancelled' } });
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-a' });
     expect(observations.ok && observations.value.map((observation) => observation.cropPath)).toEqual([null]);
     interrupted.mockRestore();
     const next = await runFacesExemplarsPass(deps, { dryRun: false, limit: null });
@@ -1949,7 +1949,7 @@ describe('facesExemplars', () => {
     expect(result.ok).toBe(true);
     expect(deps.faceEngine.embedCalls).toBe(0);
     expect(deps.globalCatalog.deleteFaceObservationsForFileCalls).toBe(deleteCallsBefore);
-    const state = await deps.globalCatalog.faceStatus();
+    const state = await deps.globalCatalog.faceStatus('face');
     expect(state.ok && state.value.staleVersionFiles).toBe(0);
   });
 
@@ -2073,7 +2073,7 @@ describe('facesExemplars', () => {
     expect(result.value.filesUnavailable).toBe(1);
     expect(result.value.cropsWritten).toBe(1);
 
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-b' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-b' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value[0]?.cropPath).not.toBeNull();
@@ -2097,7 +2097,7 @@ describe('facesExemplars', () => {
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.cropsWritten).toBe(1);
 
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'fp-a' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'fp-a' });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value[0]?.cropPath).not.toBeNull();
@@ -2179,7 +2179,7 @@ describe('facesExemplars', () => {
     expect(result.value.cropsWritten).toBe(1);
     expect(result.value.peopleWithoutExemplarAfter).toBe(0);
     expect(deps.faceEngine.detectInputs).toContainEqual({ kind: 'image-path', frameJpegPath: proxyPath });
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
     expect(observations.ok).toBe(true);
     if (!observations.ok) throw new Error('expected observations');
     expect(observations.value[0]?.cropPath).toMatch(/faces\/obs\/ph_0000000000000001\/1-1\.jpg$/);
@@ -2336,7 +2336,7 @@ it('PE15 yields during similarity work so cancellation runs before replacement',
   const result = await runFacesReclusterPass(deps, { dryRun: false }, progress);
   clearTimeout(timer);
   expect(result).toMatchObject({ ok: false });
-  expect(await deps.globalCatalog.listPeople()).toEqual(ok([]));
+  expect(await deps.globalCatalog.listPeople('face')).toEqual(ok([]));
 });
 
 it('PE12 displays a usable crop even when a better observation has none', async () => {
@@ -2390,7 +2390,7 @@ describe('W99 A5 constrained rebuild and names', () => {
     await deps.globalCatalog.recordPeoplePairDecision({ obsAId: 'a', obsBId: 'c', personAId: 'old', personBId: 'old', decision: 'different', source: 'user', decidedAt: '2026-01-01T00:00:00.000Z' });
     const result = await runFacesReclusterPass(deps, { dryRun: false });
     expect(result).toMatchObject({ value: { constraintsApplied: { cannotLink: 1 }, constraintsStale: 0 } });
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toMatchObject({ value: [{ obsAId: 'a', obsBId: 'c', personAId: 'person-a', personBId: null }] });
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toMatchObject({ value: [{ obsAId: 'a', obsBId: 'c', personAId: 'person-a', personBId: null }] });
     expect(await runFacesReclusterPass(deps, { dryRun: true })).toMatchObject({ value: { constraintsApplied: { cannotLink: 1 }, constraintsStale: 0 } });
   });
 });
@@ -2522,7 +2522,7 @@ describe('W118 face grouping over one observation set', () => {
     }
     const result = await runFacesIndexPass(deps, { root: '/work/videos' });
     if (!result.ok) throw new Error(result.error.message);
-    const observations = await deps.globalCatalog.listFaceObservations();
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     if (!observations.ok) throw new Error(observations.error.message);
     const groups = new Map<string, string[]>();
     for (const observation of observations.value) {

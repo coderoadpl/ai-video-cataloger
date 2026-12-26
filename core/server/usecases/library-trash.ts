@@ -118,7 +118,7 @@ const runLibraryTrashEntries = async (
   let stoppedError: AppError | null = null;
   let snapshotError: AppError | null = null;
   try {
-    const peopleBefore = await deps.globalCatalog.listPeople();
+    const peopleBefore = await deps.globalCatalog.listPeople('all');
     if (!peopleBefore.ok) stoppedError = peopleBefore.error;
     else peopleBeforeCount = peopleBefore.value.length;
     for (let index = 0; stoppedError === null && index < entries.length; index += 1) {
@@ -152,7 +152,7 @@ const runLibraryTrashEntries = async (
         stoppedError = variants.error;
         break;
       }
-      const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: entry.fingerprint });
+      const observations = await deps.globalCatalog.listFaceObservations({ kind: 'all', fingerprint: entry.fingerprint });
       if (!observations.ok) {
         filesFailed = 1;
         filesNotAttempted = entries.length - index - 1;
@@ -246,7 +246,7 @@ const runLibraryTrashEntries = async (
   if (peopleBeforeCount === null) {
     return { ok: false, error: stoppedError ?? appError('internal', 'Could not read people before trashing files') };
   }
-  const peopleAfter = await deps.globalCatalog.listPeople();
+  const peopleAfter = await deps.globalCatalog.listPeople('all');
   if (!peopleAfter.ok) return peopleAfter;
   const summary: LibraryTrashSummary = {
     kind: 'library_trash',
@@ -318,7 +318,7 @@ const deletePhotoRecords = async (
   deps: LibraryTrashDeps,
   fingerprint: string,
 ): Promise<Result<string[], AppError>> => {
-  const observations = await deps.globalCatalog.withBatch(() => deps.globalCatalog.deleteFaceObservationsForFile(fingerprint));
+  const observations = await deps.globalCatalog.withBatch(() => deps.globalCatalog.deleteFaceObservationsForFile(fingerprint, 'all'));
   if (!observations.ok) return observations;
   const deleted = await deps.photos.withBatch(() => deps.photos.deletePhoto(fingerprint));
   if (!deleted.ok) return deleted;
@@ -373,7 +373,11 @@ const plannedArtifactPaths = async (
   const paths: string[] = [];
   const photoRoot = photoArtifactsRoot(deps.fs, deps.photos);
   for (const entry of entries) {
-    paths.push(`${deps.fs.join(deps.fs.dirname(deps.globalCatalog.databasePath()), 'faces', 'obs', entry.fingerprint)}/`);
+    const appRoot = deps.fs.dirname(deps.globalCatalog.databasePath());
+    paths.push(
+      `${deps.fs.join(appRoot, 'faces', 'obs', entry.fingerprint)}/`,
+      `${deps.fs.join(appRoot, 'pets', 'obs', entry.fingerprint)}/`,
+    );
     if (entry.media === 'photo') {
       paths.push(photoProxyPath(deps.fs, photoRoot, entry.fingerprint));
       paths.push(photoThumbPath(deps.fs, photoRoot, entry.fingerprint));

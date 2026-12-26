@@ -433,7 +433,7 @@ const livePathForArchivePath = (
   if (archivePath === 'catalog.db') return fs.join(appRoot, 'catalog.db');
   if (archivePath === 'photos.db') return fs.join(appRoot, 'photos.db');
   if (archivePath === 'config.json') return fs.join(appRoot, 'config.json');
-  if (archivePath.startsWith('faces/obs/')) return fs.join(appRoot, ...archivePath.split('/'));
+  if (archivePath.startsWith('faces/obs/') || archivePath.startsWith('pets/obs/')) return fs.join(appRoot, ...archivePath.split('/'));
   if (archivePath.startsWith('photo-artifacts/') || archivePath.startsWith('read-only-folders/')) {
     return fs.join(appRoot, ...archivePath.split('/'));
   }

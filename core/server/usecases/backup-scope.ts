@@ -53,6 +53,8 @@ export const collectBackupScope = async (
     }
     const faces = await addTree(fs, entries, fs.join(appRoot, 'faces', 'obs'), 'faces/obs');
     if (!faces.ok) return faces;
+    const pets = await addTree(fs, entries, fs.join(appRoot, 'pets', 'obs'), 'pets/obs');
+    if (!pets.ok) return pets;
   } else {
     const appRoot = fs.join(input.homeDirectory, '.ai-video-cataloger');
     for (const relative of ['photo-artifacts/proxies', 'photo-artifacts/thumbs', 'read-only-folders']) {

@@ -1107,7 +1107,7 @@ describe('LibraryView', () => {
   });
 
   it('reads unnamed people by their People-surface number, never a raw person id', async () => {
-    stubFacets({ people: [{ personId: 'person-abc123', displayName: null, count: 3, fallbackIndex: 6 }] });
+    stubFacets({ people: [{ personId: 'person-abc123', kind: 'face', displayName: null, count: 3, fallbackIndex: 6 }] });
     stubCollection([videoItem({ fingerprint: 'fp-1' })]);
 
     renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
@@ -1195,6 +1195,7 @@ describe('LibraryView', () => {
     stubFacets({
       people: Array.from({ length: 400 }, (_, index) => ({
         personId: `person-${String(index)}`,
+        kind: 'face' as const,
         displayName: `Person ${String(index)}`,
         count: 1,
         fallbackIndex: index,

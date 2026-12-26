@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { createApiClient } from '@core/client/index.js';
 import { EXIT_CODE_BY_ERROR_CODE, facesIndexOutputSchema } from '@core/contract/index.js';
 import {
-  FILE_ARTIFACTS,
+  FACE_ARTIFACTS,
   configDescriptorSchema,
   configId,
   derivedFolderId,
@@ -265,7 +265,7 @@ const bootInProcess = async (homeDirectory: string): Promise<void> => {
   const fingerprint = 'ph_0000000000000001';
   const deps = createInMemoryDeps({ workingDirectory: photoRoot });
   await deps.config.set({ kind: 'home' }, 'faces_enabled', 'true');
-  for (const artifact of Object.values(FILE_ARTIFACTS)) {
+  for (const artifact of FACE_ARTIFACTS) {
     await deps.downloads.downloadFileArtifact(artifact, { force: false });
   }
   await deps.photos.upsertFolder({

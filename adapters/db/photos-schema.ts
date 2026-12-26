@@ -149,6 +149,12 @@ export const photoFaceIndexState = sqliteTable('photo_face_index_state', {
   engineVersion: integer('engine_version').notNull(),
 });
 
+export const photoPetIndexState = sqliteTable('photo_pet_index_state', {
+  fingerprint: text('fingerprint').primaryKey(),
+  completedAt: text('completed_at').notNull(),
+  engineVersion: integer('engine_version').notNull(),
+});
+
 export const photosSchema = {
   photoFolders,
   photos,
@@ -162,10 +168,11 @@ export const photosSchema = {
   photoFileTags,
   photoSearchDocuments,
   photoFaceIndexState,
+  photoPetIndexState,
   photosSchemaMeta,
 };
 
-export const PHOTOS_SCHEMA_VERSION = 7;
+export const PHOTOS_SCHEMA_VERSION = 8;
 
 export const createPhotosSchemaSqlV1 = [
   'CREATE TABLE schema_meta (version INTEGER PRIMARY KEY)',
@@ -283,4 +290,13 @@ export const createPhotosSchemaSqlV4 = [
 export const createPhotosSchemaSqlV7 = [
   'ALTER TABLE photos ADD COLUMN hidden_at INTEGER',
   'CREATE INDEX IF NOT EXISTS photos_hidden_at_idx ON photos(hidden_at)',
+] as const;
+
+export const createPhotosSchemaSqlV8 = [
+  `CREATE TABLE IF NOT EXISTS photo_pet_index_state (
+      fingerprint TEXT PRIMARY KEY,
+      completed_at TEXT NOT NULL,
+      engine_version INTEGER NOT NULL
+    )`,
+  'CREATE INDEX IF NOT EXISTS idx_photo_pet_index_engine ON photo_pet_index_state(engine_version)',
 ] as const;

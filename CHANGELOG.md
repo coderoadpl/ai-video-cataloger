@@ -22,9 +22,12 @@ release history jumps from `0.5.10` to `0.5.12`.
 - `macos/` contains a prototype native macOS app (SwiftUI) that browses an existing catalog read-only: folders, facets, search, previews, people and an offline map. It is built from source with SwiftPM and is not part of the released DMG.
 - The native macOS prototype plays videos and shows photo originals in its window, combines folder, tag, year, place, person and rating filters as removable chips with counts, works from the keyboard, and answers folder, tag, person and facet queries on a 65,000-file library faster than before; it still only reads the catalog.
 - The native macOS prototype speaks English and Polish, reopens with the last view, filters and window frame, shows hidden files, lists the files of a map cluster that cannot be split further, and selects several files at once with a summary and a combined Reveal in Finder; it still only reads the catalog.
+- Groundwork for local pet recognition ([ADR-0024](docs/decisions/0024-local-pet-recognition.md)): a home-scoped `pets_enabled` config key (off by default; it starts no work yet) and a `kind` field (`face` or `pet`) on the people in Collection facets and file details.
 
 ### Changed
 
+- `catalog.db` moves to schema 20 and `photos.db` to schema 8: people, observations and pair decisions carry a `kind`, so clustering, merging, purging and pair review never mix people with pets. Existing people, names, crops and decisions are kept. Moving a file to Trash and backups also cover pet crops.
+- The native macOS prototype reads `catalog.db` schema 20 and `photos.db` schema 8, and keeps pets out of its people lists and filters.
 - The landing page now combines the interactive photo showcase with stabilized fixed-height examples (video renaming, speech search, Collection, offline maps with explicit CLI Google Timeline backfill wording, People review, AI setups, local analysis and formatted Agent CLI output), dismissible use-case panels, high-resolution covers, and a unified visual design across the blog and its articles, with optional `LANDING_BASE_PATH` preview builds.
 
 ### Fixed

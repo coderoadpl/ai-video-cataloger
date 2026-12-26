@@ -50,6 +50,12 @@ CREATE TABLE photo_paths (
       PRIMARY KEY (fingerprint, current_path)
     );
 
+CREATE TABLE photo_pet_index_state (
+      fingerprint TEXT PRIMARY KEY,
+      completed_at TEXT NOT NULL,
+      engine_version INTEGER NOT NULL
+    );
+
 CREATE TABLE photo_runs (
       run_id TEXT PRIMARY KEY, root TEXT NOT NULL, stage TEXT NOT NULL,
       started_at TEXT NOT NULL, finished_at TEXT,
@@ -111,6 +117,8 @@ CREATE INDEX idx_photo_paths_folder ON photo_paths(folder_id);
 
 CREATE INDEX idx_photo_paths_path   ON photo_paths(current_path);
 
+CREATE INDEX idx_photo_pet_index_engine ON photo_pet_index_state(engine_version);
+
 CREATE INDEX idx_photos_captured_at ON photos(captured_at);
 
 CREATE INDEX idx_photos_collection_all_captured_desc ON photos((captured_at IS NULL), captured_at DESC, file_name ASC, fingerprint ASC);
@@ -137,4 +145,4 @@ CREATE INDEX idx_photos_proxy_state_path ON photos(proxy_state, current_path);
 
 CREATE INDEX photos_hidden_at_idx ON photos(hidden_at);
 
-INSERT INTO schema_meta (version) VALUES (7);
+INSERT INTO schema_meta (version) VALUES (8);

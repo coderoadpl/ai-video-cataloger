@@ -33,6 +33,7 @@ import type {
   SpendLedgerEntry,
   MachineProfile,
   Person,
+  SubjectKind,
   PeoplePairDecision,
   Result,
   RemoteBackup,
@@ -233,9 +234,12 @@ export interface LibraryFacetTag {
   count: number;
 }
 
+export type SubjectKindFilter = SubjectKind | 'all';
+
 export interface LibraryFacetPerson {
   fallbackIndex: number;
   personId: string;
+  kind: SubjectKind;
   displayName: string | null;
   count: number;
 }
@@ -269,6 +273,7 @@ export interface LibraryFacetCounts {
 
 export interface CatalogFilePerson {
   personId: string;
+  kind: SubjectKind;
   displayName: string | null;
   fallbackIndex: number;
 }
@@ -703,11 +708,12 @@ export interface PhotosStore {
   setSelectedPhotoVariant(fingerprint: string, configId: string | null): Promise<Result<void, AppError>>;
   deletePhotoVariant(fingerprint: string, configId: string): Promise<Result<void, AppError>>;
   setPhotoFolderDefaultVariant(folderId: string, configId: string | null): Promise<Result<void, AppError>>;
-  listPhotoFaceIndexCandidates(root: string):
+  listPhotoFaceIndexCandidates(root: string, kind: SubjectKind):
     Promise<Result<{ inScope: number; candidates: PhotoFaceIndexCandidate[] }, AppError>>;
-  completePhotoFaceIndex(fingerprint: string, engineVersion: number): Promise<Result<void, AppError>>;
-  countPhotoFaceIndexFiles(): Promise<Result<number, AppError>>;
-  countStalePhotoFaceIndexFiles(engineVersion: number): Promise<Result<number, AppError>>;
+  completePhotoFaceIndex(fingerprint: string, engineVersion: number, kind: SubjectKind): Promise<Result<void, AppError>>;
+  countPhotoFaceIndexFiles(kind: SubjectKind): Promise<Result<number, AppError>>;
+  clearPhotoFaceIndex(kind: SubjectKind): Promise<Result<void, AppError>>;
+  countStalePhotoFaceIndexFiles(engineVersion: number, kind: SubjectKind): Promise<Result<number, AppError>>;
   listPhotoGeoBackfillCandidates(input: { root: string | null }): Promise<Result<PhotoGeoBackfillCandidate[], AppError>>;
   applyPhotoGeoBackfill(input: ApplyPhotoGeoBackfillInput): Promise<Result<ApplyGeoBackfillResult, AppError>>;
   listPhotoLocations(): Promise<Result<{ totalPhotos: number; rows: PhotoLocationRow[] }, AppError>>;
@@ -838,34 +844,36 @@ export interface GlobalCatalogStore {
   updateDriveRun(run: DriveRunRecord): Promise<Result<void, AppError>>;
   latestDriveRun(): Promise<Result<DriveRunRecord | null, AppError>>;
   unfinishedDriveRuns(root: string): Promise<Result<DriveRunRecord[], AppError>>;
-  listFaceIndexCandidates(rootPath: string): Promise<Result<FaceIndexScope, AppError>>;
-  completeFaceIndex(fingerprint: string, engineVersion: number): Promise<Result<void, AppError>>;
-  deleteFaceObservationsForFile(fingerprint: string): Promise<Result<{ cropPaths: string[] }, AppError>>;
-  listUnassignedFaceObservations(): Promise<Result<FaceObservation[], AppError>>;
-  listPeople(): Promise<Result<Person[], AppError>>;
+  listFaceIndexCandidates(rootPath: string, kind: SubjectKind): Promise<Result<FaceIndexScope, AppError>>;
+  completeFaceIndex(fingerprint: string, engineVersion: number, kind: SubjectKind): Promise<Result<void, AppError>>;
+  deleteFaceObservationsForFile(fingerprint: string, kind: SubjectKindFilter): Promise<Result<{ cropPaths: string[] }, AppError>>;
+  listUnassignedFaceObservations(kind: SubjectKind): Promise<Result<FaceObservation[], AppError>>;
+  listPeople(kind: SubjectKindFilter): Promise<Result<Person[], AppError>>;
   getPerson(personId: string): Promise<Result<Person | null, AppError>>;
   updatePersonCentroid(personId: string, embedding: readonly number[]): Promise<Result<void, AppError>>;
   completeFaceCropCleanup(cropPath: string): Promise<Result<void, AppError>>;
   upsertPerson(person: Person): Promise<Result<void, AppError>>;
   setPersonName(personId: string, displayName: string): Promise<Result<{ personId: string; displayName: string; affectedFingerprints: string[] }, AppError>>;
-  listFaceObservations(input?: {
+  listFaceObservations(input: {
+    kind: SubjectKindFilter;
     fingerprint?: string | undefined;
     personId?: string | undefined;
   }): Promise<Result<FaceObservation[], AppError>>;
-  listPeoplePairDecisions(): Promise<Result<PeoplePairDecision[], AppError>>;
+  listPeoplePairDecisions(kind: SubjectKind): Promise<Result<PeoplePairDecision[], AppError>>;
   recordPeoplePairDecision(decision: PeoplePairDecision): Promise<Result<void, AppError>>;
   deletePeoplePairDecision(obsAId: string, obsBId: string): Promise<Result<void, AppError>>;
-  latestUserPeoplePairDecision(): Promise<Result<PeoplePairDecision | null, AppError>>;
+  latestUserPeoplePairDecision(kind: SubjectKind): Promise<Result<PeoplePairDecision | null, AppError>>;
   deletePeoplePairDecisionsForObservations(obsIds: readonly string[]): Promise<Result<void, AppError>>;
   listFaceObservationEmbeddings(obsIds: readonly string[]): Promise<Result<Map<string, Float32Array>, AppError>>;
-  listFaceObservationSummaries(): Promise<Result<FaceObservationSummary[], AppError>>;
+  listFaceObservationSummaries(kind: SubjectKindFilter): Promise<Result<FaceObservationSummary[], AppError>>;
   upsertFaceObservation(observation: FaceObservation): Promise<Result<void, AppError>>;
   assignFaceObservation(obsId: string, personId: string | null): Promise<Result<void, AppError>>;
   mergePeople(input: { fromPersonId: string; toPersonId: string }): Promise<Result<{ fromPersonId: string; toPersonId: string; movedObservations: number; decisionsInvalidated: number; affectedFingerprints: string[] }, AppError>>;
   forgetPerson(personId: string): Promise<Result<{ personId: string; deleted: boolean; cropPaths: string[]; affectedFingerprints: string[] }, AppError>>;
-  purgeFaces(): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>>;
-  faceStatus(): Promise<Result<FaceStatusCounts, AppError>>;
+  purgeFaces(kind: SubjectKind): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>>;
+  faceStatus(kind: SubjectKind): Promise<Result<FaceStatusCounts, AppError>>;
   replaceFaceClustering(input: {
+    kind: SubjectKind;
     people: readonly Person[];
     assignments: readonly { obsId: string; personId: string | null }[];
   }): Promise<Result<{
