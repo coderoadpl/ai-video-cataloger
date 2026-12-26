@@ -162,9 +162,9 @@ const exportGolden = async (home: string, outputPath: string): Promise<void> => 
   const locations = unwrap(await catalogLocations(deps));
   const root = path.dirname(catalog.databasePath());
   const hidden = new Set([...unwrap(await catalog.listHiddenFingerprints()), ...unwrap(await photos.listHiddenFingerprints())]);
-  const observations = unwrap(await catalog.listFaceObservationSummaries())
+  const observations = unwrap(await catalog.listFaceObservationSummaries('face'))
     .filter((observation) => !hidden.has(observation.fingerprint));
-  const people = sortPeople(buildVisiblePeople(unwrap(await catalog.listPeople()), observations, root), 'frequent');
+  const people = sortPeople(buildVisiblePeople(unwrap(await catalog.listPeople('face')), observations, root), 'frequent');
   const golden = {
     people: people.map((person) => ({
       personId: person.personId,
@@ -178,7 +178,8 @@ const exportGolden = async (home: string, outputPath: string): Promise<void> => 
     collections,
     facets: {
       tags: facets.tags,
-      people: facets.people,
+      people: facets.people.filter(({ kind }) => kind === 'face')
+        .map(({ personId, displayName, count, fallbackIndex }) => ({ personId, displayName, count, fallbackIndex })),
       places: facets.places,
       years: facets.years,
       folders: facets.folders.map(({ folderId, displayName, currentPath, count, media }) =>

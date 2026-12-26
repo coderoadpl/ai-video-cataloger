@@ -547,6 +547,25 @@ describe('library trash', () => {
     expect(await setup.fs.exists(mirroredArtifact)).toMatchObject({ ok: true, value: false });
   });
 
+  it('deletes both the face and the pet crop directories of a trashed video', async () => {
+    const setup = deps();
+    const folder = videoFolder('11111111-1111-4111-8111-111111111111', '/library/videos');
+    setup.fs.addDirectory(folder.currentPath);
+    await setup.globalCatalog.upsertFolder(folder);
+    await seedVideo(setup, folder, 'fp-video', 'clip.mp4');
+    const crops = ['faces', 'pets'].map((directory) =>
+      setup.fs.join(setup.fs.homeDirectory(), '.ai-video-cataloger', directory, 'obs', 'fp-video', '1-0.jpg'),
+    );
+    for (const crop of crops) setup.fs.addFile(crop, { content: 'crop' });
+
+    const result = await runLibraryTrash(setup, {
+      scope: { kind: 'fingerprints', fingerprints: ['fp-video'] },
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    for (const crop of crops) expect(await setup.fs.exists(crop)).toMatchObject({ ok: true, value: false });
+  });
+
   it('leaves forgetEntry as a no-op for photo fingerprints while photo trash deletes photo face observations and photo rows', async () => {
     const setup = deps();
     setup.fs.addDirectory('/library/photos');
@@ -581,7 +600,7 @@ describe('library trash', () => {
       folderId: null,
       cropPaths: [],
     }));
-    expect(await setup.globalCatalog.listFaceObservations({ fingerprint: 'ph_0000000000000001' })).toMatchObject({
+    expect(await setup.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'ph_0000000000000001' })).toMatchObject({
       ok: true,
       value: [expect.objectContaining({ obsId: 'obs-photo' })],
     });
@@ -592,7 +611,7 @@ describe('library trash', () => {
 
     expect(trashed).toMatchObject({ ok: true, value: { filesTrashed: 1, photosTrashed: 1 } });
     expect(setup.globalCatalog.deleteFaceObservationsForFileCalls).toBe(1);
-    expect(await setup.globalCatalog.listFaceObservations({ fingerprint: 'ph_0000000000000001' })).toMatchObject({ ok: true, value: [] });
+    expect(await setup.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'ph_0000000000000001' })).toMatchObject({ ok: true, value: [] });
     expect(await setup.photos.getPhoto('ph_0000000000000001')).toMatchObject({ ok: true, value: null });
     expect(setup.trash.moved).toEqual(['/library/photos/a.jpg']);
   });

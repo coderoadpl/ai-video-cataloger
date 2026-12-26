@@ -448,7 +448,7 @@ describe('drive processing over a read-only folder', () => {
     expect(run.ok).toBe(true);
     if (!run.ok) throw new Error(run.error.message);
     expect(run.value.faces).toMatchObject({ ran: true, skippedReason: null, filesIndexed: 1 });
-    const observations = await deps.globalCatalog.listFaceObservations({ fingerprint: 'hash-ro' });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', fingerprint: 'hash-ro' });
     expect(observations.ok && observations.value.length).toBeGreaterThan(0);
 
     const faceFrameInputs = deps.media.frameInputs.filter((input) => input.outputDirectory.includes('/ai-video-cataloger/faces/'));

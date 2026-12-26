@@ -38,6 +38,7 @@ export const CONFIG_IDENTITY_CLASSIFICATION = {
   local_model: 'identity',
   analyzer_provider: 'identity',
   faces_enabled: 'excluded',
+  pets_enabled: 'excluded',
   faces_pair_scope: 'excluded',
   gemini_batch_mode: 'excluded',
   gemini_monthly_budget_usd: 'excluded',

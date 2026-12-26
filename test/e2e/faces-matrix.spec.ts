@@ -5,7 +5,7 @@ import { basename, dirname } from 'node:path';
 import { HuggingFaceWhisperModelDownloader } from '../../adapters/whisper/index.js';
 import { OnnxFaceEngineAdapter, createYuNetTensor, warpAlignedFaceRgb, type FaceImageIO } from '../../adapters/faces/index.js';
 import { createDeps } from '../../apps/server/src/composition.js';
-import { FILE_ARTIFACTS, cosineSimilarity, ok, type AppError, type Result } from '../../core/domain/index.js';
+import { FACE_ARTIFACTS, cosineSimilarity, ok, type AppError, type Result } from '../../core/domain/index.js';
 import { facesIndex } from '../../core/server/usecases/faces.js';
 import type { FaceDetection } from '../../core/server/index.js';
 import type { RgbFrame } from '../../adapters/ffmpeg/index.js';
@@ -85,13 +85,13 @@ test('optional sample video runs through facesIndex', async () => {
   const accepted = await facesIndex(deps, { root: dirname(sample) });
   expectResult(accepted);
   await waitForJob(deps.jobs, accepted.value.jobId);
-  const observations = await deps.globalCatalog.listFaceObservations();
+  const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
   expectResult(observations);
   expect(observations.value.length).toBeGreaterThanOrEqual(1);
 });
 
 const ensureFaceArtifacts = async (downloads: HuggingFaceWhisperModelDownloader): Promise<void> => {
-  for (const artifact of Object.values(FILE_ARTIFACTS)) {
+  for (const artifact of FACE_ARTIFACTS) {
     const ready = await downloads.isFileArtifactDownloaded(artifact);
     if (!ready.ok) failOrSkip(ready.error.message);
     if (ready.value) continue;

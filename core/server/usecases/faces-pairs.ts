@@ -20,9 +20,9 @@ export interface FacesPairsOutput {
 }
 
 export const loadPairReviewPeople = async (deps: FacesPeopleDeps) => {
-  const people = await deps.globalCatalog.listPeople();
+  const people = await deps.globalCatalog.listPeople('face');
   if (!people.ok) return people;
-  const observations = await deps.globalCatalog.listFaceObservationSummaries();
+  const observations = await deps.globalCatalog.listFaceObservationSummaries('face');
   if (!observations.ok) return observations;
   const hiddenVideos = await deps.globalCatalog.listHiddenFingerprints();
   if (!hiddenVideos.ok) return hiddenVideos;
@@ -82,7 +82,7 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
   }
   const loaded = await loadPairReviewPeople(deps);
   if (!loaded.ok) return loaded;
-  const decisions = await deps.globalCatalog.listPeoplePairDecisions();
+  const decisions = await deps.globalCatalog.listPeoplePairDecisions('face');
   if (!decisions.ok) return decisions;
   const observations = new Map<string, typeof loaded.value.visible>();
   const visiblePersonIds = new Set(loaded.value.people.map((p) => p.personId));
@@ -211,7 +211,7 @@ export const facesPairsDecide = async (deps: PairMutationDeps, input: FacesPairs
 export const facesPairsUndo = async (deps: PairMutationDeps): Promise<Result<FacesPairsUndoOutput, AppError>> => withFaceMutation(deps.jobs, async () => {
   const enabled = await ensureFacesEnabled(deps);
   if (!enabled.ok) return enabled;
-  const latest = await deps.globalCatalog.latestUserPeoplePairDecision();
+  const latest = await deps.globalCatalog.latestUserPeoplePairDecision('face');
   if (!latest.ok) return latest;
   const row = latest.value;
   const reason = row === null ? 'none_to_undo' : row.decision === 'same' ? 'merge_not_undoable' : null;
@@ -241,7 +241,7 @@ export const facesPairsImport = async (deps: PairMutationDeps, input: {
   const enabled = await ensureFacesEnabled(deps);
   if (!enabled.ok) return enabled;
   const operation = async (): Promise<Result<FacesPairsImportOutput, AppError>> => {
-    const loaded = await deps.globalCatalog.listFaceObservationSummaries();
+    const loaded = await deps.globalCatalog.listFaceObservationSummaries('face');
     if (!loaded.ok) return loaded;
     const observations = new Map(loaded.value.map((o) => [o.obsId, o]));
     const output: FacesPairsImportOutput = { dryRun: input.dryRun, imported: 0, skipped: 0, unresolved: 0, alreadyTogether: 0, conflicting: 0, merges: 0, decisionsInvalidated: 0 };

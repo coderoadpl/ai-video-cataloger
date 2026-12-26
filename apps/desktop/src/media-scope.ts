@@ -27,6 +27,7 @@ export const catalogMediaRoots = (
   catalogFolderPaths: readonly string[] = [],
 ): readonly MediaRoot[] => [
   { path: path.join(homeDirectory, '.ai-video-cataloger', 'faces') },
+  { path: path.join(homeDirectory, '.ai-video-cataloger', 'pets') },
   {
     path: path.join(homeDirectory, '.ai-video-cataloger', 'read-only-folders'),
     allowedChildren: new Set(mirrorFolderIds),

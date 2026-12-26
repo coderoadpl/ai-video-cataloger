@@ -224,6 +224,7 @@ describe('config descriptor identity', () => {
     { field: 'gemini_batch_mode', mutation: { gemini_batch_mode: true } },
     { field: 'whisper_binary_path', mutation: { whisper_binary_path: '/machine-specific/whisper' } },
     { field: 'faces_enabled', mutation: { faces_enabled: true } },
+    { field: 'pets_enabled', mutation: { pets_enabled: true } },
     { field: 'ui_language', mutation: { ui_language: 'pl' } },
     { field: 'gemini_monthly_budget_usd', mutation: { gemini_monthly_budget_usd: 25 } },
   ] satisfies readonly { field: string; mutation: ConfigInput }[])('excludes $field from the id', ({ mutation }) => {

@@ -147,7 +147,7 @@ describe('runPhotoImportLibra', () => {
     const selected = await photos.resolveSelectedConfigId(fingerprint);
     expect(selected.ok && selected.value).toBe(configId);
 
-    const observations = await globalCatalog.listFaceObservations({ fingerprint });
+    const observations = await globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
     expect(observations.ok).toBe(true);
     if (!observations.ok) return;
     expect(observations.value).toEqual([]);
@@ -205,7 +205,7 @@ describe('runPhotoImportLibra', () => {
 
     const variants = await photos.listPhotoVariants(fingerprint);
     expect(variants.ok && variants.value).toEqual([]);
-    const observations = await globalCatalog.listFaceObservations({ fingerprint });
+    const observations = await globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
     expect(observations.ok && observations.value).toEqual([]);
   });
 
@@ -259,7 +259,7 @@ describe('runPhotoImportLibra', () => {
     expect(second.value.geo.unchanged).toBe(1);
     const variants = await photos.listPhotoVariants(fingerprint);
     expect(variants.ok && variants.value).toHaveLength(1);
-    const observations = await globalCatalog.listFaceObservations({ fingerprint });
+    const observations = await globalCatalog.listFaceObservations({ kind: 'face', fingerprint });
     expect(observations.ok && observations.value).toHaveLength(0);
     expect(photos.faceIndexState.get(fingerprint)).toBeUndefined();
   });

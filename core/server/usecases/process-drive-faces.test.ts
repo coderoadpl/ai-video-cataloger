@@ -134,7 +134,7 @@ describe('process-drive faces pass', () => {
     if (!run.ok) throw new Error(run.error.message);
     expect(run.value.faces).toMatchObject({ ran: true, skippedReason: null, filesIndexed: 1 });
     expect(events.some((event) => event.step === 'faces_waiting')).toBe(false);
-    const observations = await deps.globalCatalog.listFaceObservations({});
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face' });
     expect(observations.ok && observations.value.length).toBeGreaterThan(0);
     expect(events).toContainEqual(expect.objectContaining({
       step: 'run-summary',

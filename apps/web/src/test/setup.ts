@@ -1,7 +1,10 @@
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterAll, afterEach } from 'vitest';
 
+import { scaledTimeout } from '../../../../test/helpers/gate-timeout.js';
 import { server } from './server.js';
+
+configure({ asyncUtilTimeout: scaledTimeout(1000) });
 
 /**
  * Start MSW at module scope, before any test file (and thus `api.ts`) is

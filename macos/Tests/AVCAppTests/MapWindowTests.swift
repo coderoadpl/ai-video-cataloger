@@ -215,7 +215,7 @@ struct MapWindowTests {
         defer { app.close() }
         let chosen = try await choosePointFromTheKeyboard(in: app)
         let frames = points(in: app.window).map(\.frame)
-        try Originals.execute([(app.model.home.catalogDatabase, "UPDATE schema_meta SET version = 20")])
+        try Originals.execute([(app.model.home.catalogDatabase, "UPDATE schema_meta SET version = \(CatalogSchema.catalogVersion + 1)")])
         try await app.waitUntil("the notice moves the points") {
             !app.model.notices.isEmpty && points(in: app.window).count == 2 && points(in: app.window).map(\.frame) != frames
         }

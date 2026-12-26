@@ -1,4 +1,4 @@
-import { labelledPairSchema, peoplePairDecisionKindSchema, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_CROPS_PER_PERSON } from '@core/domain/index.js';
+import { labelledPairSchema, subjectKindSchema, peoplePairDecisionKindSchema, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_CROPS_PER_PERSON } from '@core/domain/index.js';
 import { z } from 'zod';
 
 import {
@@ -827,6 +827,7 @@ export const photosListOutputSchema = z.object({
 
 export const catalogFilePersonSchema = z.object({
   personId: z.string().min(1),
+  kind: subjectKindSchema.default('face'),
   displayName: z.string().nullable(),
   fallbackIndex: z.number().int().nonnegative().default(0),
 });
@@ -1192,6 +1193,7 @@ export const storedConfigSchema = z.object({
   local_model: z.string().nullable(),
   analyzer_provider: z.string().nullable(),
   faces_enabled: z.string().nullable(),
+  pets_enabled: z.string().nullable(),
   faces_pair_scope: z.string().nullable(),
   gemini_batch_mode: z.string().nullable(),
   gemini_monthly_budget_usd: z.string().nullable(),
@@ -1225,6 +1227,7 @@ export const storedConfigDefaultsSchema = z.object({
   local_model: z.string(),
   analyzer_provider: z.string(),
   faces_enabled: z.string(),
+  pets_enabled: z.string(),
   faces_pair_scope: z.string(),
   gemini_batch_mode: z.string(),
   gemini_monthly_budget_usd: z.string(),
@@ -1258,6 +1261,7 @@ export const configValueSourcesSchema = z.object({
   local_model: z.enum(['folder', 'home', 'default']),
   analyzer_provider: z.enum(['folder', 'home', 'default']),
   faces_enabled: z.enum(['folder', 'home', 'default']),
+  pets_enabled: z.enum(['folder', 'home', 'default']),
   faces_pair_scope: z.enum(['folder', 'home', 'default']),
   gemini_batch_mode: z.enum(['folder', 'home', 'default']),
   gemini_monthly_budget_usd: z.enum(['folder', 'home', 'default']),
@@ -2268,6 +2272,7 @@ export const libraryFacetTagSchema = z.object({
 
 export const libraryFacetPersonSchema = z.object({
   personId: z.string().min(1),
+  kind: subjectKindSchema.default('face'),
   displayName: z.string().nullable(),
   count: z.number().int().nonnegative(),
   fallbackIndex: z.number().int().nonnegative().default(0),

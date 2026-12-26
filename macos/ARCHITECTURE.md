@@ -92,7 +92,7 @@ nearly all of it in the check of the largest full-text index. A large library
 pays that again for each new snapshot, in the background. Electron opens the
 catalog without a check, so its repeated openings are faster.
 
-Supported versions are `catalog.db` 19 and `photos.db` 7. A test compares them
+Supported versions are `catalog.db` 20 and `photos.db` 8. A test compares them
 with the exported TypeScript schema, so a schema bump there has to be followed by
 a re-export here.
 

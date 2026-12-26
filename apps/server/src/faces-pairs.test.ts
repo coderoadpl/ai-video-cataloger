@@ -138,10 +138,10 @@ describe('W99 A4 decide and undo', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { survivingPersonId: survivor, merge: { toPersonId: survivor } } });
     if (override === undefined) expect(before).toMatchObject({ data: { candidates: [{ survivorIfSame: survivor }] } });
-    const observations = await deps.globalCatalog.listFaceObservations({ personId: survivor });
+    const observations = await deps.globalCatalog.listFaceObservations({ kind: 'face', personId: survivor });
     expect(observations.ok && observations.value.length).toBe(countA + countB);
     expect(await deps.globalCatalog.getPerson(survivor === 'a' ? 'b' : 'a')).toEqual(ok(null));
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toMatchObject({ value: [{ obsAId: 'a-0', obsBId: 'b-0', personAId: survivor, personBId: survivor, decision: 'same' }] });
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toMatchObject({ value: [{ obsAId: 'a-0', obsBId: 'b-0', personAId: survivor, personBId: survivor, decision: 'same' }] });
   });
   it('rejects self-pairs, unknown people, invalid survivors and empty people without writes', async () => {
     const deps = await pairTestDeps();
@@ -152,19 +152,19 @@ describe('W99 A4 decide and undo', () => {
     for (const [a, b, survivor, status] of [['a', 'a', 'a', 400], ['a', 'missing', 'a', 404], ['a', 'b', 'outside', 400], ['a', 'empty', 'a', 400]]) {
       expect((await postPair(app, 'decide', { personAId: a, personBId: b, decision: 'same', survivorPersonId: survivor })).status).toBe(status);
     }
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toEqual(ok([]));
   });
   it.each(['visible-crop', 'hidden-only', 'no-crops'])('anchors %s using the sheet fallback chain', async (mode) => {
     const deps = await pairTestDeps();
     await seedPairPerson(deps, pairTestPerson('a'), 2);
     await seedPairPerson(deps, pairTestPerson('b'));
-    const summaries = await deps.globalCatalog.listFaceObservations({ personId: 'a' });
+    const summaries = await deps.globalCatalog.listFaceObservations({ kind: 'face', personId: 'a' });
     if (!summaries.ok) throw new Error('Fixture failed');
     for (const observation of summaries.value) await deps.globalCatalog.upsertFaceObservation({ ...observation, cropPath: mode === 'no-crops' || observation.obsId === 'a-0' ? null : observation.cropPath });
     if (mode === 'hidden-only') vi.spyOn(deps.globalCatalog, 'listHiddenFingerprints').mockResolvedValue(ok(['a-0', 'a-1']));
     const app = buildApp(deps);
     expect((await decidePair(app, 'different')).status).toBe(200);
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toMatchObject({ value: [{ obsAId: mode === 'no-crops' ? 'a-0' : 'a-1' }] });
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toMatchObject({ value: [{ obsAId: mode === 'no-crops' ? 'a-0' : 'a-1' }] });
   });
   it('upserts answers, suppresses the queue, and undoes only user decisions', async () => {
     const deps = await pairTestDeps();
@@ -177,7 +177,7 @@ describe('W99 A4 decide and undo', () => {
     await decidePair(app, 'different');
     expect(queueSchema.parse(await (await app.request('/api/faces/pairs')).json()).data.pending).toBe(0);
     await decidePair(app, 'skip');
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toMatchObject({ value: [expect.objectContaining({ source: 'import' }), expect.objectContaining({ decision: 'skip' })] });
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toMatchObject({ value: [expect.objectContaining({ source: 'import' }), expect.objectContaining({ decision: 'skip' })] });
     expect(await (await postPair(app, 'undo')).json()).toMatchObject({ data: { undone: true, pending: 1 } });
     await decidePair(app, 'different');
     await decidePair(app, 'same');
@@ -192,7 +192,7 @@ describe('W99 A4 decide and undo', () => {
     vi.spyOn(deps.globalCatalog, 'mergePeople').mockResolvedValue({ ok: false, error });
     const app = buildApp(deps);
     expect(await (await decidePair(app, 'same')).json()).toMatchObject({ ok: false, error });
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toEqual(ok([]));
     expect(queueSchema.parse(await (await app.request('/api/faces/pairs')).json()).data.pending).toBe(1);
   });
   it('merges inside one batch and never flushes inside it', async () => {
@@ -233,7 +233,7 @@ describe('W99 A7 import', () => {
     const response = await postPair(buildApp(deps), 'import', { pairs, dryRun });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { dryRun, imported: 4, skipped: 1, unresolved: 1, alreadyTogether: 1, conflicting: 1, merges: 0, decisionsInvalidated: 0 } });
-    const rows = await deps.globalCatalog.listPeoplePairDecisions();
+    const rows = await deps.globalCatalog.listPeoplePairDecisions('face');
     expect(rows.ok && rows.value.length).toBe(dryRun ? 0 : 4);
     if (!dryRun) {
       expect(rows).toMatchObject({ value: expect.arrayContaining([expect.objectContaining({ personBId: null }), expect.objectContaining({ decision: 'different', personAId: 'a', personBId: 'a' })]) });
@@ -247,7 +247,7 @@ describe('W99 A7 import', () => {
     await postPair(buildApp(deps), 'import', { pairs: [{ left: 'a-0', right: 'a-3', verdict: 'different' }] });
     const { runFacesReclusterPass } = await import('@core/server/index.js');
     expect(await runFacesReclusterPass(deps, { dryRun: false })).toMatchObject({ value: { constraintsApplied: { cannotLink: 1 } } });
-    const summaries = await deps.globalCatalog.listFaceObservationSummaries();
+    const summaries = await deps.globalCatalog.listFaceObservationSummaries('face');
     if (!summaries.ok) throw new Error('Fixture failed');
     expect(summaries.value.find((o) => o.obsId === 'a-0')?.personId).not.toBe(summaries.value.find((o) => o.obsId === 'a-3')?.personId);
   });
@@ -265,7 +265,7 @@ describe('W99 A7 import', () => {
     ] });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ data: { imported: 2, merges: 2, decisionsInvalidated: 1 } });
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toMatchObject({ value: [expect.objectContaining({ personAId: 'a', personBId: 'a' }), expect.objectContaining({ personAId: 'a', personBId: 'a' })] });
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toMatchObject({ value: [expect.objectContaining({ personAId: 'a', personBId: 'a' }), expect.objectContaining({ personAId: 'a', personBId: 'a' })] });
   });
   it('rolls back earlier imported rows if an opted-in merge fails', async () => {
     const deps = await pairTestDeps();
@@ -277,12 +277,12 @@ describe('W99 A7 import', () => {
       { left: 'a-0', right: 'b-0', verdict: 'different' }, { left: 'a-1', right: 'b-1', verdict: 'same' },
     ] });
     expect(await response.json()).toMatchObject({ ok: false, error });
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toEqual(ok([]));
   });
   it('reports only unresolved rows for reference ids', async () => {
     const deps = await pairTestDeps();
     expect(await (await postPair(buildApp(deps), 'import', { pairs: [{ left: 'reference-a', right: 'reference-b', verdict: 'different' }] })).json()).toMatchObject({ data: { imported: 0, unresolved: 1 } });
-    expect(await deps.globalCatalog.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await deps.globalCatalog.listPeoplePairDecisions('face')).toEqual(ok([]));
   });
 });
 
@@ -305,7 +305,7 @@ it('FPR-006 catalog forget waits without deleting an anchor while faces-write is
   try {
     await waiting;
     expect(forget).not.toHaveBeenCalled();
-    expect(await deps.globalCatalog.listFaceObservationSummaries()).toMatchObject({ value: [{ obsId: 'a-0' }] });
+    expect(await deps.globalCatalog.listFaceObservationSummaries('face')).toMatchObject({ value: [{ obsId: 'a-0' }] });
   } finally { if (held.ok) held.value(); }
   expect(await operation).toMatchObject({ ok: true });
   expect(forget).toHaveBeenCalledOnce();
