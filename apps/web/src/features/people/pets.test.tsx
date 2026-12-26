@@ -355,6 +355,23 @@ describe('indexing and regrouping pets', () => {
     expect(screen.getByRole('button', { name: 'Regroup' }).hasAttribute('disabled')).toBe(true);
   });
 
+  it.each([
+    ['nothing was indexed before', 0],
+    ['earlier runs found no pets', 4],
+  ])('says pets are being looked for while a job runs and %s', async (_name, photosProcessed) => {
+    stubWorld({
+      pets: [],
+      status: { videosProcessed: 0, photosProcessed },
+      jobs: [{ kind: 'pets_index', current: 1, total: 12 }],
+    });
+    const user = userEvent.setup();
+    renderView();
+    await user.click(await screen.findByRole('button', { name: /^Pets/ }));
+    expect((await screen.findByTestId('people-indexing-state')).textContent).toContain('Looking for dogs and cats');
+    expect(screen.queryByTestId('people-empty-state')).toBeNull();
+    expect(screen.queryByTestId('people-nothing-found-state')).toBeNull();
+  });
+
   it('asks before regrouping once a pet has a name', async () => {
     const world = stubWorld();
     const user = userEvent.setup();
