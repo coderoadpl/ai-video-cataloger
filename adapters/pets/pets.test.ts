@@ -278,6 +278,18 @@ describe('OnnxPetEngineAdapter', () => {
     expect(sessionPaths).toEqual(['/models/pet-detector/dfine-s-coco', '/models/pet-embedder/dinov2-small']);
   });
 
+  it('runs both models on the CPU provider only', async () => {
+    const providers: (readonly string[])[] = [];
+    const { adapter } = harness({
+      create: (_modelPath, executionProviders) => {
+        providers.push(executionProviders);
+        return Promise.resolve(session(() => Promise.resolve({})));
+      },
+    });
+    await adapter.load();
+    expect(providers).toEqual([['cpu'], ['cpu']]);
+  });
+
   it('reports models that fail to load and inference that fails to run', async () => {
     const unloadable = harness({ create: () => Promise.reject(new Error('corrupt model')) });
     expect(await unloadable.adapter.load()).toMatchObject({ ok: false, error: { code: 'prerequisites_failed', message: 'corrupt model' } });

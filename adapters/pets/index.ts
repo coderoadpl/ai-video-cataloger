@@ -4,7 +4,6 @@ import {
   clamp,
   defaultOrtSessionFactory,
   errorMessage,
-  executionProviders,
   ffmpegFrameImageIO,
   frameLabel,
   nonMaxSuppression,
@@ -43,6 +42,8 @@ interface PixelRegion {
   height: number;
 }
 
+// WHY: CoreML brings no speed gain on these models, loads seconds slower and leaks a context.
+const EXECUTION_PROVIDERS = ['cpu'] as const;
 const DETECTOR_INPUT_SIZE = 640;
 const DETECTOR_NMS_IOU = 0.5;
 const EMBEDDER_INPUT_SIZE = 224;
@@ -148,11 +149,11 @@ export class OnnxPetEngineAdapter implements PetEnginePort {
     try {
       this.detector ??= await this.sessionFactory.create(
         this.options.downloads.fileArtifactPath(FILE_ARTIFACTS['pet-detector/dfine-s-coco']),
-        executionProviders(),
+        EXECUTION_PROVIDERS,
       );
       this.embedder ??= await this.sessionFactory.create(
         this.options.downloads.fileArtifactPath(FILE_ARTIFACTS['pet-embedder/dinov2-small']),
-        executionProviders(),
+        EXECUTION_PROVIDERS,
       );
       return ok({ detector: this.detector, embedder: this.embedder });
     } catch (cause) {
