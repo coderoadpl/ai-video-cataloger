@@ -1,6 +1,6 @@
 # ADR-0024: Pets share the identity pool with people but never its evidence
 
-Date: 2026-12-26 · Status: accepted · Refines [ADR-0012](0012-face-clustering-symmetry-and-recluster.md), [ADR-0011](0011-faces-pass-in-drive-runs.md), [ADR-0016](0016-shared-observation-storage-and-photos-db.md)
+Date: 2026-12-26 · Status: accepted · Refines [ADR-0012](0012-face-clustering-symmetry-and-recluster.md), [ADR-0011](0011-faces-pass-in-drive-runs.md), [ADR-0016](0016-photos-catalog-foundations.md), [ADR-0018](0018-unified-people.md)
 
 ## Context
 

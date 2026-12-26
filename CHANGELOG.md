@@ -28,6 +28,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - `catalog.db` moves to schema 20 and `photos.db` to schema 8: people, observations and pair decisions carry a `kind`, so clustering, merging, purging and pair review never mix people with pets. Existing people, names, crops and decisions are kept. Moving a file to Trash and backups also cover pet crops.
 - The native macOS prototype reads `catalog.db` schema 20 and `photos.db` schema 8, and keeps pets out of its people lists and filters.
+- `AVC_GATE_TIMEOUT_FACTOR` also scales the async waits of the renderer tests, so a loaded machine no longer turns them red.
 - The landing page now combines the interactive photo showcase with stabilized fixed-height examples (video renaming, speech search, Collection, offline maps with explicit CLI Google Timeline backfill wording, People review, AI setups, local analysis and formatted Agent CLI output), dismissible use-case panels, high-resolution covers, and a unified visual design across the blog and its articles, with optional `LANDING_BASE_PATH` preview builds.
 
 ### Fixed
