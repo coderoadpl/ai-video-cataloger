@@ -2424,6 +2424,7 @@ const upsertAnalysisConfig = (db: GlobalDrizzle, variant: CatalogVariant): void 
 const subjectKindOf = (value: unknown): SubjectKind => (value === 'pet' ? 'pet' : 'face');
 
 const speciesOf = (value: unknown): { species?: PetSpecies } => {
+  if (value === null || value === undefined) return {};
   const parsed = petSpeciesSchema.safeParse(value);
   return parsed.success ? { species: parsed.data } : {};
 };

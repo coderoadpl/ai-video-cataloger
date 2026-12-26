@@ -97,7 +97,7 @@ library hide [query] [--tag <name>...] [--person <nameOrId>...] [--place <text>]
 library unhide [query] [--tag <name>...] [--person <nameOrId>...] [--place <text>] [--from <iso>] [--to <iso>] [--has-gps|--no-has-gps] [--folder <path>] [--hidden exclude|only|include] [--media all|video|photo] [--fingerprint <id>...] [--of-person <personId>] [--skip-shared] [--json]
 library trash [query] [--tag <name>...] [--person <nameOrId>...] [--place <text>] [--from <iso>] [--to <iso>] [--has-gps|--no-has-gps] [--folder <path>] [--hidden exclude|only|include] [--media all|video|photo] [--fingerprint <id>...] [--of-person <personId>] [--skip-shared] [--dry-run] [--yes] [--json]
 process <path> [-f number] [-s] [-v] [-t seconds] [-w local|api|skip] [--whisper-model model] [--analyzer claude|local|api] [--provider openai|claude-code|codex|cursor-agent|local|gemini] [--local-model tag] [--json]
-process-drive <root> [--gemini-batch] [--skip-faces] [--json]
+process-drive <root> [--gemini-batch] [--skip-faces] [--skip-pets] [--json]
 materialize <root> [--dry-run] [--keep-awake] [--json]
 relocate-root --from <oldRoot> --to <newRoot> [--media all|video|photo] [--apply] [--json]
 variants list <path> [--json]
@@ -121,7 +121,16 @@ config delete-credential <providerId> [--json]
 index status|rebuild|forget
 tags list|alias|suggest-aliases
 faces index|people|name|merge|forget|purge|status|recluster|exemplars
-photos scan|status|forget|proxies|process
+pets status [--json]
+pets index <root> [--json]
+pets recluster [--dry-run] [--json]
+pets list [--json]
+pets name <petId> <displayName> [--json]
+pets merge <fromPetId> <toPetId> [--json]
+pets forget <petId> [--force] [--json]
+pets purge [--force] [--json]
+photos scan|status|forget|proxies
+photos process <root> [--force] [--batch-size <n>] [--skip-pets] [--json]
 photos grid-thumbs [--force] [--json]
 photos gps backfill <timeline.json> [--root <path>] [--dry-run] [--tolerance-minutes 30] [--max-visit-hours 36] [--reresolve-places] [--json]
 photos import-libra <artifacts-dir> --manifest <path> [--dry-run] [--json]
@@ -131,6 +140,7 @@ photos variants select <fingerprint> <configId|none> [--json]
 photos variants delete <fingerprint> <configId> [--json]
 photos variants folder-default <folderId> <configId|none> [--json]
 models list|requirements|pull|rm|daemon-stop|use|download|delete|faces status|faces install
+models pets status|install [--force]|remove [--force] [--json]
 models whisper-runtime status|install
 ```
 
@@ -285,14 +295,24 @@ skipped files still exits 0.
 
 `pets_enabled` does the same for dogs and cats. It is off by default, independent of
 `faces_enabled` and entirely local: no frame leaves the machine. It needs its own model
-pack of about 124 MiB, which is not part of the app download, and this version has no
-command or button that installs the pack. With the setting on and the pack in place,
+pack of about 124 MiB, which is not part of the app download: `ai-video-cataloger models
+pets install` downloads it, `models pets status` shows it, and `models pets remove --force`
+deletes it, answering `CONFLICT` (6) while the pack is being downloaded or another process,
+such as the open app, holds the catalog. With the setting on and the pack in place,
 `process-drive` and `photos process` run a pet pass after the face pass; `process-drive`
-emits `pets_scanning` and `pets_done` and adds a `pets` block to `run-summary`. When the
-pass cannot run, the run still succeeds and reports `pets_pass_skipped`
-(`photo-pets-skipped` for photos). People lists, `faces` commands and `search --person`
-keep answering for people only
+emits `pets_scanning` and `pets_done` and adds a `pets` block to `run-summary`.
+`--skip-pets` turns that pass off for one run. When the pass cannot run, the run still
+succeeds and reports `pets_pass_skipped` (`photo-pets-skipped` for photos), and
+`ai-video-cataloger pets index <root>` builds the index afterwards
 ([ADR-0024](docs/decisions/0024-local-pet-recognition.md)).
+
+The `pets` commands mirror the `faces` ones: `pets list` shows every pet with its species
+and its name, or `Pet N` without one, and `pets recluster`, `name`, `merge`, `forget` and
+`purge` work on pets only. `pets status` always answers; indexing and regrouping need
+`pets_enabled` and otherwise exit `PETS_DISABLED` (60). `pets forget` and `pets purge`
+need `--force`. A person id given to a `pets` command, or a pet id given to `faces name`,
+`merge` or `forget`, exits `VALIDATION` (2) and changes nothing. People lists and
+`search --person` keep answering for people only.
 
 `ai-video-cataloger faces recluster [--dry-run]` rebuilds every person and every
 assignment from the embeddings already stored in the catalog — no video is opened and no

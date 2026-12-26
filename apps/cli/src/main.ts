@@ -11,8 +11,6 @@ import {
   EXIT_CODE_BY_ERROR_CODE,
   SEARCH_SORTS,
   backupRestoreOutputSchema,
-  facesIndexOutputSchema,
-  facesReclusterOutputSchema,
   facesPairsDecideInputSchema,
   facesPairsInputSchema,
   gpsBackfillSummarySchema,
@@ -67,7 +65,7 @@ import {
 } from './output.js';
 import { credentialDeleteHuman } from './credential-delete-human.js';
 import { driveEventLine, isDriveEventStep, type DriveEventStep } from './drive-events.js';
-import { driveFacesSummaryLine } from './drive-faces-summary.js';
+import { driveFacesSummaryLine, drivePetsSummaryLine } from './drive-subject-summary.js';
 import { doctorHuman } from './doctor-human.js';
 import { readLabelledPairs, runFromOptions } from './faces-benchmark.js';
 import {
@@ -88,6 +86,18 @@ import { RECOVERY_KEY_ENV, resolveRecoveryKey } from './recovery-key.js';
 import { relocateRootHuman, relocateRootIncomplete } from './relocate-root-human.js';
 import { timeoutOption, toleranceMinutesOption, maxVisitHoursOption } from './numeric-option.js';
 import { runProgram } from './run-program.js';
+import {
+  artifactsStatusHuman,
+  facesIndexHuman,
+  facesPeopleHuman,
+  facesReclusterHuman,
+  facesStatusHuman,
+  petArtifactsRemoveHuman,
+  petsIndexHuman,
+  petsListHuman,
+  petsReclusterHuman,
+  petsStatusHuman,
+} from './subject-human.js';
 import {
   executeSetup,
   type SetupAnalyzer,
@@ -126,6 +136,7 @@ interface ProcessDriveOptions extends ProcessOptions {
   keepAwake?: boolean | undefined;
   geminiBatch?: boolean | undefined;
   skipFaces?: boolean | undefined;
+  skipPets?: boolean | undefined;
 }
 
 interface MaterializeOptions extends JsonOption {
@@ -672,7 +683,7 @@ modelsFaces
   .option('--json', 'machine-readable JSON output', false)
   .action(async (options: JsonOption) => {
     const json = isJsonMode(options);
-    await runSimple(json, 'models_faces_status', () => api.faceArtifactsStatus(), faceArtifactsStatusHuman, { raw: true });
+    await runSimple(json, 'models_faces_status', () => api.faceArtifactsStatus(), (data) => artifactsStatusHuman('Face models', data), { raw: true });
   });
 
 modelsFaces
@@ -688,6 +699,46 @@ modelsFaces
       return;
     }
     await waitForJobAndEmit(json, result.value.jobId, () => 'Face models installed', true);
+  });
+
+const modelsPets = models.command('pets').description('Manage the pet detection and recognition models');
+
+modelsPets
+  .command('status')
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: JsonOption) => {
+    const json = isJsonMode(options);
+    await runSimple(json, 'models_pets_status', () => api.petArtifactsStatus(), (data) => artifactsStatusHuman('Pet models', data), { raw: true });
+  });
+
+modelsPets
+  .command('install')
+  .option('--force', 'download even if already present', false)
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: ForceJsonOption) => {
+    const json = isJsonMode(options);
+    emitStarted(json, 'models_pets_install', { force: options.force === true });
+    const result = await api.installPetArtifacts({ force: options.force === true });
+    if (!result.ok) {
+      emitError(json, result.error);
+      return;
+    }
+    await waitForJobAndEmit(json, result.value.jobId, () => 'Pet models installed', true);
+  });
+
+modelsPets
+  .command('remove')
+  .option('--force', 'delete the downloaded models without prompting', false)
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: ForceJsonOption) => {
+    const force = options.force === true;
+    await runSimple(
+      isJsonMode(options),
+      'models_pets_remove',
+      () => api.removePetArtifacts({ force }),
+      petArtifactsRemoveHuman,
+      { raw: true, startData: { force } },
+    );
   });
 
 program
@@ -950,6 +1001,7 @@ samplingFlags('process-drive', '<root>')
   )
   .option('--keep-awake', 'keep macOS awake while the drive run is active', false)
   .option('--skip-faces', 'skip the face-indexing pass that runs at the end of the run', false)
+  .option('--skip-pets', 'skip the pet-indexing pass that runs at the end of the run', false)
   .option('--json', 'machine-readable JSON output', false)
   .action(async (root: string, options: ProcessDriveOptions, command: Command) => {
     const json = isJsonMode(options);
@@ -1008,6 +1060,7 @@ samplingFlags('process-drive', '<root>')
         ...(options.force === true ? { force: true } : {}),
         ...(optionWasPassed(command, 'geminiBatch') ? { geminiBatch: options.geminiBatch === true } : {}),
         ...(optionWasPassed(command, 'skipFaces') ? { skipFaces: options.skipFaces === true } : {}),
+        ...(optionWasPassed(command, 'skipPets') ? { skipPets: options.skipPets === true } : {}),
       });
       if (!result.ok) {
         emitError(json, result.error);
@@ -1827,7 +1880,7 @@ faces
     await runSimple(
       json,
       'faces_name',
-      () => api.facesName({ personId, displayName }),
+      () => api.facesName({ personId, displayName, kind: 'face' }),
       (data) => `Named ${data.personId} "${data.displayName}" (${data.affectedFingerprints.length} files re-synced)`,
       { raw: true },
     );
@@ -1843,7 +1896,7 @@ faces
     await runSimple(
       json,
       'faces_merge',
-      () => api.facesMerge({ fromPersonId, toPersonId }),
+      () => api.facesMerge({ fromPersonId, toPersonId, kind: 'face' }),
       (data) => `Merged ${data.fromPersonId} into ${data.toPersonId} (${data.movedObservations} observations moved; ${data.decisionsInvalidated} decisions invalidated)`,
       { raw: true },
     );
@@ -1859,7 +1912,7 @@ faces
     await runSimple(
       json,
       'faces_forget',
-      () => api.facesForget({ personId, force: options.force === true }),
+      () => api.facesForget({ personId, force: options.force === true, kind: 'face' }),
       (data) => data.deleted
         ? `Forgot ${data.personId} (${data.cropPathsDeleted} crops deleted)`
         : `Forget requires --force flag`,
@@ -1958,6 +2011,116 @@ faces
     await waitForJobAndEmit(json, result.value.jobId, facesExemplarsHuman, true);
   });
 
+const pets = program.command('pets').description('Index and manage pets (dogs and cats) detected across the catalog');
+
+pets
+  .command('status')
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: JsonOption) => {
+    await runSimple(isJsonMode(options), 'pets_status', () => api.petsStatus(), petsStatusHuman, { raw: true });
+  });
+
+pets
+  .command('index')
+  .argument('<root>')
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (root: string, options: JsonOption) => {
+    const json = isJsonMode(options);
+    const resolvedRoot = path.resolve(cliWorkingDirectory, root);
+    emitStarted(json, 'pets_index', { root: resolvedRoot });
+    const result = await api.petsIndex({ root: resolvedRoot });
+    if (!result.ok) {
+      emitError(json, result.error);
+      return;
+    }
+    await waitForJobAndEmit(json, result.value.jobId, petsIndexHuman, true);
+  });
+
+pets
+  .command('recluster')
+  .description('rebuild pets and assignments from stored embeddings (pet ids change)')
+  .option('--dry-run', 'compute the report without writing', false)
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: JsonOption & { dryRun?: boolean }) => {
+    const json = isJsonMode(options);
+    const dryRun = options.dryRun === true;
+    emitStarted(json, 'pets_recluster', { dryRun });
+    const result = await api.petsRecluster({ dryRun });
+    if (!result.ok) {
+      emitError(json, result.error);
+      return;
+    }
+    await waitForJobAndEmit(json, result.value.jobId, petsReclusterHuman, true);
+  });
+
+pets
+  .command('list')
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: JsonOption) => {
+    await runSimple(isJsonMode(options), 'pets_list', () => api.facesPeople({ kind: 'pet' }), petsListHuman, { raw: true });
+  });
+
+pets
+  .command('name')
+  .argument('<petId>')
+  .argument('<displayName>')
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (petId: string, displayName: string, options: JsonOption) => {
+    await runSimple(
+      isJsonMode(options),
+      'pets_name',
+      () => api.facesName({ personId: petId, displayName, kind: 'pet' }),
+      (data) => `Named ${data.personId} "${data.displayName}" (${data.affectedFingerprints.length} files re-synced)`,
+      { raw: true },
+    );
+  });
+
+pets
+  .command('merge')
+  .argument('<fromPetId>')
+  .argument('<toPetId>')
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (fromPetId: string, toPetId: string, options: JsonOption) => {
+    await runSimple(
+      isJsonMode(options),
+      'pets_merge',
+      () => api.facesMerge({ fromPersonId: fromPetId, toPersonId: toPetId, kind: 'pet' }),
+      (data) => `Merged ${data.fromPersonId} into ${data.toPersonId} (${data.movedObservations} observations moved; ${data.decisionsInvalidated} decisions invalidated)`,
+      { raw: true },
+    );
+  });
+
+pets
+  .command('forget')
+  .argument('<petId>')
+  .option('--force', 'delete the pet without prompting', false)
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (petId: string, options: ForceJsonOption) => {
+    await runSimple(
+      isJsonMode(options),
+      'pets_forget',
+      () => api.facesForget({ personId: petId, force: options.force === true, kind: 'pet' }),
+      (data) => data.deleted
+        ? `Forgot ${data.personId} (${data.cropPathsDeleted} crops deleted)`
+        : `No pet found with id ${data.personId}`,
+      { raw: true },
+    );
+  });
+
+pets
+  .command('purge')
+  .option('--force', 'wipe all pets and their observations without prompting', false)
+  .option('--json', 'machine-readable JSON output', false)
+  .action(async (options: ForceJsonOption) => {
+    await runSimple(
+      isJsonMode(options),
+      'pets_purge',
+      () => api.petsPurge({ force: options.force === true }),
+      (data) => `Purged ${data.petsDeleted} pets and ${data.observationsDeleted} observations (${data.cropPathsDeleted} crops deleted)`,
+      { raw: true },
+    );
+  });
+
 const photos = program.command('photos').description('Index and manage the photo catalog');
 
 photos
@@ -2028,6 +2191,7 @@ photos
 
 interface PhotosProcessOptions extends ForceJsonOption {
   batchSize?: string | undefined;
+  skipPets?: boolean | undefined;
 }
 
 photos
@@ -2035,6 +2199,7 @@ photos
   .argument('<root>')
   .option('--force', 'reanalyse photos already analysed under the current config', false)
   .option('--batch-size <n>', 'photos per analyzer call (1-12)')
+  .option('--skip-pets', 'skip the pet-indexing pass that runs at the end of the run', false)
   .option('--json', 'machine-readable JSON output', false)
   .action(async (root: string, options: PhotosProcessOptions) => {
     const json = isJsonMode(options);
@@ -2042,7 +2207,7 @@ photos
     const force = options.force === true;
     const batchSize = options.batchSize === undefined ? undefined : Number.parseInt(options.batchSize, 10);
     emitStarted(json, 'photos_process', { root: resolvedRoot, force, batchSize: batchSize ?? null });
-    const result = await api.photosProcess({ root: resolvedRoot, force, batchSize });
+    const result = await api.photosProcess({ root: resolvedRoot, force, batchSize, ...(options.skipPets === true ? { skipPets: true } : {}) });
     if (!result.ok) {
       emitError(json, result.error);
       return;
@@ -2324,67 +2489,6 @@ const emitApiCostNotice = async (
   process.stdout.write(`Notice: ${signal.message}\n`);
 };
 
-const faceArtifactsStatusHuman = (
-  data: Awaited<ReturnType<ApiClient['faceArtifactsStatus']>> extends Result<infer T, AppError> ? T : never,
-): string => {
-  const lines = [`Face models: ${data.ready ? 'ready' : 'not installed'}`];
-  for (const artifact of data.artifacts) {
-    lines.push(`${artifact.downloaded ? '*' : ' '} ${artifact.artifactId} (${artifact.license})`);
-    if (artifact.reason !== null) lines.push(`  ${artifact.reason}`);
-    if (artifact.remedy !== null) lines.push(`  ${artifact.remedy}`);
-  }
-  return lines.join('\n');
-};
-
-const facesPeopleHuman = (
-  data: Awaited<ReturnType<ApiClient['facesPeople']>> extends Result<infer T, AppError> ? T : never,
-): string => {
-  if (data.people.length === 0) return 'No people indexed yet';
-  return data.people
-    .map((person) => `${person.personId} ${person.displayName ?? '(unnamed)'} - ${person.exemplarCount} exemplars (${person.exemplarCropPaths.length} crops)`)
-    .join('\n');
-};
-
-const facesStatusHuman = (
-  data: Awaited<ReturnType<ApiClient['facesStatus']>> extends Result<infer T, AppError> ? T : never,
-): string =>
-  `Faces: ${data.enabled ? 'enabled' : 'disabled'}, models ${data.artifactsReady ? 'ready' : 'missing'}\n`
-  + `People: ${data.people}\nObservations: ${data.observations} (${data.assignedObservations} assigned, ${data.unassignedObservations} unassigned)\n`
-  + `Files indexed: ${data.filesIndexed} (${data.videosIndexed} videos, ${data.photosWithFaces} photos with faces, ${data.photosProcessed} photos processed)`
-  + (data.staleVersionFiles > 0 ? `\nStale-version video files (need re-index): ${data.staleVersionFiles}` : '')
-  + (data.stalePhotoFiles > 0 ? `\nStale-version photo files (need re-index): ${data.stalePhotoFiles}` : '');
-
-const facesIndexHuman = (data: unknown): string => {
-  const parsed = facesIndexOutputSchema.safeParse(data);
-  if (!parsed.success) return 'Face indexing complete';
-  const output = parsed.data;
-  if (output.filesScanned === 0 && output.photo.scanned === 0) {
-    return `Nothing to index: ${output.foldersMatched} catalog folders, ${output.filesInScope} analyzed videos and `
-      + `${output.photo.inScope} proxied photos already indexed`;
-  }
-  const rejectedLowQuality = output.rejectedLowQuality + output.photo.rejectedLowQuality;
-  return `Indexed ${output.filesIndexed} videos and ${output.photo.indexed} photos, added `
-    + `${output.observationsAdded + output.photo.observationsAdded} observations, created ${output.peopleCreated} people`
-    + (rejectedLowQuality > 0 ? `, rejected ${rejectedLowQuality} low-quality detection(s)` : '')
-    + (output.filesFailed + output.photo.failed > 0 ? `, ${output.filesFailed + output.photo.failed} file(s) failed` : '');
-};
-
-const facesReclusterHuman = (data: unknown): string => {
-  const parsed = facesReclusterOutputSchema.safeParse(data);
-  if (!parsed.success) return 'Recluster complete';
-  const output = parsed.data;
-  const largest = output.largestClusters.length === 0
-    ? 'none'
-    : output.largestClusters.map((cluster) => `${cluster.personId}:${String(cluster.observations)}`).join(', ');
-  return `Reclustered ${output.observations} observations: ${output.personsBefore} → ${output.personsAfter} people `
-    + `(${output.observationsReassigned} reassigned, ${output.observationsUnassigned} unassigned), `
-    + `${output.namesCarried} names carried, ${output.namesDropped.length} names dropped, ${output.nameConflicts} name conflicts, `
-    + `${output.constraintsApplied.mustLink} must-links, ${output.constraintsApplied.cannotLink} cannot-links, `
-    + `${output.constraintConflicts} constraint conflicts, ${output.constraintsStale} stale constraints, largest clusters: ${largest}`
-    + (output.dryRun ? ' — dry run, nothing written' : '')
-    + (output.personsWithoutExemplar > 0 ? ` — ${output.personsWithoutExemplar} people have no photo yet, run \`faces exemplars\`` : '');
-};
-
 const facesExemplarsHuman = (data: unknown): string => {
   if (!isRecord(data)) return 'Exemplars complete';
   const cropsWritten = typeof data.cropsWritten === 'number' ? data.cropsWritten : 0;
@@ -2652,8 +2756,10 @@ const processDriveHuman = (data: unknown): string => {
   const cost = isRecord(data.costEstimate) && typeof data.costEstimate.estimatedCostUsd === 'number'
     ? ` estimated-cost=$${data.costEstimate.estimatedCostUsd.toFixed(4)} USD`
     : '';
-  const faces = driveFacesSummaryLine(data.faces);
-  return `Drive run complete: done=${done} skipped=${skipped} failed=${failed}${cost}${faces === null ? '' : ` — ${faces}`}`;
+  const passes = [driveFacesSummaryLine(data.faces), drivePetsSummaryLine(data.pets)]
+    .map((line) => (line === null ? '' : ` — ${line}`))
+    .join('');
+  return `Drive run complete: done=${done} skipped=${skipped} failed=${failed}${cost}${passes}`;
 };
 
 const materializeHuman = (data: unknown): string => {

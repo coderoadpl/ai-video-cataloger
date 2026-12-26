@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { driveFacesSummaryLine } from './drive-faces-summary.js';
+import { driveFacesSummaryLine, drivePetsSummaryLine } from './drive-subject-summary.js';
 
 const ranFaces = {
   ran: true,
@@ -90,5 +90,42 @@ describe('driveFacesSummaryLine', () => {
 
   it('returns null for a malformed value', () => {
     expect(driveFacesSummaryLine({ ran: 'yes' })).toBeNull();
+  });
+});
+
+describe('drivePetsSummaryLine', () => {
+  const ranPets = { ran: true, skippedReason: null, filesIndexed: 3, observationsAdded: 12, petsCreated: 2, error: null };
+  const skippedPets = (skippedReason: string, error: { code: string; message: string } | null = null) => ({
+    ...ranPets, ran: false, skippedReason, filesIndexed: 0, observationsAdded: 0, petsCreated: 0, error,
+  });
+
+  it('reports the counts and the failures of a completed pass', () => {
+    expect(drivePetsSummaryLine(ranPets)).toBe('pets: indexed 3 file(s), 12 observation(s), 2 new pet(s)');
+    expect(drivePetsSummaryLine({
+      ...ranPets, rejectedLowQuality: 1, filesFailed: 5, failureCodes: [{ code: 'processing_error', count: 5 }], aborted: true,
+    })).toBe(
+      'pets: indexed 3 file(s), 12 observation(s), 2 new pet(s), 1 low-quality detection(s) rejected, 5 file(s) failed (processing_error×5)'
+        + ' — pets pass aborted after 5 consecutive failures; re-run "ai-video-cataloger pets index <root>"',
+    );
+  });
+
+  it.each([
+    ['flag', 'pets: NOT indexed (--skip-pets) — run "ai-video-cataloger pets index <root>" to build them'],
+    ['artifacts_missing', 'pets: NOT indexed (pet models are not installed) — run "ai-video-cataloger models pets install", then "ai-video-cataloger pets index <root>"'],
+    ['unavailable', 'pets: NOT indexed (the pet engine is unavailable in this build)'],
+    ['cancelled', 'pets: NOT indexed (run cancelled) — re-run the same root to finish'],
+    ['failed', 'pets: NOT indexed (the pets pass failed) — run "ai-video-cataloger pets index <root>"'],
+  ])('explains a pass skipped with %s', (reason, line) => {
+    expect(drivePetsSummaryLine(skippedPets(reason))).toBe(line);
+  });
+
+  it('surfaces the failing pass error message', () => {
+    expect(drivePetsSummaryLine(skippedPets('failed', { code: 'provider_error', message: 'engine crashed' })))
+      .toBe('pets: NOT indexed (engine crashed) — run "ai-video-cataloger pets index <root>"');
+  });
+
+  it('returns null when pets are absent from the run summary', () => {
+    expect(drivePetsSummaryLine(undefined)).toBeNull();
+    expect(drivePetsSummaryLine(ranFaces)).toBeNull();
   });
 });

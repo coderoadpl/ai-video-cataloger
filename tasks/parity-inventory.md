@@ -1267,3 +1267,12 @@ is cancelled; the run summary retains the original error code and message in
 GPS backfill summaries now populate `failures` for rejected writes, including
 `skipped_precedence` outcomes reported as `processing_error`. Numeric option
 usage errors exit 1 before job dispatch. No on-disk layout changes are made.
+
+## Pet recognition CLI
+
+`models pets status|install|remove` and
+`pets status|index|recluster|list|name|merge|forget|purge` are new and use the
+existing envelopes and exit codes. `process-drive` and `photos process` accept
+`--skip-pets`. With `pets_enabled` off, the output of both is unchanged.
+`faces name`, `faces merge` and `faces forget` exit `VALIDATION` (2) for a pet id.
+See [ADR-0024](../docs/decisions/0024-local-pet-recognition.md).

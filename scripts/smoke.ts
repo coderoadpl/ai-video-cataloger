@@ -19,9 +19,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createApiClient } from '@core/client/index.js';
-import { EXIT_CODE_BY_ERROR_CODE, facesIndexOutputSchema } from '@core/contract/index.js';
+import { EXIT_CODE_BY_ERROR_CODE, faceArtifactsStatusOutputSchema, facesIndexOutputSchema, petsStatusOutputSchema } from '@core/contract/index.js';
 import {
   FACE_ARTIFACTS,
+  PET_ARTIFACT_IDS,
   configDescriptorSchema,
   configId,
   derivedFolderId,
@@ -633,6 +634,29 @@ const driveCli = async (home: string, folder: string): Promise<void> => {
   assert(error.type === 'error' && error.code === 'FOLDER_NOT_FOUND', `scan missing: expected FOLDER_NOT_FOUND, got ${JSON.stringify(error)}`);
 };
 
+const petsCli = async (home: string, folder: string): Promise<void> => {
+  const env = smokeCliEnv(home);
+  const models = await run(['models', 'pets', 'status', '--json'], env, folder);
+  assert(models.code === 0, `models pets status: expected exit 0, got ${models.code}.\nstdout: ${models.stdout}\nstderr: ${models.stderr}`);
+  const pack = faceArtifactsStatusOutputSchema.parse(completedData(models, 'models pets status'));
+  assert(!pack.ready, 'models pets status: a fresh home must not report the pack as ready');
+  assert(
+    pack.artifacts.map((artifact) => artifact.artifactId).join() === PET_ARTIFACT_IDS.join(),
+    `models pets status: unexpected artifacts ${JSON.stringify(pack.artifacts)}`,
+  );
+
+  const status = await run(['pets', 'status', '--json'], env, folder);
+  assert(status.code === 0, `pets status: expected exit 0, got ${status.code}.\nstdout: ${status.stdout}\nstderr: ${status.stderr}`);
+  const counts = petsStatusOutputSchema.parse(completedData(status, 'pets status'));
+  assert(!counts.enabled && counts.petCount === 0, `pets status: expected disabled and empty, got ${JSON.stringify(counts)}`);
+
+  const index = await run(['pets', 'index', folder, '--json'], env, folder);
+  const petsDisabledExit = EXIT_CODE_BY_ERROR_CODE.pets_disabled;
+  assert(index.code === petsDisabledExit, `pets index: expected exit ${petsDisabledExit}, got ${index.code}.\nstdout: ${index.stdout}\nstderr: ${index.stderr}`);
+  const indexError = errorEvent(index, 'pets index');
+  assert(indexError.type === 'error' && indexError.code === 'PETS_DISABLED', `pets index: expected PETS_DISABLED, got ${JSON.stringify(indexError)}`);
+};
+
 const proxyArtifactCounts = (home: string): { proxies: number; thumbs: number; gridThumbs: number } => {
   const thumbNames = readdirSync(join(home, '.ai-video-cataloger', 'photo-artifacts', 'thumbs'));
   return {
@@ -872,6 +896,8 @@ try {
   const folder = mkdtempSync(join(tmpdir(), 'avc-smoke-folder-'));
   tempDirs.push(folder);
   await driveCli(home, folder);
+  console.log('smoke: driving the pets CLI...');
+  await petsCli(home, folder);
   console.log('smoke: driving the photos CLI...');
   await photosCli(home, folder);
   console.log(`\nsmoke: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);

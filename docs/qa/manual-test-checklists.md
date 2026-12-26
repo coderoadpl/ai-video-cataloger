@@ -239,6 +239,12 @@ Every `--json` run emits newline-delimited JSON: a `started` object, zero+
 | CLI-24 | P3 | `ai-video-cataloger process <video>` on a locked catalog | **CATALOG_LOCKED** exit **43** with holder PID (see LOCK-01). |
 | CLI-25 | P2 | `ai-video-cataloger process-drive <root> --skip-faces --json` | `run-summary` carries `faces.skippedReason: "flag"`, no `faces_scanning` event, exit 0. |
 | CLI-26 | P2 | `ai-video-cataloger tags suggest-aliases --json` | proposals carry `from`/`to`/counts/`rule`; the catalog is unchanged afterwards (`tags list` identical); exit 0. |
+| CLI-27 | P1 | `ai-video-cataloger pets status --json` / `models pets status --json` | Both answer with pets off and on; switch, pack state and counts; exit 0. |
+| CLI-28 | P2 | `ai-video-cataloger pets index <root> --json` | `started` → progress → `completed` with indexed/observations/pets; exit 0 (or **PETS_DISABLED** exit **60** when off). |
+| CLI-29 | P1 | `ai-video-cataloger pets name <personId> Rex --json` / `faces name <petId> Ann --json` | **VALIDATION** exit **2**; both names unchanged. |
+| CLI-30 | P1 | `ai-video-cataloger pets purge --force --json` | Wipes all pets, their observations and crops; `faces people` unchanged; exit 0. |
+| CLI-31 | P2 | `ai-video-cataloger process-drive <root> --skip-pets --json` with pets on | `run-summary` carries `pets.skippedReason: "flag"`, no `pets_scanning` event, exit 0. |
+| CLI-32 | P2 | `ai-video-cataloger models pets remove --force --json` while the app is open | **CONFLICT** exit **6**, models kept; after quitting the app both files are removed, exit 0. |
 
 **Negative/boundary CLI extras:** run any command with an unknown flag →
 commander usage error; run `process-drive` on an empty dir → **DRIVE_ROOT_EMPTY**
