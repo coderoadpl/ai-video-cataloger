@@ -2641,12 +2641,6 @@ export const facesExemplarsInputSchema = z.object({
   limit: z.number().int().positive().nullable().default(null),
 });
 
-export const petsIndexInputSchema = facesIndexInputSchema;
-
-export const petsReclusterInputSchema = facesReclusterInputSchema;
-
-export const petsPurgeInputSchema = forceInputSchema;
-
 export const petsPurgeOutputSchema = z.object({
   petsDeleted: z.number().int().nonnegative(),
   observationsDeleted: z.number().int().nonnegative(),
@@ -2967,9 +2961,9 @@ export const API_ROUTES = {
     output: jobAcceptedOutputSchema,
   },
   petsStatus: { method: 'GET', path: '/api/pets/status', input: emptyInputSchema, output: petsStatusOutputSchema },
-  petsIndex: { method: 'POST', path: '/api/pets/index', input: petsIndexInputSchema, output: jobAcceptedOutputSchema },
-  petsRecluster: { method: 'POST', path: '/api/pets/recluster', input: petsReclusterInputSchema, output: jobAcceptedOutputSchema },
-  petsPurge: { method: 'POST', path: '/api/pets/purge', input: petsPurgeInputSchema, output: petsPurgeOutputSchema },
+  petsIndex: { method: 'POST', path: '/api/pets/index', input: facesIndexInputSchema, output: jobAcceptedOutputSchema },
+  petsRecluster: { method: 'POST', path: '/api/pets/recluster', input: facesReclusterInputSchema, output: jobAcceptedOutputSchema },
+  petsPurge: { method: 'POST', path: '/api/pets/purge', input: forceInputSchema, output: petsPurgeOutputSchema },
   photosScan: {
     method: 'POST',
     path: '/api/photos/scan',
