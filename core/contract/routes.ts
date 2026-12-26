@@ -1,4 +1,4 @@
-import { labelledPairSchema, subjectKindSchema, peoplePairDecisionKindSchema, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_CROPS_PER_PERSON } from '@core/domain/index.js';
+import { labelledPairSchema, petSpeciesSchema, subjectEmbeddingSchema, subjectKindSchema, SUBJECT_KINDS, peoplePairDecisionKindSchema, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_CROPS_PER_PERSON } from '@core/domain/index.js';
 import { z } from 'zod';
 
 import {
@@ -282,6 +282,7 @@ export const processDriveInputSchema = z.object({
   geminiBatch: z.boolean().optional(),
   geminiBatchExplicit: z.boolean().optional(),
   skipFaces: z.boolean().optional(),
+  skipPets: z.boolean().optional(),
 }).refine(frameOptionsAreCompatible, { path: ['framesMode'], message: 'Incompatible frame sampling overrides' }).transform((input) => ({
   root: input.root,
   frames: input.frames ?? CONFIG_DEFAULTS.frames,
@@ -307,6 +308,7 @@ export const processDriveInputSchema = z.object({
   ...(input.geminiBatch === undefined ? {} : { geminiBatch: input.geminiBatch }),
   geminiBatchExplicit: input.geminiBatchExplicit ?? input.geminiBatch !== undefined,
   ...(input.skipFaces === undefined ? {} : { skipFaces: input.skipFaces }),
+  ...(input.skipPets === undefined ? {} : { skipPets: input.skipPets }),
 }));
 
 export const jobAcceptedOutputSchema = z.object({
@@ -644,6 +646,7 @@ export const photosProcessInputSchema = z.object({
   force: z.boolean().optional().default(false),
   batchSize: z.number().int().min(1).max(12).optional(),
   fingerprints: z.array(z.string().min(1)).optional(),
+  skipPets: z.boolean().optional(),
 });
 
 export const photoProcessSummarySchema = z.object({
@@ -1472,6 +1475,10 @@ export const faceArtifactsStatusOutputSchema = z.object({
 });
 
 export const faceArtifactsInstallInputSchema = forceInputSchema;
+
+export const petArtifactsRemoveOutputSchema = z.object({
+  removed: z.array(z.enum(FILE_ARTIFACT_IDS)),
+});
 
 export const machineSchema = z.object({
   platform: z.string(),
@@ -2463,12 +2470,14 @@ export const facesIndexInputSchema = z.object({
   root: canonicalPathString(),
 });
 
-export const facePersonSchema = z.object({
+export const facesPeopleInputSchema = z.object({
+  kind: z.enum([...SUBJECT_KINDS, 'all']).default('all'),
+});
+
+const subjectViewShape = {
   personId: z.string().min(1),
   displayName: z.string().nullable(),
-  kind: z.literal('face'),
   createdAt: z.iso.datetime(),
-  centroid: z.array(z.number()).length(128),
   exemplarCount: z.number().int().nonnegative(),
   observationCount: z.number().int().nonnegative(),
   videoCount: z.number().int().nonnegative(),
@@ -2480,7 +2489,12 @@ export const facePersonSchema = z.object({
   fallbackIndex: z.number().int().nonnegative().default(0),
   exemplarCropPath: z.string().min(1).nullable(),
   exemplarCropPaths: z.array(z.string().min(1)),
-});
+};
+
+export const facePersonSchema = z.discriminatedUnion('kind', [
+  z.object({ ...subjectViewShape, kind: z.literal('face'), centroid: subjectEmbeddingSchema('face') }),
+  z.object({ ...subjectViewShape, kind: z.literal('pet'), centroid: subjectEmbeddingSchema('pet'), species: petSpeciesSchema.optional() }),
+]);
 
 export const facesPeopleOutputSchema = z.object({
   people: z.array(facePersonSchema),
@@ -2488,6 +2502,7 @@ export const facesPeopleOutputSchema = z.object({
 
 export const facesPairsInputSchema = z.object({
   limit: z.coerce.number().int().positive().max(PAIR_REVIEW_MAX_LIMIT).default(PAIR_REVIEW_DEFAULT_LIMIT),
+  kind: subjectKindSchema.default('face'),
 });
 export const facesPairPersonSchema = z.object({
   personId: z.string().min(1),
@@ -2545,6 +2560,10 @@ export const facesPairsDecideInputSchema = z.object({
   personBId: z.string().min(1),
   decision: peoplePairDecisionKindSchema,
   survivorPersonId: z.string().min(1).optional(),
+  kind: subjectKindSchema.default('face'),
+});
+export const facesPairsUndoInputSchema = z.object({
+  kind: subjectKindSchema.default('face'),
 });
 export const facesPairsDecideOutputSchema = z.object({
   decision: peoplePairDecisionKindSchema,
@@ -2620,6 +2639,30 @@ export const facesReclusterInputSchema = z.object({
 export const facesExemplarsInputSchema = z.object({
   dryRun: z.boolean().default(false),
   limit: z.number().int().positive().nullable().default(null),
+});
+
+export const petsIndexInputSchema = facesIndexInputSchema;
+
+export const petsReclusterInputSchema = facesReclusterInputSchema;
+
+export const petsPurgeInputSchema = forceInputSchema;
+
+export const petsPurgeOutputSchema = z.object({
+  petsDeleted: z.number().int().nonnegative(),
+  observationsDeleted: z.number().int().nonnegative(),
+  cropPathsDeleted: z.number().int().nonnegative(),
+});
+
+export const petsStatusOutputSchema = z.object({
+  enabled: z.boolean(),
+  artifactsInstalled: z.boolean(),
+  videosIndexed: z.number().int().nonnegative(),
+  photosWithPets: z.number().int().nonnegative(),
+  photosProcessed: z.number().int().nonnegative(),
+  staleVideoFiles: z.number().int().nonnegative(),
+  stalePhotoFiles: z.number().int().nonnegative(),
+  petCount: z.number().int().nonnegative(),
+  observationCount: z.number().int().nonnegative(),
 });
 
 export interface RouteDescriptor<Input extends z.ZodTypeAny, Output extends z.ZodTypeAny> {
@@ -2740,6 +2783,24 @@ export const API_ROUTES = {
     path: '/api/models/faces/install',
     input: faceArtifactsInstallInputSchema,
     output: jobAcceptedOutputSchema,
+  },
+  petArtifactsStatus: {
+    method: 'GET',
+    path: '/api/models/pets',
+    input: emptyInputSchema,
+    output: faceArtifactsStatusOutputSchema,
+  },
+  petArtifactsInstall: {
+    method: 'POST',
+    path: '/api/models/pets/install',
+    input: faceArtifactsInstallInputSchema,
+    output: jobAcceptedOutputSchema,
+  },
+  petArtifactsRemove: {
+    method: 'DELETE',
+    path: '/api/models/pets',
+    input: forceInputSchema,
+    output: petArtifactsRemoveOutputSchema,
   },
   localAiRequirements: {
     method: 'GET',
@@ -2884,10 +2945,10 @@ export const API_ROUTES = {
   },
   facesIndex: { method: 'POST', path: '/api/faces/index', input: facesIndexInputSchema, output: jobAcceptedOutputSchema },
   facesPairsDecide: { method: 'POST', path: '/api/faces/pairs/decide', input: facesPairsDecideInputSchema, output: facesPairsDecideOutputSchema },
-  facesPairsUndo: { method: 'POST', path: '/api/faces/pairs/undo', input: emptyInputSchema, output: facesPairsUndoOutputSchema },
+  facesPairsUndo: { method: 'POST', path: '/api/faces/pairs/undo', input: facesPairsUndoInputSchema, output: facesPairsUndoOutputSchema },
   facesPairsImport: { method: 'POST', path: '/api/faces/pairs/import', input: facesPairsImportInputSchema, output: facesPairsImportOutputSchema },
   facesPairs: { method: 'GET', path: '/api/faces/pairs', input: facesPairsInputSchema, output: facesPairsOutputSchema },
-  facesPeople: { method: 'GET', path: '/api/faces/people', input: emptyInputSchema, output: facesPeopleOutputSchema },
+  facesPeople: { method: 'GET', path: '/api/faces/people', input: facesPeopleInputSchema, output: facesPeopleOutputSchema },
   facesName: { method: 'POST', path: '/api/faces/name', input: facesNameInputSchema, output: facesNameOutputSchema },
   facesMerge: { method: 'POST', path: '/api/faces/merge', input: facesMergeInputSchema, output: facesMergeOutputSchema },
   facesForget: { method: 'POST', path: '/api/faces/forget', input: facesForgetInputSchema, output: facesForgetOutputSchema },
@@ -2905,6 +2966,10 @@ export const API_ROUTES = {
     input: facesExemplarsInputSchema,
     output: jobAcceptedOutputSchema,
   },
+  petsStatus: { method: 'GET', path: '/api/pets/status', input: emptyInputSchema, output: petsStatusOutputSchema },
+  petsIndex: { method: 'POST', path: '/api/pets/index', input: petsIndexInputSchema, output: jobAcceptedOutputSchema },
+  petsRecluster: { method: 'POST', path: '/api/pets/recluster', input: petsReclusterInputSchema, output: jobAcceptedOutputSchema },
+  petsPurge: { method: 'POST', path: '/api/pets/purge', input: petsPurgeInputSchema, output: petsPurgeOutputSchema },
   photosScan: {
     method: 'POST',
     path: '/api/photos/scan',
@@ -3053,6 +3118,9 @@ export const API_PATHS = {
   whisperRuntimeInstall: API_ROUTES.whisperRuntimeInstall.path,
   faceArtifactsStatus: API_ROUTES.faceArtifactsStatus.path,
   faceArtifactsInstall: API_ROUTES.faceArtifactsInstall.path,
+  petArtifactsStatus: API_ROUTES.petArtifactsStatus.path,
+  petArtifactsInstall: API_ROUTES.petArtifactsInstall.path,
+  petArtifactsRemove: API_ROUTES.petArtifactsRemove.path,
   localAiRequirements: API_ROUTES.localAiRequirements.path,
   localAiPull: API_ROUTES.localAiPull.path,
   localAiRm: API_ROUTES.localAiRm.path,
@@ -3106,6 +3174,10 @@ export const API_PATHS = {
   facesStatus: API_ROUTES.facesStatus.path,
   facesRecluster: API_ROUTES.facesRecluster.path,
   facesExemplars: API_ROUTES.facesExemplars.path,
+  petsStatus: API_ROUTES.petsStatus.path,
+  petsIndex: API_ROUTES.petsIndex.path,
+  petsRecluster: API_ROUTES.petsRecluster.path,
+  petsPurge: API_ROUTES.petsPurge.path,
   photosScan: API_ROUTES.photosScan.path,
   photosStatus: API_ROUTES.photosStatus.path,
   photosForget: API_ROUTES.photosForget.path,
