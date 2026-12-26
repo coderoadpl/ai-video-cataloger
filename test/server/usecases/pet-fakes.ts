@@ -10,6 +10,7 @@ import {
   type Result,
 } from '@core/domain/index.js';
 import type { DependencyStatus, FaceFrameInput, PetDetection, PetEnginePort } from '../../../core/server/ports.js';
+import { photoArtifactsRoot, photoProxyPath } from '../../../core/server/usecases/photo-artifacts.js';
 import { dependency, type InMemoryDownloads, type InMemoryFileSystem, type InMemoryGlobalCatalogStore, type InMemoryPhotosStore } from './test-fakes.js';
 
 const EPOCH = '2026-01-01T00:00:00.000Z';
@@ -151,7 +152,7 @@ export const seedProxiedPhoto = async (
 ): Promise<string> => {
   const { fingerprint, fileName, proxyWidth, proxyHeight } = input;
   const currentPath = `${input.folder}/${fileName}`;
-  const proxyPath = `/home/.ai-video-cataloger/photo-artifacts/proxies/${fingerprint}.jpg`;
+  const proxyPath = photoProxyPath(deps.fs, photoArtifactsRoot(deps.fs, deps.photos), fingerprint);
   deps.fs.addDirectory(input.folder);
   deps.fs.addFile(proxyPath, { content: `proxy-${fingerprint}` });
   await deps.photos.upsertPhoto({

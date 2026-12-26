@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { FACE_ENGINE_VERSION, PET_ENGINE_VERSION, normalizeEmbedding, type FaceObservation, type Person } from '@core/domain/index.js';
@@ -38,6 +39,7 @@ import {
 } from './pets.js';
 
 const root = '/work/media';
+const catalogDir = path.posix.dirname(new InMemoryGlobalCatalogStore().databasePath());
 
 interface TestDeps extends PetsDeps {
   config: InMemoryConfig;
@@ -104,7 +106,7 @@ const faceObservation: FaceObservation = {
   embedding: facePerson.centroid,
   quality: 0.95,
   personId: facePerson.personId,
-  cropPath: '/home/.ai-video-cataloger/faces/obs/fp-1/1-1.jpg',
+  cropPath: `${catalogDir}/faces/obs/fp-1/1-1.jpg`,
   media: 'video',
 };
 
@@ -171,13 +173,13 @@ describe('pets indexing', () => {
       species: 'dog',
       media: 'video',
       bbox: { x: 0.1, y: 0.2, width: 0.5, height: 0.5, sourceWidth: 640, sourceHeight: 480 },
-      cropPath: '/home/.ai-video-cataloger/pets/obs/fp-1/1-1.jpg',
+      cropPath: `${catalogDir}/pets/obs/fp-1/1-1.jpg`,
     });
     expect(photo).toMatchObject({
       media: 'photo',
       frameTsS: null,
       bbox: { x: 0.1, y: 0.2, width: 0.5, height: 0.5, sourceWidth: 1280, sourceHeight: 720 },
-      cropPath: '/home/.ai-video-cataloger/pets/obs/ph_1/1-1.jpg',
+      cropPath: `${catalogDir}/pets/obs/ph_1/1-1.jpg`,
     });
     expect(new Set(observations.map((observation) => observation.personId)).size).toBe(1);
     expect(video?.personId).toMatch(/^pet-/);
@@ -425,8 +427,8 @@ describe('pets status and purge', () => {
 
   it('deletes pet rows, crops and index state and nothing of faces', async () => {
     const deps = await buildDeps();
-    const petCrop = '/home/.ai-video-cataloger/pets/obs/fp-1/1-1.jpg';
-    const pendingFaceCrop = '/home/.ai-video-cataloger/faces/obs/fp-9/1-1.jpg';
+    const petCrop = `${catalogDir}/pets/obs/fp-1/1-1.jpg`;
+    const pendingFaceCrop = `${catalogDir}/faces/obs/fp-9/1-1.jpg`;
     for (const crop of [petCrop, pendingFaceCrop, faceObservation.cropPath ?? '']) deps.fs.addFile(crop, { content: 'jpg' });
     await deps.globalCatalog.upsertPerson(facePerson);
     await deps.globalCatalog.upsertFaceObservation(faceObservation);
