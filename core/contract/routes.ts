@@ -1745,7 +1745,7 @@ export const facesIndexFailureSchema = z.object({
   message: z.string(),
 });
 
-export const facesIndexOutputSchema = z.object({
+const subjectIndexCountsShape = {
   root: z.string().min(1),
   foldersMatched: z.number().int().nonnegative(),
   filesInScope: z.number().int().nonnegative(),
@@ -1753,7 +1753,6 @@ export const facesIndexOutputSchema = z.object({
   filesIndexed: z.number().int().nonnegative(),
   observationsAdded: z.number().int().nonnegative(),
   rejectedLowQuality: z.number().int().nonnegative().default(0),
-  peopleCreated: z.number().int().nonnegative(),
   filesFailed: z.number().int().nonnegative().default(0),
   failures: z.array(facesIndexFailureSchema).default([]),
   aborted: z.boolean().default(false),
@@ -1765,6 +1764,16 @@ export const facesIndexOutputSchema = z.object({
     rejectedLowQuality: z.number().int().nonnegative().default(0),
     failed: z.number().int().nonnegative(),
   }).default({ inScope: 0, scanned: 0, indexed: 0, observationsAdded: 0, rejectedLowQuality: 0, failed: 0 }),
+};
+
+export const facesIndexOutputSchema = z.object({
+  ...subjectIndexCountsShape,
+  peopleCreated: z.number().int().nonnegative(),
+});
+
+export const petsIndexOutputSchema = z.object({
+  ...subjectIndexCountsShape,
+  petsCreated: z.number().int().nonnegative(),
 });
 
 export const jobResultSchema = z.union([
@@ -1776,6 +1785,7 @@ export const jobResultSchema = z.union([
   localAiPullOutputSchema,
   faceArtifactsStatusOutputSchema,
   facesIndexOutputSchema,
+  petsIndexOutputSchema,
   materializeSummarySchema,
   photoScanSummarySchema,
   photoProxiesSummarySchema,

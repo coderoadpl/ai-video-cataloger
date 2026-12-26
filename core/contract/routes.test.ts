@@ -1366,6 +1366,25 @@ describe('route schemas', () => {
     expect(viaUnion).toMatchObject({ filesFailed: 1, failures: output.failures, aborted: false, photo: output.photo });
   });
 
+  it('keeps a pets index result whole through jobResultSchema instead of stripping it to another shape', () => {
+    const output = {
+      root: '/videos',
+      foldersMatched: 1,
+      filesInScope: 3,
+      filesScanned: 3,
+      filesIndexed: 2,
+      observationsAdded: 4,
+      rejectedLowQuality: 1,
+      petsCreated: 1,
+      filesFailed: 1,
+      failures: [{ path: '/videos/bad.mp4', fingerprint: 'fp-bad', code: 'processing_error', message: 'boom' }],
+      aborted: false,
+      photo: { inScope: 4, scanned: 3, indexed: 2, observationsAdded: 5, rejectedLowQuality: 0, failed: 1 },
+    };
+
+    expect(jobResultSchema.parse(output)).toEqual(output);
+  });
+
   it('round-trips photoScanSummarySchema through jobResultSchema with the media discriminator, and every other member rejects it', () => {
     const sample = {
       media: 'photo' as const,

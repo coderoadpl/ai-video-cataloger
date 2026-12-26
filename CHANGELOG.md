@@ -24,6 +24,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - The native macOS prototype speaks English and Polish, reopens with the last view, filters and window frame, shows hidden files, lists the files of a map cluster that cannot be split further, and selects several files at once with a summary and a combined Reveal in Finder; it still only reads the catalog.
 - Groundwork for local pet recognition ([ADR-0024](docs/decisions/0024-local-pet-recognition.md)): a home-scoped `pets_enabled` config key (off by default; it starts no work yet) and a `kind` field (`face` or `pet`) on the people in Collection facets and file details.
 - The pet model pack (about 124 MiB, Apache-2.0) has its own install job (`pet_artifact_download`), status and removal in the server core; removal is refused with `conflict` while the pack is being downloaded or used. No command or button exposes it yet.
+- The server core indexes pets in analysed videos and photo previews (`pets_index`), regroups them (`pets_recluster`), and reports their status and purges them separately from people; while `pets_enabled` is off, indexing, regrouping and purging fail with `pets_disabled` (HTTP 409, CLI exit code 60). No command or button exposes them yet.
 
 ### Changed
 
