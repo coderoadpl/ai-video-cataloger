@@ -30,7 +30,7 @@ const pet = (overrides: { personId: string; displayName: string | null; species?
   fileCounts: { video: 0, photo: 2 }, exemplarCropPath: null, exemplarCropPaths: ['a.jpg'], ...overrides,
 });
 const petStatus = {
-  enabled: true, artifactsInstalled: true, videosIndexed: 1, photosWithPets: 2, photosProcessed: 3,
+  enabled: true, artifactsInstalled: true, videosIndexed: 1, videosProcessed: 1, photosWithPets: 2, photosProcessed: 3,
   staleVideoFiles: 0, stalePhotoFiles: 0, petCount: 2, observationCount: 5,
 };
 

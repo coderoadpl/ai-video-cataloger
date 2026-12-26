@@ -873,6 +873,7 @@ export interface GlobalCatalogStore {
   forgetPerson(personId: string): Promise<Result<{ personId: string; deleted: boolean; cropPaths: string[]; affectedFingerprints: string[] }, AppError>>;
   purgeFaces(kind: SubjectKind): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>>;
   faceStatus(kind: SubjectKind): Promise<Result<FaceStatusCounts, AppError>>;
+  countFaceIndexFiles(kind: SubjectKind): Promise<Result<number, AppError>>;
   replaceFaceClustering(input: {
     kind: SubjectKind;
     people: readonly Person[];

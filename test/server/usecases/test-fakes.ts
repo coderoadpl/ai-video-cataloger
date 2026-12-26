@@ -2395,6 +2395,10 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     }));
   }
 
+  countFaceIndexFiles(kind: SubjectKind): Promise<Result<number, AppError>> {
+    return Promise.resolve(ok(this.indexStateFor(kind).size));
+  }
+
   replaceFaceClustering(input: {
     kind: SubjectKind;
     people: readonly Person[];

@@ -63,6 +63,7 @@ export interface PetsStatusOutput {
   enabled: boolean;
   artifactsInstalled: boolean;
   videosIndexed: number;
+  videosProcessed: number;
   photosWithPets: number;
   photosProcessed: number;
   staleVideoFiles: number;
@@ -224,6 +225,8 @@ export const petsStatus = async (deps: Omit<PetsDeps, 'petEngine' | 'media' | 'j
   if (!installed.ok) return installed;
   const counts = await deps.globalCatalog.faceStatus('pet');
   if (!counts.ok) return counts;
+  const videosProcessed = await deps.globalCatalog.countFaceIndexFiles('pet');
+  if (!videosProcessed.ok) return videosProcessed;
   const photosProcessed = await deps.photos.countPhotoFaceIndexFiles('pet');
   if (!photosProcessed.ok) return photosProcessed;
   const stalePhotoFiles = await deps.photos.countStalePhotoFaceIndexFiles(PET_ENGINE_VERSION, 'pet');
@@ -232,6 +235,7 @@ export const petsStatus = async (deps: Omit<PetsDeps, 'petEngine' | 'media' | 'j
     enabled: enabled.value,
     artifactsInstalled: installed.value,
     videosIndexed: counts.value.videosIndexed,
+    videosProcessed: videosProcessed.value,
     photosWithPets: counts.value.photosWithFaces,
     photosProcessed: photosProcessed.value,
     staleVideoFiles: counts.value.staleVersionFiles,

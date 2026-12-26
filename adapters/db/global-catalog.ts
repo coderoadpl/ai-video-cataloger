@@ -1893,6 +1893,12 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     });
   }
 
+  async countFaceIndexFiles(kind: SubjectKind): Promise<Result<number, AppError>> {
+    return this.read((_db, client) => numberValue(
+      client.exec(`SELECT COUNT(*) FROM ${kind === 'pet' ? 'pet_index_state' : 'face_index_state'}`)[0]?.values[0]?.[0],
+    ));
+  }
+
   async replaceFaceClustering(input: {
     kind: SubjectKind;
     people: readonly Person[];

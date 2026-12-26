@@ -136,6 +136,7 @@ describe('pets gating', () => {
         enabled: false,
         artifactsInstalled: true,
         videosIndexed: 0,
+        videosProcessed: 0,
         photosWithPets: 0,
         photosProcessed: 0,
         staleVideoFiles: 0,
@@ -235,7 +236,7 @@ describe('pets indexing', () => {
     const second = await runPetsIndexPass(deps, { root });
 
     expect(second).toMatchObject({ ok: true, value: { filesInScope: 1, filesScanned: 0, photo: { inScope: 1, scanned: 0 } } });
-    expect(await petsStatus(deps)).toMatchObject({ ok: true, value: { photosProcessed: 1, photosWithPets: 0, observationCount: 0 } });
+    expect(await petsStatus(deps)).toMatchObject({ ok: true, value: { videosIndexed: 0, videosProcessed: 1, photosProcessed: 1, photosWithPets: 0, observationCount: 0 } });
   });
 
   it('keeps two look-alike pets of one photo apart', async () => {
@@ -410,6 +411,7 @@ describe('pets status and purge', () => {
         enabled: true,
         artifactsInstalled: true,
         videosIndexed: 1,
+        videosProcessed: 1,
         photosWithPets: 1,
         photosProcessed: 2,
         staleVideoFiles: 1,

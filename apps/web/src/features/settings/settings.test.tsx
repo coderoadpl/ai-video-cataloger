@@ -249,6 +249,7 @@ const petsStatus = (overrides: Partial<z.output<typeof petsStatusOutputSchema>>)
   enabled: false,
   artifactsInstalled: false,
   videosIndexed: 0,
+  videosProcessed: 0,
   photosWithPets: 0,
   photosProcessed: 0,
   staleVideoFiles: 0,
