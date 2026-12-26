@@ -607,7 +607,7 @@ F3. Every item below is implemented.
 
 - **Photo detection runs over the proxy**, `photo-artifacts/proxies/<fingerprint>.jpg`,
   through the `FaceEnginePort` `{ kind: 'image-path' }` input the adapter
-  already supports (`adapters/faces/index.ts:88`). Frame index 1, crops under
+  already supports (`adapters/onnx/index.ts:33`). Frame index 1, crops under
   `faces/obs/ph_<hex>/`, proxy dimensions on the observation, completion via
   `completePhotoFaceIndex` — exactly as §5 specified, now with a caller.
 - **Imported photo observations are dropped**, not repaired. They carry no

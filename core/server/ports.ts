@@ -24,6 +24,7 @@ import type {
   FaceLandmarks,
   FaceObservation,
   FaceObservationSummary,
+  PetSpecies,
   FileArtifact,
   FileArtifactId,
   GeminiUsageAccounting,
@@ -1163,6 +1164,31 @@ export interface FaceEnginePort {
   embed(alignedCrop: AlignedFaceCrop, signal?: AbortSignal | undefined): Promise<Result<Float32Array, AppError>>;
   writeCrop(
     alignedCrop: AlignedFaceCrop,
+    outputPath: string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<void, AppError>>;
+  dispose(): Promise<Result<void, AppError>>;
+  dependency(): Promise<Result<DependencyStatus, AppError>>;
+}
+
+export interface PetDetection {
+  bbox: FaceBox;
+  boxPx: number;
+  species: PetSpecies;
+  score: number;
+}
+
+export interface PetEnginePort {
+  load(): Promise<Result<void, AppError>>;
+  detect(frame: FaceFrameInput, signal?: AbortSignal | undefined): Promise<Result<PetDetection[], AppError>>;
+  embed(
+    frame: FaceFrameInput,
+    detection: PetDetection,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<Float32Array, AppError>>;
+  writeCrop(
+    frame: FaceFrameInput,
+    detection: PetDetection,
     outputPath: string,
     signal?: AbortSignal | undefined,
   ): Promise<Result<void, AppError>>;
