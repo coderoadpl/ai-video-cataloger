@@ -9,6 +9,8 @@ A local-first desktop app and CLI for analyzing and browsing videos and photos.
   include MP4, MOV, AVI, MKV, and WebM.
 - **People:** Group faces locally across videos and photos in one People view.
   Review possible duplicates with “Ta sama osoba?” (“Same person?”).
+- **Pets:** Optionally recognize dogs and cats the same way, next to people in the
+  same view and as a separate filter in the Collection.
 - **Map:** Browse videos and photos with GPS coordinates on an offline basemap
   that never fetches map tiles.
 - **Backup:** Create encrypted catalog backups in Google Drive.
@@ -310,6 +312,13 @@ In the desktop app the same switch is **Settings → Pet recognition**, right af
 controls. Turning it on without the model pack offers the installation there; **Models**
 also shows the pack and removes it. Turning the switch off deletes nothing. **Delete all pet
 data** appears in Settings while any pet data is stored and never touches people.
+
+The **People** tab then has a **People | Pets** switch, which stays while any pet is stored.
+Pets have the same cards, names, merging and pair review (“Same pet?”) as people. **Index
+pets** looks through the open folder and **Regroup** builds every group again; that can drop
+names, so it asks first once a pet has one. One pet often lands in several groups: name and merge the two or
+three largest. Clicking a pet opens the Collection filtered by it, and the Collection has its
+own **Pets** filter. The tab works with face grouping off.
 
 The `pets` commands mirror the `faces` ones: `pets list` shows every pet with its species
 and its name, or `Pet N` without one, and `pets recluster`, `name`, `merge`, `forget` and
