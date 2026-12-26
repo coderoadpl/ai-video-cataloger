@@ -3,7 +3,7 @@ import { trace } from '@opentelemetry/api';
 import { z } from 'zod';
 
 import { API_ROUTES, catalogLocationsCompactOutputSchema, looseEnvelopeSchema } from '@core/contract/index.js';
-import { appError, err, ok, type AppError, type Result } from '@core/domain/index.js';
+import { appError, err, ok, type AppError, type Result, type SubjectKind } from '@core/domain/index.js';
 import {
   cancelJob,
   acquireCatalogWriteLock,
@@ -25,6 +25,7 @@ import {
   libraryTrash,
   libraryUnhide,
   faceArtifactsStatus,
+  facesEnabled,
   facesForget,
   facesIndex,
   facesMerge,
@@ -35,12 +36,14 @@ import {
   facesPairsUndo,
   facesPairsImport,
   type FacesPairsCache,
+  type SubjectKindFilter,
   facesPurge,
   facesExemplars,
   facesRecluster,
   facesStatus,
   generateThumbnail,
   installFaceArtifacts,
+  installPetArtifacts,
   getConfig,
   getJobStatus,
   getReadiness,
@@ -71,6 +74,13 @@ import {
   photosVariantsFolderDefault,
   photosVariantsList,
   photosVariantsSelect,
+  petArtifactsStatus,
+  petsEnabled,
+  petsIndex,
+  petsPurge,
+  petsRecluster,
+  petsStatus,
+  removePetArtifacts,
   listTags,
   suggestTagAliases,
   listJobs,
@@ -184,20 +194,27 @@ export const handleUnhandledError: ErrorHandler = (error) =>
   );
 
 export const buildApp = (deps: AppDeps): Hono => {
-  const facesPairsCache: FacesPairsCache = { revision: null, output: null };
+  const facesPairsCaches: Record<SubjectKind, FacesPairsCache> = {
+    face: { revision: null, output: null },
+    pet: { revision: null, output: null },
+  };
   let locationsCache: {
     revision: string;
     folders: { path: string; online: boolean }[];
     body: Uint8Array<ArrayBuffer>;
   } | null = null;
-  let facesPeopleCache: {
-    revision: string;
-    body: Uint8Array<ArrayBuffer>;
-  } | null = null;
+  const facesPeopleCache = new Map<SubjectKindFilter, { revision: string; body: Uint8Array<ArrayBuffer> }>();
   const storesRevision = (): string | null => {
     const catalogRev = deps.globalCatalog.stateRevision?.() ?? null;
     const photosRev = deps.photos.stateRevision?.() ?? null;
     return catalogRev !== null && photosRev !== null ? `${catalogRev}|${photosRev}` : null;
+  };
+  const peopleRevision = async (): Promise<string | null> => {
+    const stores = storesRevision();
+    if (stores === null) return null;
+    const faces = await facesEnabled(deps);
+    const pets = await petsEnabled(deps);
+    return faces.ok && pets.ok ? `${stores}|${String(faces.value)}|${String(pets.value)}` : null;
   };
   const app = new Hono();
   const tracer = trace.getTracer('ai-video-cataloger');
@@ -852,6 +869,26 @@ export const buildApp = (deps: AppDeps): Hono => {
     return respond(await installFaceArtifacts(deps, input.value), API_ROUTES.faceArtifactsInstall.output);
   });
 
+  app.get(API_ROUTES.petArtifactsStatus.path, async () =>
+    respond(await petArtifactsStatus(deps), API_ROUTES.petArtifactsStatus.output),
+  );
+
+  app.post(API_ROUTES.petArtifactsInstall.path, async (context) => {
+    const body = await readBody(context);
+    if (!body.ok) return respond(body, API_ROUTES.petArtifactsInstall.output);
+    const input = parseInput(API_ROUTES.petArtifactsInstall.input, body.value);
+    if (!input.ok) return respond(input, API_ROUTES.petArtifactsInstall.output);
+    return respond(await installPetArtifacts(deps, input.value), API_ROUTES.petArtifactsInstall.output);
+  });
+
+  app.delete(API_ROUTES.petArtifactsRemove.path, async (context) => {
+    const body = await readBody(context);
+    if (!body.ok) return respond(body, API_ROUTES.petArtifactsRemove.output);
+    const input = parseInput(API_ROUTES.petArtifactsRemove.input, body.value);
+    if (!input.ok) return respond(input, API_ROUTES.petArtifactsRemove.output);
+    return respond(await removePetArtifacts(deps, input.value), API_ROUTES.petArtifactsRemove.output);
+  });
+
   app.post(API_ROUTES.facesIndex.path, async (context) => {
     const body = await readBody(context);
     if (!body.ok) return respond(body, API_ROUTES.facesIndex.output);
@@ -873,7 +910,7 @@ export const buildApp = (deps: AppDeps): Hono => {
     if (!body.ok) return respond(body, API_ROUTES.facesPairsUndo.output);
     const input = parseInput(API_ROUTES.facesPairsUndo.input, body.value);
     if (!input.ok) return respond(input, API_ROUTES.facesPairsUndo.output);
-    return respond(await withFaceCatalogWriteLock(deps, context, () => facesPairsUndo(deps)), API_ROUTES.facesPairsUndo.output);
+    return respond(await withFaceCatalogWriteLock(deps, context, () => facesPairsUndo(deps, input.value)), API_ROUTES.facesPairsUndo.output);
   });
 
   app.post(API_ROUTES.facesPairsImport.path, async (context) => {
@@ -887,24 +924,24 @@ export const buildApp = (deps: AppDeps): Hono => {
   app.get(API_ROUTES.facesPairs.path, async (context) => {
     const input = parseInput(API_ROUTES.facesPairs.input, queryInput(context));
     if (!input.ok) return respond(input, API_ROUTES.facesPairs.output);
-    return respond(await facesPairs(deps, input.value, facesPairsCache), API_ROUTES.facesPairs.output);
+    return respond(await facesPairs(deps, input.value, facesPairsCaches[input.value.kind]), API_ROUTES.facesPairs.output);
   });
 
-  app.get(API_ROUTES.facesPeople.path, async () => {
-    const revision = storesRevision();
-    if (revision !== null && facesPeopleCache !== null && facesPeopleCache.revision === revision) {
-      const config = await getConfig(deps, { key: 'faces_enabled' });
-      if (config.ok && 'effectiveValue' in config.value && config.value.effectiveValue === 'true') {
-        return new Response(facesPeopleCache.body, {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
+  app.get(API_ROUTES.facesPeople.path, async (context) => {
+    const input = parseInput(API_ROUTES.facesPeople.input, queryInput(context));
+    if (!input.ok) return respond(input, API_ROUTES.facesPeople.output);
+    const revision = await peopleRevision();
+    const cached = facesPeopleCache.get(input.value.kind);
+    if (revision !== null && cached?.revision === revision) {
+      return new Response(cached.body, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     }
-    const result = await facesPeople(deps);
+    const result = await facesPeople(deps, input.value);
     const response = respond(result, API_ROUTES.facesPeople.output);
     if (revision !== null && result.ok && response.status === 200) {
-      facesPeopleCache = { revision, body: new Uint8Array(await response.clone().arrayBuffer()) };
+      facesPeopleCache.set(input.value.kind, { revision, body: new Uint8Array(await response.clone().arrayBuffer()) });
     }
     return response;
   });
@@ -959,6 +996,34 @@ export const buildApp = (deps: AppDeps): Hono => {
     const input = parseInput(API_ROUTES.facesExemplars.input, body.value);
     if (!input.ok) return respond(input, API_ROUTES.facesExemplars.output);
     return respond(await withCatalogWriteLockForJob(deps, () => facesExemplars(deps, input.value)), API_ROUTES.facesExemplars.output);
+  });
+
+  app.get(API_ROUTES.petsStatus.path, async () =>
+    respond(await petsStatus(deps), API_ROUTES.petsStatus.output),
+  );
+
+  app.post(API_ROUTES.petsIndex.path, async (context) => {
+    const body = await readBody(context);
+    if (!body.ok) return respond(body, API_ROUTES.petsIndex.output);
+    const input = parseInput(API_ROUTES.petsIndex.input, body.value);
+    if (!input.ok) return respond(input, API_ROUTES.petsIndex.output);
+    return respond(await withCatalogWriteLockForJob(deps, () => petsIndex(deps, input.value)), API_ROUTES.petsIndex.output);
+  });
+
+  app.post(API_ROUTES.petsRecluster.path, async (context) => {
+    const body = await readBody(context);
+    if (!body.ok) return respond(body, API_ROUTES.petsRecluster.output);
+    const input = parseInput(API_ROUTES.petsRecluster.input, body.value);
+    if (!input.ok) return respond(input, API_ROUTES.petsRecluster.output);
+    return respond(await withCatalogWriteLockForJob(deps, () => petsRecluster(deps, input.value)), API_ROUTES.petsRecluster.output);
+  });
+
+  app.post(API_ROUTES.petsPurge.path, async (context) => {
+    const body = await readBody(context);
+    if (!body.ok) return respond(body, API_ROUTES.petsPurge.output);
+    const input = parseInput(API_ROUTES.petsPurge.input, body.value);
+    if (!input.ok) return respond(input, API_ROUTES.petsPurge.output);
+    return respond(await withFaceCatalogWriteLock(deps, context, () => petsPurge(deps, input.value)), API_ROUTES.petsPurge.output);
   });
 
   app.post(API_ROUTES.photosScan.path, async (context) => {

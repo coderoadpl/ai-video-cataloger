@@ -16,6 +16,11 @@ describe('drive NDJSON events', () => {
     expect(isDriveEventStep('faces_scanning')).toBe(true);
     expect(isDriveEventStep('faces_done')).toBe(true);
     expect(isDriveEventStep('faces_pass_skipped')).toBe(true);
+    expect(isDriveEventStep('pets_scanning')).toBe(true);
+    expect(isDriveEventStep('pets_file_failed')).toBe(true);
+    expect(isDriveEventStep('pets_done')).toBe(true);
+    expect(isDriveEventStep('pets_pass_skipped')).toBe(true);
+    expect(isDriveEventStep('pets_detecting')).toBe(false);
     expect(isDriveEventStep('extracting_frames')).toBe(false);
     expect(isDriveEventStep('faces_detecting')).toBe(false);
   });

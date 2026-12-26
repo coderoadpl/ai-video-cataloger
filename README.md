@@ -283,6 +283,17 @@ decoded is reported and skipped rather than stopping the pass; it stops only aft
 consecutive failures of the same kind (`DRIVE_RUN_ABORTED`, exit 40), and a run with
 skipped files still exits 0.
 
+`pets_enabled` does the same for dogs and cats. It is off by default, independent of
+`faces_enabled` and entirely local: no frame leaves the machine. It needs its own model
+pack of about 124 MiB, which is not part of the app download, and this version has no
+command or button that installs the pack. With the setting on and the pack in place,
+`process-drive` and `photos process` run a pet pass after the face pass; `process-drive`
+emits `pets_scanning` and `pets_done` and adds a `pets` block to `run-summary`. When the
+pass cannot run, the run still succeeds and reports `pets_pass_skipped`
+(`photo-pets-skipped` for photos). People lists, `faces` commands and `search --person`
+keep answering for people only
+([ADR-0024](docs/decisions/0024-local-pet-recognition.md)).
+
 `ai-video-cataloger faces recluster [--dry-run]` rebuilds every person and every
 assignment from the embeddings already stored in the catalog — no video is opened and no
 model runs, so tuning the clustering thresholds costs minutes instead of a full

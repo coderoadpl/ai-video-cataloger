@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ok } from '@core/domain/index.js';
 
+import type { DependencyStatus } from '../ports.js';
 import { runDoctor } from './doctor.js';
 import { ReadinessCache } from './readiness.js';
+import { InMemoryPetEngine } from '../../../test/server/usecases/pet-fakes.js';
 import {
   dependency,
   InMemoryAnalyzer,
@@ -411,6 +413,48 @@ describe('runDoctor', () => {
     expect(result.value.warnings).toContainEqual({
       code: 'faces_warning',
       message: 'Run: ai-video-cataloger models faces install',
+    });
+  });
+
+  describe('pet recognition', () => {
+    const missing = { ...dependency('pets', false), installHint: 'Install the pet models' };
+    const doctorWithPets = async (petsEnabled: string, dependencyValue: DependencyStatus) => {
+      const config = new InMemoryConfig();
+      await config.set({ kind: 'home' }, 'pets_enabled', petsEnabled);
+      const petEngine = new InMemoryPetEngine();
+      vi.spyOn(petEngine, 'dependency').mockResolvedValue(ok(dependencyValue));
+      const result = await runDoctor({
+        media: new InMemoryMedia(),
+        transcriber: new InMemoryTranscriber(),
+        analyzer: new InMemoryAnalyzer(),
+        providers: new InMemoryProviders(),
+        localAi: new InMemoryLocalAi(),
+        config,
+        fs: new InMemoryFileSystem(),
+        readiness: new ReadinessCache(),
+        petEngine,
+      });
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value;
+    };
+
+    it('stays out of the report while pets_enabled is off', async () => {
+      const report = await doctorWithPets('false', missing);
+      expect(report.dependencies.some((item) => item.name === 'pets')).toBe(false);
+      expect(report.allAvailable).toBe(true);
+    });
+
+    it('reports a missing pack as an optional warning, never as a failure', async () => {
+      const report = await doctorWithPets('true', missing);
+      expect(report.allAvailable).toBe(true);
+      expect(report.dependencies.find((item) => item.name === 'pets')).toMatchObject({ available: true, warning: 'Install the pet models' });
+      expect(report.warnings).toContainEqual({ code: 'pets_warning', message: 'Install the pet models' });
+    });
+
+    it('lists an installed pack without a warning', async () => {
+      const report = await doctorWithPets('true', dependency('pets', true));
+      expect(report.dependencies.find((item) => item.name === 'pets')).toMatchObject({ available: true });
+      expect(report.warnings.some((warning) => warning.code === 'pets_warning')).toBe(false);
     });
   });
 });

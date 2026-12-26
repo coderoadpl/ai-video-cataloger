@@ -16,21 +16,24 @@ import type { RgbFrame } from '@adapters/ffmpeg/index.js';
 import type { WhisperModelName } from '@core/domain/index.js';
 
 import {
+  executionProviders,
+  nonMaxSuppression,
+  type FrameImageIO,
+  type OrtSession,
+  type OrtSessionFactory,
+  type OrtTensor,
+} from '@adapters/onnx/index.js';
+
+import {
   OnnxFaceEngineAdapter,
   SFACE_ALIGNMENT_TEMPLATE,
   createSFaceTensor,
   createYuNetTensor,
   decodeYuNetOutputs,
-  executionProviders,
   faceAlignmentSource,
-  nonMaxSuppression,
   parseDetections,
   warpAlignedFaceRgb,
-  type FaceImageIO,
   type LetterboxMeta,
-  type OrtSession,
-  type OrtSessionFactory,
-  type OrtTensor,
 } from './index.js';
 
 const onePixelFrame = (r: number, g: number, b: number): RgbFrame => ({
@@ -100,7 +103,7 @@ const fakeSession = (run: OrtSession['run']): OrtSession => ({
   run,
 });
 
-const fakeImageIO = (frame: RgbFrame): FaceImageIO => ({
+const fakeImageIO = (frame: RgbFrame): FrameImageIO => ({
   decodeFrameRgb: () => Promise.resolve(ok(frame)),
   encodeJpeg: () => Promise.resolve(ok(undefined)),
 });
@@ -149,6 +152,10 @@ class StubDownloads implements ModelDownloadPort {
       reason: null,
       remedy: null,
     }));
+  }
+
+  deleteFileArtifact(): Promise<Result<{ deleted: boolean }, AppError>> {
+    return Promise.resolve(ok({ deleted: false }));
   }
 
   downloadFileArtifact(
@@ -359,7 +366,7 @@ describe('OnnxFaceEngineAdapter with fake ort sessions', () => {
 
   it('reuses direct video RGB decode for alignment when a fallback frame path is provided', async () => {
     const decodedInputs: string[] = [];
-    const imageIO: FaceImageIO = {
+    const imageIO: FrameImageIO = {
       decodeFrameRgb: (input) => {
         decodedInputs.push(input.kind === 'image-path' ? input.frameJpegPath : `${input.videoPath}@${input.timestampS}`);
         return Promise.resolve(ok({
@@ -390,7 +397,7 @@ describe('OnnxFaceEngineAdapter with fake ort sessions', () => {
 
   it('hands the abort signal of every call to image IO', async () => {
     const signals: Array<AbortSignal | undefined> = [];
-    const imageIO: FaceImageIO = {
+    const imageIO: FrameImageIO = {
       decodeFrameRgb: (_input, signal) => {
         signals.push(signal);
         return Promise.resolve(ok({ width: 160, height: 160, data: new Uint8Array(160 * 160 * 3).fill(12) }));
@@ -419,7 +426,7 @@ describe('OnnxFaceEngineAdapter with fake ort sessions', () => {
 
   it('aligns to a real 112x112 RGB crop and writes it through image IO', async () => {
     const writes: string[] = [];
-    const imageIO: FaceImageIO = {
+    const imageIO: FrameImageIO = {
       decodeFrameRgb: () => Promise.resolve(ok({
         width: 160,
         height: 160,

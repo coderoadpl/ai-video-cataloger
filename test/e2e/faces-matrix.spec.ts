@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 
 import { HuggingFaceWhisperModelDownloader } from '../../adapters/whisper/index.js';
-import { OnnxFaceEngineAdapter, createYuNetTensor, warpAlignedFaceRgb, type FaceImageIO } from '../../adapters/faces/index.js';
+import { OnnxFaceEngineAdapter, createYuNetTensor, warpAlignedFaceRgb } from '../../adapters/faces/index.js';
+import type { FrameImageIO } from '../../adapters/onnx/index.js';
 import { createDeps } from '../../apps/server/src/composition.js';
 import { FACE_ARTIFACTS, cosineSimilarity, ok, type AppError, type Result } from '../../core/domain/index.js';
 import { facesIndex } from '../../core/server/usecases/faces.js';
@@ -100,7 +101,7 @@ const ensureFaceArtifacts = async (downloads: HuggingFaceWhisperModelDownloader)
   }
 };
 
-const mutableImageIO = (frameRef: { current: RgbFrame }): FaceImageIO => ({
+const mutableImageIO = (frameRef: { current: RgbFrame }): FrameImageIO => ({
   decodeFrameRgb: () => Promise.resolve(ok(frameRef.current)),
   encodeJpeg: () => Promise.resolve(ok(undefined)),
 });

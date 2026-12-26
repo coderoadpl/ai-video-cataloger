@@ -1261,7 +1261,7 @@ const libraryMediaOption = (value: string): 'all' | 'video' | 'photo' => {
 
 const resolveSearchPersonIds = async (people: readonly string[]): Promise<Result<string[], AppError>> => {
   if (people.length === 0) return { ok: true, value: [] };
-  const listed = await api.facesPeople();
+  const listed = await api.facesPeople({ kind: 'face' });
   if (!listed.ok) return { ok: false, error: appError('validation', `Could not resolve --person filters: ${listed.error.message}`) };
   const ids: string[] = [];
   for (const entry of people) {
@@ -1814,7 +1814,7 @@ faces
   .option('--json', 'machine-readable JSON output', false)
   .action(async (options: JsonOption) => {
     const json = isJsonMode(options);
-    await runSimple(json, 'faces_people', () => api.facesPeople(), facesPeopleHuman, { raw: true });
+    await runSimple(json, 'faces_people', () => api.facesPeople({ kind: 'face' }), facesPeopleHuman, { raw: true });
   });
 
 faces

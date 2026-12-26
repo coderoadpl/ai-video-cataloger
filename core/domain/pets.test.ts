@@ -27,7 +27,16 @@ import {
   type IdentityCandidate,
   type PetSpecies,
 } from './faces.js';
-import { FACE_ARTIFACT_IDS, FILE_ARTIFACTS, FILE_ARTIFACT_IDS, PET_ARTIFACT_IDS } from './models.js';
+import {
+  FACE_ARTIFACTS,
+  FACE_ARTIFACT_IDS,
+  FILE_ARTIFACTS,
+  FILE_ARTIFACT_IDS,
+  PET_ARTIFACTS,
+  PET_ARTIFACT_IDS,
+  fileArtifactChecksumReason,
+  fileArtifactRemedy,
+} from './models.js';
 
 const vector = (dimension: number, head: readonly number[]): number[] =>
   Array.from({ length: dimension }, (_, index) => head[index] ?? 0);
@@ -306,6 +315,18 @@ describe('pet model artifacts and opt-in', () => {
   it('keeps the face pack free of pet models', () => {
     expect([...FACE_ARTIFACT_IDS, ...PET_ARTIFACT_IDS].sort()).toEqual([...FILE_ARTIFACT_IDS].sort());
     expect(FACE_ARTIFACT_IDS.filter((id) => id.startsWith('pet-'))).toEqual([]);
+  });
+
+  it('names the pack an artifact belongs to in its remedy and checksum texts', () => {
+    expect(PET_ARTIFACTS.map((artifact) => artifact.id)).toEqual([...PET_ARTIFACT_IDS]);
+    for (const artifact of PET_ARTIFACTS) {
+      expect(fileArtifactRemedy(artifact)).toBe('Run: ai-video-cataloger models pets install --force');
+      expect(fileArtifactChecksumReason(artifact)).toBe('SHA-256 checksum does not match the pet model manifest.');
+    }
+    for (const artifact of FACE_ARTIFACTS) {
+      expect(fileArtifactRemedy(artifact)).toBe('Run: ai-video-cataloger models faces install --force');
+      expect(fileArtifactChecksumReason(artifact)).toBe('SHA-256 checksum does not match the face model manifest.');
+    }
   });
 
   it('is off by default and app-global', () => {

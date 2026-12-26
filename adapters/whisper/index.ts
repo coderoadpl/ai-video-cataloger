@@ -11,6 +11,8 @@ import { z } from 'zod';
 import {
   apiProviderIdForBaseUrl,
   appError,
+  fileArtifactChecksumReason,
+  fileArtifactRemedy,
   ok,
   type AppError,
   type FileArtifact,
@@ -420,7 +422,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
           sizeBytes: null,
           sha256: null,
           reason: 'File is missing.',
-          remedy: 'Run: ai-video-cataloger models faces install --force',
+          remedy: fileArtifactRemedy(artifact),
         });
       }
       const stats = await stat(artifactPath);
@@ -431,7 +433,7 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
           sizeBytes: stats.size,
           sha256: null,
           reason: `Expected ${String(artifact.bytes)} bytes but found ${String(stats.size)}.`,
-          remedy: 'Run: ai-video-cataloger models faces install --force',
+          remedy: fileArtifactRemedy(artifact),
         });
       }
       const cached = this.artifactShaCache.get(artifactPath);
@@ -460,8 +462,8 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
           valid: false,
           sizeBytes: stats.size,
           sha256: actualSha256,
-          reason: 'SHA-256 checksum does not match the face model manifest.',
-          remedy: 'Run: ai-video-cataloger models faces install --force',
+          reason: fileArtifactChecksumReason(artifact),
+          remedy: fileArtifactRemedy(artifact),
         });
       }
       return ok({
@@ -505,6 +507,18 @@ export class HuggingFaceWhisperModelDownloader implements ModelDownloadPort {
     } catch (cause) {
       await rm(tempPath, { force: true });
       return downloadFailure(cause, 'Failed to download artifact');
+    }
+  }
+
+  async deleteFileArtifact(artifact: FileArtifact): Promise<Result<{ deleted: boolean }, AppError>> {
+    const artifactPath = this.fileArtifactPath(artifact);
+    try {
+      const deleted = await pathExists(artifactPath);
+      await rm(artifactPath, { force: true });
+      this.artifactShaCache.delete(artifactPath);
+      return ok({ deleted });
+    } catch (cause) {
+      return { ok: false, error: appError('delete_error', errorMessage(cause, 'Failed to delete artifact'), cause) };
     }
   }
 

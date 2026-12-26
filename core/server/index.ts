@@ -34,6 +34,7 @@ export * from './usecases/library-trash.js';
 export * from './usecases/library-trash-artifacts.js';
 export * from './usecases/materialize.js';
 export * from './usecases/models.js';
+export * from './usecases/pets.js';
 export * from './usecases/photo-artifacts.js';
 export * from './usecases/photos.js';
 export * from './usecases/process.js';

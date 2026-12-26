@@ -1,6 +1,20 @@
-import os from 'node:os';
-
-import { FfmpegMediaAdapter, type RgbFrame } from '@adapters/ffmpeg/index.js';
+import type { RgbFrame } from '@adapters/ffmpeg/index.js';
+import {
+  LatestFrameReader,
+  clamp,
+  defaultOrtSessionFactory,
+  errorMessage,
+  executionProviders,
+  ffmpegFrameImageIO,
+  frameLabel,
+  nonMaxSuppression,
+  runSession,
+  tensorFloats,
+  type FrameImageIO,
+  type OrtSession,
+  type OrtSessionFactory,
+  type OrtTensor,
+} from '@adapters/onnx/index.js';
 import {
   FACE_QUALITY,
   FILE_ARTIFACTS,
@@ -18,33 +32,10 @@ import {
 } from '@core/domain/index.js';
 import type { AlignedFaceCrop, DependencyStatus, FaceDetection, FaceEnginePort, FaceFrameInput, ModelDownloadPort } from '@core/server/index.js';
 
-import { disableOrtTelemetry } from './ort-telemetry.js';
-
-export interface OrtTensor {
-  data: Float32Array | Int32Array | Uint8Array | readonly number[];
-  dims: readonly number[];
-}
-
-export interface OrtSession {
-  inputNames: readonly string[];
-  outputNames: readonly string[];
-  run(feeds: Record<string, OrtTensor>): Promise<Record<string, OrtTensor>>;
-}
-
-export interface OrtSessionFactory {
-  create(modelPath: string, executionProviders: readonly string[]): Promise<OrtSession>;
-  tensor(data: Float32Array, dims: readonly number[]): OrtTensor;
-}
-
-export interface FaceImageIO {
-  decodeFrameRgb(input: FaceFrameInput, signal?: AbortSignal | undefined): Promise<Result<RgbFrame, AppError>>;
-  encodeJpeg(frame: RgbFrame, outputPath: string, signal?: AbortSignal | undefined): Promise<Result<void, AppError>>;
-}
-
 export interface FaceEngineAdapterOptions {
   downloads: ModelDownloadPort;
   sessionFactory?: OrtSessionFactory | undefined;
-  imageIO?: FaceImageIO | undefined;
+  imageIO?: FrameImageIO | undefined;
 }
 
 export interface LetterboxMeta {
@@ -84,31 +75,17 @@ export const SFACE_ALIGNMENT_TEMPLATE: readonly FacePoint[] = [
   { x: 70.7299, y: 92.2041 },
 ];
 
-const ffmpegImageIO = (): FaceImageIO => {
-  const media = new FfmpegMediaAdapter();
-  return {
-    decodeFrameRgb: (input, signal) => input.kind === 'image-path'
-      ? media.decodeFrameRgb({ kind: 'image-path', imagePath: input.frameJpegPath }, signal)
-      : media.decodeFrameRgb({
-          kind: 'video-timestamp',
-          videoPath: input.videoPath,
-          timestampS: input.timestampS,
-          ...(input.fallbackFrameJpegPath === undefined ? {} : { fallbackImagePath: input.fallbackFrameJpegPath }),
-        }, signal),
-    encodeJpeg: (frame, outputPath, signal) => media.encodeRgbJpeg(frame, outputPath, signal),
-  };
-};
-
 export class OnnxFaceEngineAdapter implements FaceEnginePort {
   private detector: OrtSession | null = null;
   private embedder: OrtSession | null = null;
   private readonly sessionFactory: OrtSessionFactory;
-  private readonly imageIO: FaceImageIO;
-  private readonly frameCache = new Map<string, RgbFrame>();
+  private readonly imageIO: FrameImageIO;
+  private readonly frames: LatestFrameReader;
 
   constructor(private readonly options: FaceEngineAdapterOptions) {
     this.sessionFactory = options.sessionFactory ?? defaultOrtSessionFactory;
-    this.imageIO = options.imageIO ?? ffmpegImageIO();
+    this.imageIO = options.imageIO ?? ffmpegFrameImageIO();
+    this.frames = new LatestFrameReader(this.imageIO);
   }
 
   async load(): Promise<Result<void, AppError>> {
@@ -136,11 +113,11 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     if (!loaded.ok) return loaded;
     if (this.detector === null) return { ok: false, error: appError('internal', 'Face detector session is not loaded') };
     const input = normalizeFrameInput(frame);
-    const decoded = await this.readFrame(input, signal);
+    const decoded = await this.frames.read(input, signal);
     if (!decoded.ok) return decoded;
     const prepared = createYuNetTensor(decoded.value);
     const inputName = this.detector.inputNames[0] ?? 'input';
-    const output = await this.runSession(this.detector, {
+    const output = await runSession(this.detector, {
       [inputName]: this.sessionFactory.tensor(prepared.tensor, [1, 3, YUNET_INPUT_SIZE, YUNET_INPUT_SIZE]),
     }, `Failed to detect faces in ${frameLabel(input)}`);
     if (!output.ok) return output;
@@ -153,7 +130,7 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     signal?: AbortSignal | undefined,
   ): Promise<Result<AlignedFaceCrop, AppError>> {
     const input = normalizeFrameInput(frame);
-    const decoded = await this.readFrame(input, signal);
+    const decoded = await this.frames.read(input, signal);
     if (!decoded.ok) return decoded;
     const transform = estimateSimilarityTransform(faceAlignmentSource(detection.landmarks), SFACE_ALIGNMENT_TEMPLATE);
     const transformedNose = applySimilarityTransform(transform, detection.landmarks.nose);
@@ -179,7 +156,7 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     const crop = await this.cropData(alignedCrop, signal);
     if (!crop.ok) return crop;
     const inputName = this.embedder.inputNames[0] ?? 'input';
-    const output = await this.runSession(this.embedder, {
+    const output = await runSession(this.embedder, {
       [inputName]: this.sessionFactory.tensor(createSFaceTensor(crop.value), [1, 3, alignedCrop.height, alignedCrop.width]),
     }, `Failed to embed face crop from ${frameLabel(alignedCrop.frame)}`);
     if (!output.ok) return output;
@@ -209,7 +186,7 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
   dispose(): Promise<Result<void, AppError>> {
     this.detector = null;
     this.embedder = null;
-    this.frameCache.clear();
+    this.frames.clear();
     return Promise.resolve(ok(undefined));
   }
 
@@ -229,23 +206,6 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     });
   }
 
-  private async readFrame(
-    frame: FaceFrameInput | string,
-    signal: AbortSignal | undefined,
-  ): Promise<Result<RgbFrame, AppError>> {
-    const input = normalizeFrameInput(frame);
-    const cacheKey = frameCacheKey(input);
-    const cached = this.frameCache.get(cacheKey);
-    if (cached !== undefined) return ok(cached);
-    const decoded = await this.imageIO.decodeFrameRgb(input, signal);
-    if (!decoded.ok) return decoded;
-    this.frameCache.set(cacheKey, decoded.value);
-    if (input.kind === 'video-timestamp' && input.fallbackFrameJpegPath !== undefined) {
-      this.frameCache.set(frameCacheKey({ kind: 'image-path', frameJpegPath: input.fallbackFrameJpegPath }), decoded.value);
-    }
-    return decoded;
-  }
-
   private async cropData(
     alignedCrop: AlignedFaceCrop,
     signal: AbortSignal | undefined,
@@ -259,22 +219,7 @@ export class OnnxFaceEngineAdapter implements FaceEnginePort {
     if (data === undefined) return { ok: false, error: appError('processing_error', 'Face alignment produced no pixels') };
     return ok({ width: aligned.value.width, height: aligned.value.height, data });
   }
-
-  private async runSession(
-    session: OrtSession,
-    feeds: Record<string, OrtTensor>,
-    message: string,
-  ): Promise<Result<Record<string, OrtTensor>, AppError>> {
-    try {
-      return ok(await session.run(feeds));
-    } catch (cause) {
-      return { ok: false, error: appError('processing_error', errorMessage(cause, message), cause) };
-    }
-  }
 }
-
-export const executionProviders = (): readonly string[] =>
-  os.platform() === 'darwin' && os.arch() === 'arm64' ? ['coreml', 'cpu'] : ['cpu'];
 
 export const createYuNetTensor = (frame: RgbFrame): TensorImage => {
   const targetWidth = YUNET_INPUT_SIZE;
@@ -352,16 +297,6 @@ export const decodeYuNetOutputs = (
     decoded.sort((left, right) => right.score - left.score).slice(0, YUNET_TOP_K),
     nmsThreshold,
   );
-};
-
-export const nonMaxSuppression = (detections: readonly FaceDetection[], threshold: number): FaceDetection[] => {
-  const selected: FaceDetection[] = [];
-  const ordered = [...detections].sort((left, right) => right.score - left.score);
-  for (const detection of ordered) {
-    if (selected.some((kept) => intersectionOverUnion(kept.bbox, detection.bbox) >= threshold)) continue;
-    selected.push(detection);
-  }
-  return selected;
 };
 
 export const warpAlignedFaceRgb = (
@@ -504,22 +439,8 @@ const mapPointFromLetterbox = (point: FacePoint, meta: LetterboxMeta): FacePoint
   y: clamp((point.y - meta.offsetY) / meta.scale, 0, meta.sourceHeight),
 });
 
-const intersectionOverUnion = (left: FaceBox, right: FaceBox): number => {
-  const x1 = Math.max(left.x, right.x);
-  const y1 = Math.max(left.y, right.y);
-  const x2 = Math.min(left.x + left.width, right.x + right.width);
-  const y2 = Math.min(left.y + left.height, right.y + right.height);
-  const intersection = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
-  if (intersection === 0) return 0;
-  const union = left.width * left.height + right.width * right.height - intersection;
-  return union <= 0 ? 0 : intersection / union;
-};
-
 const tensorByName = (outputs: Record<string, OrtTensor>, name: string): OrtTensor | null =>
   outputs[name] ?? null;
-
-const tensorFloats = (tensor: OrtTensor): Float32Array =>
-  tensor.data instanceof Float32Array ? tensor.data : Float32Array.from(tensor.data);
 
 const firstTensor = (outputs: Record<string, OrtTensor>): OrtTensor | null => {
   const first = Object.values(outputs)[0];
@@ -536,12 +457,6 @@ export const faceAlignmentSource = (landmarks: FaceLandmarks): readonly FacePoin
 
 const normalizeFrameInput = (frame: FaceFrameInput | string): FaceFrameInput =>
   typeof frame === 'string' ? { kind: 'image-path', frameJpegPath: frame } : frame;
-
-const frameCacheKey = (input: FaceFrameInput): string =>
-  input.kind === 'image-path' ? `image:${input.frameJpegPath}` : `video:${input.videoPath}:${input.timestampS}`;
-
-const frameLabel = (input: FaceFrameInput): string =>
-  input.kind === 'image-path' ? input.frameJpegPath : `${input.videoPath}@${input.timestampS}s`;
 
 const sampleRgb = (frame: RgbFrame, x: number, y: number): RgbSample => {
   if (x < 0 || y < 0 || x > frame.width - 1 || y > frame.height - 1) return { r: 0, g: 0, b: 0 };
@@ -594,49 +509,5 @@ const bilinear = (
 const rgbIndex = (width: number, x: number, y: number): number =>
   (y * width + x) * 3;
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value));
-
 const clamp01 = (value: number): number =>
   clamp(value, 0, 1);
-
-export const defaultOrtSessionFactory: OrtSessionFactory = {
-  create: async (modelPath, providers) => {
-    // WHY: the native telemetry uploader thread aborted the whole process (SIGABRT); a local-first app must not phone home.
-    disableOrtTelemetry();
-    const ort = await import('onnxruntime-node');
-    const session = await ort.InferenceSession.create(modelPath, { executionProviders: [...providers] });
-    return {
-      inputNames: session.inputNames,
-      outputNames: session.outputNames,
-      run: async (feeds) => {
-        const realFeeds: Record<string, InstanceType<typeof ort.Tensor>> = {};
-        for (const [name, value] of Object.entries(feeds)) {
-          realFeeds[name] = new ort.Tensor('float32', toFloat32(value.data), [...value.dims]);
-        }
-        const outputs = await session.run(realFeeds);
-        const mapped: Record<string, OrtTensor> = {};
-        for (const [name, tensor] of Object.entries(outputs)) {
-          mapped[name] = { data: toOrtData(tensor.data), dims: tensor.dims };
-        }
-        return mapped;
-      },
-    };
-  },
-  tensor: (data, dims) => {
-    return { data, dims };
-  },
-};
-
-const toFloat32 = (data: OrtTensor['data']): Float32Array =>
-  data instanceof Float32Array ? data : Float32Array.from(data);
-
-const toOrtData = (data: Iterable<number | string | bigint | boolean>): OrtTensor['data'] => {
-  if (data instanceof Float32Array || data instanceof Int32Array || data instanceof Uint8Array) return data;
-  const numbers: number[] = [];
-  for (const value of data) if (typeof value === 'number') numbers.push(value);
-  return numbers;
-};
-
-const errorMessage = (cause: unknown, fallback: string): string =>
-  cause instanceof Error ? cause.message : fallback;

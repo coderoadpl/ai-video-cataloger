@@ -60,6 +60,7 @@ import {
   type JobProgress,
   type JobsPort,
   type MediaPort,
+  type PetEnginePort,
   type MediaProbe,
   type ModelDownloadPort,
   type SpendLedgerPort,
@@ -106,6 +107,7 @@ export interface ProcessDeps {
   spendLedger?: SpendLedgerPort | undefined;
   downloads?: ModelDownloadPort | undefined;
   faceEngine?: FaceEnginePort | undefined;
+  petEngine?: PetEnginePort | undefined;
   jobs?: JobsPort | undefined;
 }
 

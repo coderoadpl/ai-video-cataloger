@@ -4,10 +4,11 @@ import { sha256Hex } from '@core/domain/sha256.js';
 
 import type { GlobalCatalogStore } from '../ports.js';
 import {
-  FACE_CLUSTERING, PAIR_REVIEW_ASK_LOW_BY_SCOPE, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_SKIP_DAYS, buildPeoplePairCandidatesSteps, configValueSchema,
+  FACE_CLUSTERING, PAIR_REVIEW_ASK_LOW_BY_SCOPE, PET_CLUSTERING, SUBJECT_KINDS, type SubjectKind, PAIR_REVIEW_DEFAULT_LIMIT, PAIR_REVIEW_MAX_LIMIT, PAIR_REVIEW_SKIP_DAYS, buildPeoplePairCandidatesSteps, configValueSchema,
   selectExemplars, selectPairReviewCrops, pairReviewSurvivor, pairDecisionIsActive, type PeoplePairDecision, type LabelledPair, appError, ok, type AppError, type Result, type PeoplePairCandidate, type PeoplePairScoreCache,
 } from '@core/domain/index.js';
-import { buildVisiblePeople, ensureFacesEnabled, reanchorFaceCropPath, withFaceMutation, type FacesDeps, type FacesPeopleDeps } from './faces.js';
+import { ensureFacesEnabled, loadSubjectPeople, reanchorFaceCropPath, withFaceMutation, type FacesDeps, type FacesPeopleDeps } from './faces.js';
+import { ensureStoredSubjectsReachable } from './subject-gates.js';
 import { resolveConfigValues } from './config-resolution.js';
 
 export interface FacesPairsOutput {
@@ -19,21 +20,6 @@ export interface FacesPairsOutput {
   candidates: PeoplePairCandidate[];
 }
 
-export const loadPairReviewPeople = async (deps: FacesPeopleDeps) => {
-  const people = await deps.globalCatalog.listPeople('face');
-  if (!people.ok) return people;
-  const observations = await deps.globalCatalog.listFaceObservationSummaries('face');
-  if (!observations.ok) return observations;
-  const hiddenVideos = await deps.globalCatalog.listHiddenFingerprints();
-  if (!hiddenVideos.ok) return hiddenVideos;
-  const hiddenPhotos = await deps.photos.listHiddenFingerprints();
-  if (!hiddenPhotos.ok) return hiddenPhotos;
-  const hidden = new Set([...hiddenVideos.value, ...hiddenPhotos.value]);
-  const visible = observations.value.filter((o) => !hidden.has(o.fingerprint));
-  const catalogDir = deps.fs.dirname(deps.globalCatalog.databasePath());
-  return ok({ allPeople: people.value, visible, anchors: observations.value, people: buildVisiblePeople(people.value, visible, catalogDir), catalogDir });
-};
-
 export interface FacesPairsCache {
   revision: string | null;
   output: FacesPairsOutput | null;
@@ -41,9 +27,12 @@ export interface FacesPairsCache {
   expiresAtMs?: number | null;
 }
 
-const pairsInputSchema = z.object({ limit: z.number().int().min(1).max(PAIR_REVIEW_MAX_LIMIT) }).strict();
+const pairsInputSchema = z.object({
+  limit: z.number().int().min(1).max(PAIR_REVIEW_MAX_LIMIT),
+  kind: z.enum(SUBJECT_KINDS).default('face'),
+}).strict();
 
-const pairScoreCaches = new WeakMap<GlobalCatalogStore, PeoplePairScoreCache>();
+const pairScoreCaches = new WeakMap<GlobalCatalogStore, Record<SubjectKind, PeoplePairScoreCache>>();
 
 const nextSkipExpiryMs = (decisions: readonly PeoplePairDecision[], nowMs: number): number | null => {
   let earliest: number | null = null;
@@ -56,20 +45,32 @@ const nextSkipExpiryMs = (decisions: readonly PeoplePairDecision[], nowMs: numbe
   return earliest;
 };
 
-export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }, cache?: FacesPairsCache): Promise<Result<FacesPairsOutput, AppError>> => {
-  const parsed = pairsInputSchema.safeParse(input);
-  if (!parsed.success) return { ok: false, error: appError('validation', 'Invalid pair review limit') };
-  const enabled = await ensureFacesEnabled(deps);
-  if (!enabled.ok) return enabled;
+const reviewBand = async (
+  deps: FacesPeopleDeps,
+  kind: SubjectKind,
+): Promise<Result<Pick<FacesPairsOutput, 'scope' | 'askLow'> & { cut: number }, AppError>> => {
+  if (kind === 'pet') return ok({ scope: 'standard', askLow: PET_CLUSTERING.reviewBandMin, cut: PET_CLUSTERING.clusterCutSimilarity });
   const config = await resolveConfigValues(deps.config);
   if (!config.ok) return config;
   const scope = configValueSchema.shape.faces_pair_scope.safeParse(config.value.effective.faces_pair_scope);
   if (!scope.success) return { ok: false, error: appError('validation', 'Invalid pair review scope') };
+  return ok({ scope: scope.data, askLow: PAIR_REVIEW_ASK_LOW_BY_SCOPE[scope.data], cut: FACE_CLUSTERING.clusterCutSimilarity });
+};
+
+export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number; kind?: SubjectKind | undefined }, cache?: FacesPairsCache): Promise<Result<FacesPairsOutput, AppError>> => {
+  const parsed = pairsInputSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: appError('validation', 'Invalid pair review limit') };
+  const { kind, limit } = parsed.data;
+  const enabled = await ensureStoredSubjectsReachable(deps, kind);
+  if (!enabled.ok) return enabled;
+  const band = await reviewBand(deps, kind);
+  if (!band.ok) return band;
+  const { scope, askLow, cut } = band.value;
   const nowMs = Date.now();
   const catalogRev = deps.globalCatalog.stateRevision?.() ?? null;
   const photosRev = deps.photos.stateRevision?.() ?? null;
   const storeRevision = catalogRev !== null && photosRev !== null
-    ? `${catalogRev}|${photosRev}|${scope.data}|${String(parsed.data.limit)}`
+    ? `${catalogRev}|${photosRev}|${kind}|${scope}|${String(limit)}`
     : null;
   if (
     storeRevision !== null
@@ -80,9 +81,9 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
   ) {
     return ok(cache.output);
   }
-  const loaded = await loadPairReviewPeople(deps);
+  const loaded = await loadSubjectPeople(deps, kind);
   if (!loaded.ok) return loaded;
-  const decisions = await deps.globalCatalog.listPeoplePairDecisions('face');
+  const decisions = await deps.globalCatalog.listPeoplePairDecisions(kind);
   if (!decisions.ok) return decisions;
   const observations = new Map<string, typeof loaded.value.visible>();
   const visiblePersonIds = new Set(loaded.value.people.map((p) => p.personId));
@@ -95,28 +96,24 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
   const ids = [...observations.values()].flatMap((group) => selectExemplars(group).map((o) => o.obsId));
   const embeddings = await deps.globalCatalog.listFaceObservationEmbeddings(ids);
   if (!embeddings.ok) return embeddings;
-  const askLow = PAIR_REVIEW_ASK_LOW_BY_SCOPE[scope.data];
   const nowIso = new Date(nowMs).toISOString();
   const activeDecisions = decisions.value.filter((d) => pairDecisionIsActive(d, nowIso));
   const expiresAtMs = nextSkipExpiryMs(activeDecisions, nowMs);
   try {
     const peopleVersion = sha256Hex(JSON.stringify([loaded.value, [...embeddings.value].map(([id, vector]) => [id, [...vector]])]));
-    const revision = sha256Hex(JSON.stringify([peopleVersion, activeDecisions, scope.data, parsed.data.limit]));
+    const revision = sha256Hex(JSON.stringify([peopleVersion, activeDecisions, kind, scope, limit]));
     if (cache?.revision === revision && cache.output !== null) {
       cache.storeRevision = storeRevision;
       cache.expiresAtMs = expiresAtMs;
       return ok(cache.output);
     }
-    let scoreCache = pairScoreCaches.get(deps.globalCatalog);
-    if (scoreCache === undefined) {
-      scoreCache = {};
-      pairScoreCaches.set(deps.globalCatalog, scoreCache);
-    }
+    const scoreCaches = pairScoreCaches.get(deps.globalCatalog) ?? { face: {}, pet: {} };
+    pairScoreCaches.set(deps.globalCatalog, scoreCaches);
     const steps = buildPeoplePairCandidatesSteps({
-      scoreCache, peopleVersion,
+      kind, scoreCache: scoreCaches[kind], peopleVersion,
       people: loaded.value.people, visibleObservations: loaded.value.visible, anchorObservations: loaded.value.anchors,
       exemplarEmbeddings: embeddings.value, decisions: activeDecisions, nowIso,
-      askLow, cut: FACE_CLUSTERING.clusterCutSimilarity, limit: parsed.data.limit,
+      askLow, cut, limit,
     });
     let step = steps.next();
     while (!step.done) {
@@ -125,7 +122,7 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number }
     }
     const queue = step.value;
     for (const candidate of queue.candidates) for (const side of [candidate.a, candidate.b]) side.cropPaths = side.cropPaths.map((p) => reanchorFaceCropPath(loaded.value.catalogDir, p));
-    const output = { ...queue, scope: scope.data, askLow, clusterCut: FACE_CLUSTERING.clusterCutSimilarity };
+    const output = { ...queue, scope, askLow, clusterCut: cut };
     if (cache !== undefined) {
       cache.revision = revision;
       cache.output = output;
@@ -143,6 +140,7 @@ export interface FacesPairsDecideInput {
   personBId: string;
   decision: PeoplePairDecision['decision'];
   survivorPersonId?: string | undefined;
+  kind?: SubjectKind | undefined;
 }
 type PairMergeOutput = Extract<Awaited<ReturnType<GlobalCatalogStore['mergePeople']>>, { ok: true }>['value'];
 export interface FacesPairsDecideOutput {
@@ -163,15 +161,23 @@ export interface FacesPairsUndoOutput {
 type PairMutationDeps = FacesPeopleDeps & Pick<FacesDeps, 'jobs'>;
 
 export const facesPairsDecide = async (deps: PairMutationDeps, input: FacesPairsDecideInput): Promise<Result<FacesPairsDecideOutput, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureFacesEnabled(deps);
+  const kind = input.kind ?? 'face';
+  const enabled = await ensureStoredSubjectsReachable(deps, kind);
   if (!enabled.ok) return enabled;
   if (input.personAId === input.personBId) return { ok: false, error: appError('validation', 'Cannot decide a self-pair') };
   if (input.survivorPersonId !== undefined && input.survivorPersonId !== input.personAId && input.survivorPersonId !== input.personBId) return { ok: false, error: appError('validation', 'Survivor must belong to the pair') };
-  const loaded = await loadPairReviewPeople(deps);
+  const loaded = await loadSubjectPeople(deps, kind);
   if (!loaded.ok) return loaded;
   const a = loaded.value.allPeople.find((p) => p.personId === input.personAId);
   const b = loaded.value.allPeople.find((p) => p.personId === input.personBId);
-  if (a === undefined || b === undefined) return { ok: false, error: appError('not_found', 'Person not found') };
+  if (a === undefined || b === undefined) {
+    for (const personId of [input.personAId, input.personBId]) {
+      const person = await deps.globalCatalog.getPerson(personId);
+      if (!person.ok) return person;
+      if (person.value !== null && person.value.kind !== kind) return { ok: false, error: appError('validation', 'A pet and a person cannot be compared') };
+    }
+    return { ok: false, error: appError('not_found', 'Person not found') };
+  }
   const anchor = (id: string) => {
     const visible = loaded.value.visible.filter((o) => o.personId === id);
     const all = loaded.value.anchors.filter((o) => o.personId === id);
@@ -203,15 +209,16 @@ export const facesPairsDecide = async (deps: PairMutationDeps, input: FacesPairs
     const recorded = await deps.globalCatalog.recordPeoplePairDecision(row);
     if (!recorded.ok) return recorded;
   }
-  const queue = await facesPairs(deps, { limit: PAIR_REVIEW_DEFAULT_LIMIT });
+  const queue = await facesPairs(deps, { limit: PAIR_REVIEW_DEFAULT_LIMIT, kind });
   if (!queue.ok) return queue;
   return ok({ personAId: a.personId, personBId: b.personId, decision: input.decision, merge, survivingPersonId, pending: queue.value.pending });
 });
 
-export const facesPairsUndo = async (deps: PairMutationDeps): Promise<Result<FacesPairsUndoOutput, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureFacesEnabled(deps);
+export const facesPairsUndo = async (deps: PairMutationDeps, input: { kind?: SubjectKind | undefined } = {}): Promise<Result<FacesPairsUndoOutput, AppError>> => withFaceMutation(deps.jobs, async () => {
+  const kind = input.kind ?? 'face';
+  const enabled = await ensureStoredSubjectsReachable(deps, kind);
   if (!enabled.ok) return enabled;
-  const latest = await deps.globalCatalog.latestUserPeoplePairDecision('face');
+  const latest = await deps.globalCatalog.latestUserPeoplePairDecision(kind);
   if (!latest.ok) return latest;
   const row = latest.value;
   const reason = row === null ? 'none_to_undo' : row.decision === 'same' ? 'merge_not_undoable' : null;
@@ -219,7 +226,7 @@ export const facesPairsUndo = async (deps: PairMutationDeps): Promise<Result<Fac
     const deleted = await deps.globalCatalog.deletePeoplePairDecision(row.obsAId, row.obsBId);
     if (!deleted.ok) return deleted;
   }
-  const queue = await facesPairs(deps, { limit: PAIR_REVIEW_DEFAULT_LIMIT });
+  const queue = await facesPairs(deps, { limit: PAIR_REVIEW_DEFAULT_LIMIT, kind });
   if (!queue.ok) return queue;
   return ok({ undone: reason === null, reason, personAId: row?.personAId ?? null, personBId: row?.personBId ?? null, pending: queue.value.pending });
 });

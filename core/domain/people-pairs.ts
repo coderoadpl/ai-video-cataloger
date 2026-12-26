@@ -1,7 +1,10 @@
 import { z } from 'zod';
 
 import { sha256Hex } from './sha256.js';
-import { selectExemplars, type ExemplarCandidate, type FaceObservationSummary } from './faces.js';
+import {
+  PET_CLUSTERING, animalTraitsByPerson, areDistinctAnimals, selectExemplars,
+  type ExemplarCandidate, type FaceObservationSummary, type SubjectKind, type SubjectTraits,
+} from './faces.js';
 
 export const peoplePairDecisionKindSchema = z.enum(['same', 'different', 'skip']);
 export type PeoplePairDecisionKind = z.output<typeof peoplePairDecisionKindSchema>;
@@ -51,6 +54,7 @@ export interface PeoplePairCandidate {
 }
 
 export interface PeoplePairCandidatesInput {
+  kind?: SubjectKind;
   people: readonly PairReviewPerson[];
   visibleObservations: readonly FaceObservationSummary[];
   anchorObservations: readonly FaceObservationSummary[];
@@ -173,6 +177,7 @@ interface PreparedPairPerson {
   centroid: number[];
   weight: number;
   exemplars: number[][];
+  animal: SubjectTraits | undefined;
   side: PeoplePairCandidate['a'];
 }
 
@@ -206,7 +211,10 @@ const cachedScores = (row: Float64Array | undefined): CachedPairScore[] => {
 };
 
 const scorePair = (input: PeoplePairCandidatesInput, a: PreparedPairPerson, b: PreparedPairPerson, index: number): CachedPairScore | null => {
+  if (a.animal !== undefined && b.animal !== undefined && areDistinctAnimals(a.animal, b.animal)) return null;
   const centroid = dot(a.centroid, b.centroid);
+  const isPet = input.kind === 'pet';
+  if (isPet && (centroid < input.askLow || centroid >= PET_CLUSTERING.autoAssignSimilarity)) return null;
   if (centroid < input.askLow - PAIR_REVIEW_PREFILTER_MARGIN) return null;
   input.onPairScored?.();
   let exemplar = -1;
@@ -273,6 +281,7 @@ export function* buildPeoplePairCandidatesSteps(input: PeoplePairCandidatesInput
     vectors.set(key, vector);
     return vector;
   };
+  const animals = input.kind === 'pet' ? animalTraitsByPerson(input.anchorObservations) : undefined;
   const people: PreparedPairPerson[] = [];
   for (const p of input.people) {
     if (++work % 16 === 0) yield;
@@ -284,6 +293,7 @@ export function* buildPeoplePairCandidatesSteps(input: PeoplePairCandidatesInput
         const vector = input.exemplarEmbeddings.get(o.obsId);
         return vector === undefined ? [] : [internVector(vector)];
       }))],
+      animal: animals?.get(p.personId),
       side: {
         personId: p.personId, displayName: p.displayName, fallbackIndex: p.fallbackIndex,
         observationCount: p.observationCount, fileCounts: p.fileCounts,
@@ -298,7 +308,7 @@ export function* buildPeoplePairCandidatesSteps(input: PeoplePairCandidatesInput
   const { rowCount: cachedRowCount, rowLimit } = pairReviewScoreCacheLimits(people.length, limit);
   if (scoreCache !== undefined) {
     const peopleVersion = input.peopleVersion ?? (yield* pairScoreRevision(input));
-    const revision = JSON.stringify([peopleVersion, input.askLow, input.cut]);
+    const revision = JSON.stringify([peopleVersion, input.kind ?? 'face', input.askLow, input.cut]);
     if (scoreCache.revision !== revision) {
       scoreCache.revision = revision;
       scoreCache.rows = new Map();

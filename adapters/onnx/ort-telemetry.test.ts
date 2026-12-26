@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { disableOrtTelemetry } from '@adapters/faces/ort-telemetry.js';
-import { defaultOrtSessionFactory } from '@adapters/faces/index.js';
+import { disableOrtTelemetry } from '@adapters/onnx/ort-telemetry.js';
+import { defaultOrtSessionFactory } from '@adapters/onnx/index.js';
 
 describe('disableOrtTelemetry', () => {
   it('sets the flag when absent', () => {

@@ -18,16 +18,19 @@ const catalog = [
 ];
 const readiness = [family(actions.readiness()), actions.doctor.queryKey];
 const config = [family(actions.config()), ...readiness, actions.providers.queryKey,
-  ...catalog, ...browse, family(actions.photosStatus()), actions.facesStatus.queryKey, actions.modelsWhisper.queryKey];
+  ...catalog, ...browse, family(actions.photosStatus()), actions.facesStatus.queryKey, actions.petsStatus.queryKey,
+  actions.modelsWhisper.queryKey];
 const whisper = [actions.modelsWhisper.queryKey, actions.whisperRuntime.queryKey, ...config];
 const localAi = [actions.localAiRequirements.queryKey, ...readiness, actions.providers.queryKey];
+const people = [family(actions.facesPeople), family(actions.petsStatus)];
 const affectedKeys = {
-  catalog: [...catalog, ...browse, family(actions.facesPeople), family(actions.photosStatus()), family(actions.variants({ fingerprint: ' ' }))],
+  catalog: [...catalog, ...browse, ...people, family(actions.photosStatus()), family(actions.variants({ fingerprint: ' ' }))],
   folder: [...catalog, ...browse, family(actions.photosStatus()), family(actions.config()), ...readiness],
   video: [...catalog, ...browse, family(actions.variants({ fingerprint: ' ' }))],
-  drive: [...catalog, ...browse, family(actions.variants({ fingerprint: ' ' })), family(actions.facesPeople)],
+  drive: [...catalog, ...browse, family(actions.variants({ fingerprint: ' ' })), ...people],
   photos: [family(actions.photosStatus()), ...browse, actions.indexStatus.queryKey],
-  faces: [family(actions.facesPeople), actions.faceArtifacts.queryKey, ...browse],
+  faces: [...people, actions.faceArtifacts.queryKey, ...browse],
+  pets: [...people, actions.petArtifacts.queryKey, ...browse],
   config,
   credentials: [actions.providers.queryKey, ...readiness],
   localAi,

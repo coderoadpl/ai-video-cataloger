@@ -194,6 +194,9 @@ export interface FaceObsIdParts {
 
 export const parseFaceObsId = (obsId: string): FaceObsIdParts | null => parseSubjectObsId(obsId, 'face');
 
+export const faceObsId = (parts: FaceObsIdParts): string =>
+  `${parts.fingerprint}:face:${parts.frameIndex}:${parts.detectionIndex}`;
+
 export const petObsId = (parts: FaceObsIdParts): string =>
   `${parts.fingerprint}:pet:${parts.frameIndex}:${parts.detectionIndex}`;
 
@@ -598,7 +601,7 @@ export interface SubjectSighting {
   species?: PetSpecies | null | undefined;
 }
 
-interface SubjectTraits {
+export interface SubjectTraits {
   photos: Set<string>;
   species: Set<PetSpecies>;
 }
@@ -613,7 +616,7 @@ const traitsOf = (profile: SubjectClusteringProfile, sighting: SubjectSighting):
         species: new Set(sighting.species === null || sighting.species === undefined ? [] : [sighting.species]),
       };
 
-const areDistinctAnimals = (left: SubjectTraits, right: SubjectTraits): boolean => {
+export const areDistinctAnimals = (left: SubjectTraits, right: SubjectTraits): boolean => {
   const [fewer, more] = left.photos.size <= right.photos.size ? [left.photos, right.photos] : [right.photos, left.photos];
   for (const photo of fewer) if (more.has(photo)) return true;
   for (const species of left.species) if (right.species.size > 0 && !right.species.has(species)) return true;
@@ -623,6 +626,32 @@ const areDistinctAnimals = (left: SubjectTraits, right: SubjectTraits): boolean 
 const absorbTraits = (target: SubjectTraits, source: SubjectTraits): void => {
   for (const photo of source.photos) target.photos.add(photo);
   for (const species of source.species) target.species.add(species);
+};
+
+export const dominantSpecies = (sightings: readonly { species?: PetSpecies | undefined }[]): PetSpecies | null => {
+  let dominant: { species: PetSpecies; count: number } | null = null;
+  for (const species of PET_SPECIES) {
+    const count = sightings.filter((sighting) => sighting.species === species).length;
+    if (count > (dominant?.count ?? 0)) dominant = { species, count };
+  }
+  return dominant?.species ?? null;
+};
+
+export const animalTraitsByPerson = (observations: readonly FaceObservationSummary[]): Map<string, SubjectTraits> => {
+  const sightings = new Map<string, FaceObservationSummary[]>();
+  for (const observation of observations) {
+    if (observation.personId === null) continue;
+    const known = sightings.get(observation.personId);
+    if (known === undefined) sightings.set(observation.personId, [observation]);
+    else known.push(observation);
+  }
+  return new Map([...sightings].map(([personId, members]) => {
+    const species = dominantSpecies(members);
+    return [personId, {
+      photos: new Set(members.filter((member) => member.media === 'photo').map((member) => member.fingerprint)),
+      species: new Set(species === null ? [] : [species]),
+    }];
+  }));
 };
 
 export interface IdentityCandidate extends SubjectSighting {

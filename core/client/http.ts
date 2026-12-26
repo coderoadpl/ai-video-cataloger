@@ -1038,6 +1038,35 @@ export const createApiClient = (options: ApiClientOptions) => ({
       signal,
     );
   },
+  petArtifactsStatus: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.petArtifactsStatus.method, API_ROUTES.petArtifactsStatus.path, API_ROUTES.petArtifactsStatus.output, undefined, signal),
+  installPetArtifacts: (input: z.input<typeof API_ROUTES.petArtifactsInstall.input>, signal?: AbortSignal) => {
+    const parsed = parseInput(API_ROUTES.petArtifactsInstall.input, input);
+    if (!parsed.ok) return Promise.resolve(err(parsed.error));
+    return request(options, API_ROUTES.petArtifactsInstall.method, API_ROUTES.petArtifactsInstall.path, API_ROUTES.petArtifactsInstall.output, parsed.value, signal);
+  },
+  removePetArtifacts: (input: z.input<typeof API_ROUTES.petArtifactsRemove.input>, signal?: AbortSignal) => {
+    const parsed = parseInput(API_ROUTES.petArtifactsRemove.input, input);
+    if (!parsed.ok) return Promise.resolve(err(parsed.error));
+    return request(options, API_ROUTES.petArtifactsRemove.method, API_ROUTES.petArtifactsRemove.path, API_ROUTES.petArtifactsRemove.output, parsed.value, signal);
+  },
+  petsStatus: (signal?: AbortSignal) =>
+    request(options, API_ROUTES.petsStatus.method, API_ROUTES.petsStatus.path, API_ROUTES.petsStatus.output, undefined, signal),
+  petsIndex: (input: z.input<typeof API_ROUTES.petsIndex.input>, signal?: AbortSignal) => {
+    const parsed = parseInput(API_ROUTES.petsIndex.input, input);
+    if (!parsed.ok) return Promise.resolve(err(parsed.error));
+    return request(options, API_ROUTES.petsIndex.method, API_ROUTES.petsIndex.path, API_ROUTES.petsIndex.output, parsed.value, signal);
+  },
+  petsRecluster: (input: z.input<typeof API_ROUTES.petsRecluster.input>, signal?: AbortSignal) => {
+    const parsed = parseInput(API_ROUTES.petsRecluster.input, input);
+    if (!parsed.ok) return Promise.resolve(err(parsed.error));
+    return request(options, API_ROUTES.petsRecluster.method, API_ROUTES.petsRecluster.path, API_ROUTES.petsRecluster.output, parsed.value, signal);
+  },
+  petsPurge: (input: z.input<typeof API_ROUTES.petsPurge.input>, signal?: AbortSignal) => {
+    const parsed = parseInput(API_ROUTES.petsPurge.input, input);
+    if (!parsed.ok) return Promise.resolve(err(parsed.error));
+    return request(options, API_ROUTES.petsPurge.method, API_ROUTES.petsPurge.path, API_ROUTES.petsPurge.output, parsed.value, signal);
+  },
   facesIndex: (input: z.input<typeof API_ROUTES.facesIndex.input>, signal?: AbortSignal) => {
     const parsed = parseInput(API_ROUTES.facesIndex.input, input);
     if (!parsed.ok) return Promise.resolve(err(parsed.error));
@@ -1053,7 +1082,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
   facesPairs: (input: z.input<typeof API_ROUTES.facesPairs.input> = {}, signal?: AbortSignal) => {
     const parsed = parseInput(API_ROUTES.facesPairs.input, input);
     if (!parsed.ok) return Promise.resolve(err(parsed.error));
-    return request(options, API_ROUTES.facesPairs.method, queryPath(API_ROUTES.facesPairs.path, [['limit', String(parsed.value.limit)]]), API_ROUTES.facesPairs.output, undefined, signal);
+    return request(options, API_ROUTES.facesPairs.method, queryPath(API_ROUTES.facesPairs.path, [['limit', String(parsed.value.limit)], ['kind', parsed.value.kind]]), API_ROUTES.facesPairs.output, undefined, signal);
   },
   facesPairsDecide: (input: z.input<typeof API_ROUTES.facesPairsDecide.input>, signal?: AbortSignal) => {
     const parsed = parseInput(API_ROUTES.facesPairsDecide.input, input);
@@ -1070,15 +1099,18 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (!parsed.ok) return Promise.resolve(err(parsed.error));
     return request(options, API_ROUTES.facesPairsImport.method, API_ROUTES.facesPairsImport.path, API_ROUTES.facesPairsImport.output, parsed.value, signal);
   },
-  facesPeople: (signal?: AbortSignal) =>
-    request(
+  facesPeople: (input: z.input<typeof API_ROUTES.facesPeople.input>, signal?: AbortSignal) => {
+    const parsed = parseInput(API_ROUTES.facesPeople.input, input);
+    if (!parsed.ok) return Promise.resolve(err(parsed.error));
+    return request(
       options,
       API_ROUTES.facesPeople.method,
-      API_ROUTES.facesPeople.path,
+      queryPath(API_ROUTES.facesPeople.path, [['kind', parsed.value.kind]]),
       facesPeopleOutputSchema,
       undefined,
       signal,
-    ),
+    );
+  },
   facesName: (input: z.input<typeof API_ROUTES.facesName.input>, signal?: AbortSignal) => {
     const parsed = parseInput(API_ROUTES.facesName.input, input);
     if (!parsed.ok) return Promise.resolve(err(parsed.error));

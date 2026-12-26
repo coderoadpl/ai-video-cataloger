@@ -37,8 +37,9 @@ import type { ProcessConfigIdentity, ProcessDeps, ProcessPipelineInput } from '.
 import { analyzedCanonicalIsReachable } from './canonical-reachability.js';
 import { reconcileFolderPresence, resolveFolderIntoIndex } from './catalog-index.js';
 import { exportFolderSnapshot } from './catalog-snapshot.js';
-import { faceArtifactsInstalled, facesEnabled, runFacesIndexPass, type FacesIndexDeps } from './faces.js';
+import { faceArtifactsInstalled, facesEnabled, runFacesIndexPass } from './faces.js';
 import { isReadOnlyWriteError, readFolderMarker } from './folder-identity.js';
+import { petArtifactsInstalled, petsEnabled, runPetsIndexPass } from './pets.js';
 import { processConfigIdentity, processVideoPipeline, resolveProcessOptions } from './process.js';
 import {
   awaitBatchResults,
@@ -51,6 +52,7 @@ import { geminiMonthlyBudget, monthlyBudgetExceeded } from './budget.js';
 import { resolveConfigValues } from './config-resolution.js';
 import { scanFolder, type ScanVideo } from './scan.js';
 import { isSupportedVideoExtension, shouldSkipDirectory } from './shared.js';
+import type { SubjectIndexOutput } from './subject-index.js';
 
 const maxRetries = 2;
 const maxConsecutiveFailures = 5;
@@ -99,6 +101,7 @@ export interface ProcessDriveInput {
   geminiBatch?: boolean | undefined;
   geminiBatchExplicit?: boolean | undefined;
   skipFaces?: boolean | undefined;
+  skipPets?: boolean | undefined;
 }
 
 export type DriveRunFacesSkipReason =
@@ -108,17 +111,24 @@ export type DriveRunFacesSkipReason =
   | 'cancelled'
   | 'failed';
 
-export interface DriveRunFacesSummary {
+interface DriveRunSubjectSummary {
   ran: boolean;
   skippedReason: DriveRunFacesSkipReason | null;
   filesIndexed: number;
   observationsAdded: number;
   rejectedLowQuality: number;
-  peopleCreated: number;
   filesFailed: number;
   failureCodes: { code: AppError['code']; count: number }[];
   aborted: boolean;
   error: { code: AppError['code']; message: string } | null;
+}
+
+export interface DriveRunFacesSummary extends DriveRunSubjectSummary {
+  peopleCreated: number;
+}
+
+export interface DriveRunPetsSummary extends DriveRunSubjectSummary {
+  petsCreated: number;
 }
 
 export interface DriveRunSummary {
@@ -140,6 +150,7 @@ export interface DriveRunSummary {
     estimatedCostUsd: number;
   } | undefined;
   faces?: DriveRunFacesSummary | undefined;
+  pets?: DriveRunPetsSummary | undefined;
   snapshotSkipped: number;
   elapsedMs: number;
   failures: DriveRunFailure[];
@@ -192,6 +203,7 @@ interface MutableRunState {
   failures: DriveRunFailure[];
   startedMs: number;
   faces: DriveRunFacesSummary | null;
+  pets: DriveRunPetsSummary | null;
 }
 
 export const discoverCatalogFolders = async (
@@ -276,6 +288,7 @@ export const processDrive = async (
     failures: [...discovery.value.failures],
     startedMs: started.getTime(),
     faces: null,
+    pets: null,
   };
   const plan = batchPlan.value === null || adopted?.batch == null
     ? batchPlan.value
@@ -515,6 +528,8 @@ export const processDrive = async (
 
   const faces = await runDriveFacesPass(deps, state, input, globalCatalog, progress);
   if (!faces.ok) return faces;
+  const pets = await runDrivePetsPass(deps, state, input, globalCatalog, progress);
+  if (!pets.ok) return pets;
 
   state.run.finishedAt = now().toISOString();
   const persisted = await persistRun(deps, state, now);
@@ -901,6 +916,54 @@ const refreshFolderSnapshot = async (
   });
 };
 
+interface DriveSubjectPass {
+  skippedStep: 'faces_pass_skipped' | 'pets_pass_skipped';
+  waitingStep: 'faces_waiting' | 'pets_waiting';
+  skipRequested: boolean;
+  index: (() => Promise<Result<SubjectIndexOutput, AppError>>) | null;
+  installed: () => Promise<Result<boolean, AppError>>;
+  record: (summary: DriveRunSubjectSummary, created: number) => void;
+}
+
+const runDriveSubjectPass = async (
+  deps: ProcessDeps,
+  pass: DriveSubjectPass,
+  root: string,
+  progress: JobExecutionContext | undefined,
+): Promise<Result<void, AppError>> => {
+  const skip = (reason: DriveRunFacesSkipReason, error: AppError | null = null): Promise<Result<void, AppError>> =>
+    skipSubjectPass(pass, progress, root, reason, error);
+  if (pass.skipRequested) return skip('flag');
+  if (pass.index === null) return skip('unavailable');
+  if (isProgressAborted(progress)) return skip('cancelled');
+
+  const installed = await pass.installed();
+  if (!installed.ok) return skip('failed', installed.error);
+  if (!installed.value) return skip('artifacts_missing');
+
+  const release = await claimFacesWrite(deps, progress, pass.waitingStep);
+  if (!release.ok) return skip(isProgressAborted(progress) ? 'cancelled' : 'failed', release.error);
+  try {
+    const indexed = await pass.index();
+    if (!indexed.ok) return await skip(isProgressAborted(progress) ? 'cancelled' : 'failed', indexed.error);
+    const { value } = indexed;
+    pass.record({
+      ran: true,
+      skippedReason: null,
+      filesIndexed: value.filesIndexed,
+      observationsAdded: value.observationsAdded,
+      rejectedLowQuality: value.rejectedLowQuality + value.photo.rejectedLowQuality,
+      filesFailed: value.filesFailed,
+      failureCodes: aggregateFailureCodes(value.failures),
+      aborted: value.aborted,
+      error: null,
+    }, value.created);
+    return ok(undefined);
+  } finally {
+    release.value();
+  }
+};
+
 const runDriveFacesPass = async (
   deps: ProcessDeps,
   state: MutableRunState,
@@ -908,64 +971,57 @@ const runDriveFacesPass = async (
   globalCatalog: GlobalCatalogStore,
   progress: JobExecutionContext | undefined,
 ): Promise<Result<void, AppError>> => {
-  const root = state.run.root;
+  const { root } = state.run;
+  const { downloads, faceEngine } = deps;
   const enabled = await facesEnabled(deps, root);
   if (!enabled.ok) return enabled;
   if (!enabled.value) return ok(undefined);
+  return runDriveSubjectPass(deps, {
+    skippedStep: 'faces_pass_skipped',
+    waitingStep: 'faces_waiting',
+    skipRequested: input.skipFaces === true,
+    installed: () => downloads === undefined ? Promise.resolve(ok(false)) : faceArtifactsInstalled(downloads),
+    index: faceEngine === undefined || downloads === undefined ? null : async () => {
+      const indexed = await runFacesIndexPass({ config: deps.config, downloads, faceEngine, fs: deps.fs, globalCatalog, media: deps.media }, { root }, progress);
+      return indexed.ok ? ok({ ...indexed.value, created: indexed.value.peopleCreated }) : indexed;
+    },
+    record: (summary, peopleCreated) => { state.faces = { ...summary, peopleCreated }; },
+  }, root, progress);
+};
 
-  if (input.skipFaces === true) return skipFacesPass(state, progress, root, 'flag', null);
-  if (deps.faceEngine === undefined || deps.downloads === undefined) {
-    return skipFacesPass(state, progress, root, 'unavailable', null);
-  }
-  if (isProgressAborted(progress)) return skipFacesPass(state, progress, root, 'cancelled', null);
-
-  const artifactsReady = await faceArtifactsInstalled(deps.downloads);
-  if (!artifactsReady.ok) return skipFacesPass(state, progress, root, 'failed', artifactsReady.error);
-  if (!artifactsReady.value) return skipFacesPass(state, progress, root, 'artifacts_missing', null);
-
-  const release = await claimFacesWrite(deps, progress);
-  if (!release.ok) return skipFacesPass(state, progress, root, isProgressAborted(progress) ? 'cancelled' : 'failed', release.error);
-
-  try {
-    const facesDeps: FacesIndexDeps = {
-      config: deps.config,
-      downloads: deps.downloads,
-      faceEngine: deps.faceEngine,
-      fs: deps.fs,
-      globalCatalog,
-      media: deps.media,
-    };
-    const pass = await runFacesIndexPass(facesDeps, { root }, progress);
-    if (!pass.ok) {
-      const reason = isProgressAborted(progress) ? 'cancelled' : 'failed';
-      return skipFacesPass(state, progress, root, reason, pass.error);
-    }
-
-    state.faces = {
-      ran: true,
-      skippedReason: null,
-      filesIndexed: pass.value.filesIndexed,
-      observationsAdded: pass.value.observationsAdded,
-      rejectedLowQuality: pass.value.rejectedLowQuality + pass.value.photo.rejectedLowQuality,
-      peopleCreated: pass.value.peopleCreated,
-      filesFailed: pass.value.filesFailed,
-      failureCodes: aggregateFailureCodes(pass.value.failures),
-      aborted: pass.value.aborted,
-      error: null,
-    };
-    return ok(undefined);
-  } finally {
-    release.value();
-  }
+const runDrivePetsPass = async (
+  deps: ProcessDeps,
+  state: MutableRunState,
+  input: ProcessDriveInput,
+  globalCatalog: GlobalCatalogStore,
+  progress: JobExecutionContext | undefined,
+): Promise<Result<void, AppError>> => {
+  const { root } = state.run;
+  const { downloads, petEngine } = deps;
+  const pass: DriveSubjectPass = {
+    skippedStep: 'pets_pass_skipped',
+    waitingStep: 'pets_waiting',
+    skipRequested: input.skipPets === true,
+    installed: () => downloads === undefined ? Promise.resolve(ok(false)) : petArtifactsInstalled(downloads),
+    index: petEngine === undefined || downloads === undefined ? null : async () => {
+      const indexed = await runPetsIndexPass({ downloads, fs: deps.fs, globalCatalog, jobs: deps.jobs, media: deps.media, petEngine }, { root }, progress);
+      return indexed.ok ? ok({ ...indexed.value, created: indexed.value.petsCreated }) : indexed;
+    },
+    record: (summary, petsCreated) => { state.pets = { ...summary, petsCreated }; },
+  };
+  const enabled = await petsEnabled(deps, root);
+  if (!enabled.ok) return skipSubjectPass(pass, progress, root, 'failed', enabled.error);
+  return enabled.value ? runDriveSubjectPass(deps, pass, root, progress) : ok(undefined);
 };
 
 const claimFacesWrite = async (
   deps: ProcessDeps,
   progress: JobExecutionContext | undefined,
+  waitingStep: DriveSubjectPass['waitingStep'],
 ): Promise<Result<() => void, AppError>> => {
   if (deps.jobs === undefined) return ok(() => undefined);
   return deps.jobs.acquireResource('faces-write', progress?.signal,
-    () => report(progress, 'faces_waiting', { resource: 'faces-write' }));
+    () => report(progress, waitingStep, { resource: 'faces-write' }));
 };
 
 const aggregateFailureCodes = (failures: readonly { code: AppError['code'] }[]): { code: AppError['code']; count: number }[] => {
@@ -976,26 +1032,25 @@ const aggregateFailureCodes = (failures: readonly { code: AppError['code'] }[]):
     .sort((left, right) => right.count - left.count || left.code.localeCompare(right.code));
 };
 
-const skipFacesPass = async (
-  state: MutableRunState,
+const skipSubjectPass = (
+  pass: Pick<DriveSubjectPass, 'record' | 'skippedStep'>,
   progress: JobExecutionContext | undefined,
   root: string,
   reason: DriveRunFacesSkipReason,
   error: AppError | null,
 ): Promise<Result<void, AppError>> => {
-  state.faces = {
+  pass.record({
     ran: false,
     skippedReason: reason,
     filesIndexed: 0,
     observationsAdded: 0,
     rejectedLowQuality: 0,
-    peopleCreated: 0,
     filesFailed: 0,
     failureCodes: [],
     aborted: false,
     error: error === null ? null : { code: error.code, message: error.message },
-  };
-  return report(progress, 'faces_pass_skipped', {
+  }, 0);
+  return report(progress, pass.skippedStep, {
     root,
     reason,
     ...(error === null ? {} : { message: error.message }),
@@ -1324,6 +1379,7 @@ const reportSummary = async (
     filesFailed: summary.filesFailed,
     ...(summary.costEstimate === undefined ? {} : { costEstimate: summary.costEstimate }),
     ...(summary.faces === undefined ? {} : { faces: summary.faces }),
+    ...(summary.pets === undefined ? {} : { pets: summary.pets }),
     snapshotSkipped: summary.snapshotSkipped,
     elapsedMs: summary.elapsedMs,
     failures: summary.failures,
@@ -1357,6 +1413,7 @@ const summaryFromState = (
     },
   }),
   ...(state.faces === null ? {} : { faces: state.faces }),
+  ...(state.pets === null ? {} : { pets: state.pets }),
   snapshotSkipped: state.snapshotSkipped,
   elapsedMs: Math.max(0, now().getTime() - state.startedMs),
   failures: state.failures,

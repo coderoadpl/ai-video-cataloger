@@ -16,6 +16,8 @@ import {
   rebasePath,
   rebasePathByPrefixes,
   normalizeEmbedding,
+  fileArtifactChecksumReason,
+  fileArtifactRemedy,
   ok,
   type AppConfig,
   type AppError,
@@ -1046,7 +1048,7 @@ export class InMemoryDownloads implements ModelDownloadPort {
         sizeBytes: null,
         sha256: null,
         reason: 'File is missing.',
-        remedy: 'Run: ai-video-cataloger models faces install --force',
+        remedy: fileArtifactRemedy(artifact),
       }));
     }
     const sizeBytes = this.fileArtifactSizes.get(artifact.id) ?? artifact.bytes;
@@ -1057,7 +1059,7 @@ export class InMemoryDownloads implements ModelDownloadPort {
         sizeBytes,
         sha256: null,
         reason: `Expected ${String(artifact.bytes)} bytes but found ${String(sizeBytes)}.`,
-        remedy: 'Run: ai-video-cataloger models faces install --force',
+        remedy: fileArtifactRemedy(artifact),
       }));
     }
     const sha256 = this.fileArtifactHashes.get(artifact.id) ?? artifact.sha256;
@@ -1067,8 +1069,8 @@ export class InMemoryDownloads implements ModelDownloadPort {
         valid: false,
         sizeBytes,
         sha256,
-        reason: 'SHA-256 checksum does not match the face model manifest.',
-        remedy: 'Run: ai-video-cataloger models faces install --force',
+        reason: fileArtifactChecksumReason(artifact),
+        remedy: fileArtifactRemedy(artifact),
       }));
     }
     return Promise.resolve(ok({
@@ -1079,6 +1081,10 @@ export class InMemoryDownloads implements ModelDownloadPort {
       reason: null,
       remedy: null,
     }));
+  }
+
+  deleteFileArtifact(artifact: FileArtifact): Promise<Result<{ deleted: boolean }, AppError>> {
+    return Promise.resolve(ok({ deleted: this.downloadedArtifacts.delete(artifact.id) }));
   }
 
   downloadFileArtifact(
@@ -1207,6 +1213,10 @@ export class InMemoryJobs implements JobsPort {
 
   get(jobId: string): Promise<Result<JobRecord | null, AppError>> {
     return Promise.resolve(ok(this.records.get(jobId) ?? null));
+  }
+
+  waitForJob(jobId: string): Promise<Result<JobRecord | null, AppError>> {
+    return this.get(jobId);
   }
 
   list(): Promise<Result<JobRecord[], AppError>> {

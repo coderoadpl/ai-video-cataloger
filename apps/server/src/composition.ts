@@ -20,6 +20,7 @@ import {
 import { ExifrExifAdapter } from '@adapters/exif/index.js';
 import { NodeCliPathAdapter } from '@adapters/cli-path/index.js';
 import { OnnxFaceEngineAdapter } from '@adapters/faces/index.js';
+import { OnnxPetEngineAdapter } from '@adapters/pets/index.js';
 import { FfmpegMediaAdapter } from '@adapters/ffmpeg/index.js';
 import { GeminiNativeAnalyzerAdapter } from '@adapters/gemini/index.js';
 import { GeoNamesPlacesAdapter } from '@adapters/places/index.js';
@@ -80,6 +81,7 @@ import type {
   LocalAiRuntimePort,
   MediaPort,
   ModelDownloadPort,
+  PetEnginePort,
   PhotoMediaPort,
   PhotosStore,
   PlacesPort,
@@ -126,6 +128,7 @@ export interface AppDeps {
   localAi: LocalAiRuntimePort;
   downloads: ModelDownloadPort;
   faceEngine: FaceEnginePort;
+  petEngine: PetEnginePort;
   trash: TrashPort;
   places: PlacesPort;
   jobs: JobsPort;
@@ -300,6 +303,7 @@ export const createDeps = (config: AppConfig = {}, inMemoryDepsFactory?: InMemor
     localAi,
     downloads,
     faceEngine: new OnnxFaceEngineAdapter({ downloads }),
+    petEngine: new OnnxPetEngineAdapter({ downloads }),
     trash,
     places: new GeoNamesPlacesAdapter({ fs: new NodeFileSystemPort({ workingDirectory, homeDirectory }), datasetPath: null }),
     jobs,
@@ -432,8 +436,8 @@ class InvalidatingJobsPort implements JobsPort {
     this.jobs.onSettled(jobId, callback);
   }
 
-  acquireResource(key: string, signal?: AbortSignal | undefined): Promise<Result<() => void, AppError>> {
-    return this.jobs.acquireResource(key, signal);
+  acquireResource(...claim: Parameters<JobsPort['acquireResource']>): ReturnType<JobsPort['acquireResource']> {
+    return this.jobs.acquireResource(...claim);
   }
 }
 

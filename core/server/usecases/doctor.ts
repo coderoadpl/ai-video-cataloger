@@ -20,6 +20,7 @@ import type {
   LocalAiRuntimePort,
   MediaPort,
   FaceEnginePort,
+  PetEnginePort,
   ProvidersPort,
   ProviderTestResult,
   TranscriberPort,
@@ -40,6 +41,7 @@ export interface DoctorDeps {
   readiness: ReadinessCache;
   credentials?: CredentialsStore | undefined;
   faceEngine?: FaceEnginePort | undefined;
+  petEngine?: PetEnginePort | undefined;
   cliPath?: CliPathPort | undefined;
   version?: string | undefined;
 }
@@ -90,8 +92,10 @@ export const runDoctor = async (deps: DoctorDeps): Promise<Result<DoctorOutput, 
   if (!staleCli.ok) return staleCli;
   const resolvedConfig = await resolveConfigValues(deps.config, deps.fs.resolve(deps.fs.cwd()));
   if (!resolvedConfig.ok) return resolvedConfig;
-  const faceDependency = await optionalFaceDependency(deps, resolvedConfig.value.effective.faces_enabled);
+  const faceDependency = await optionalEngineDependency(deps.faceEngine, resolvedConfig.value.effective.faces_enabled);
   if (!faceDependency.ok) return faceDependency;
+  const petDependency = await optionalEngineDependency(deps.petEngine, resolvedConfig.value.effective.pets_enabled);
+  if (!petDependency.ok) return petDependency;
 
   const dependencies = [
     ...media.value,
@@ -99,6 +103,7 @@ export const runDoctor = async (deps: DoctorDeps): Promise<Result<DoctorOutput, 
     analyzer.value,
     localAiDependency(localAi.value, machine.value),
     ...faceDependency.value,
+    ...petDependency.value,
   ];
   return ok({
     dependencies,
@@ -124,12 +129,12 @@ export const runDoctor = async (deps: DoctorDeps): Promise<Result<DoctorOutput, 
   });
 };
 
-const optionalFaceDependency = async (
-  deps: Pick<DoctorDeps, 'faceEngine'>,
-  facesEnabled: string,
+const optionalEngineDependency = async (
+  engine: Pick<FaceEnginePort | PetEnginePort, 'dependency'> | undefined,
+  enabled: string,
 ): Promise<Result<DependencyStatus[], AppError>> => {
-  if (!isEnabled(facesEnabled) || deps.faceEngine === undefined) return ok([]);
-  const dependency = await deps.faceEngine.dependency();
+  if (!isEnabled(enabled) || engine === undefined) return ok([]);
+  const dependency = await engine.dependency();
   if (!dependency.ok) return dependency;
   if (dependency.value.available) return ok([dependency.value]);
   return ok([{ ...dependency.value, available: true, warning: dependency.value.installHint }]);

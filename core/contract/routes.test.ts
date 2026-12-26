@@ -213,6 +213,9 @@ describe('route schemas', () => {
       'faces_index',
       'faces_recluster',
       'faces_exemplars',
+      'pet_artifact_download',
+      'pets_index',
+      'pets_recluster',
       'materialize',
       'thumbnails',
       'gps_backfill',
@@ -1361,6 +1364,39 @@ describe('route schemas', () => {
     expect(facesIndexOutputSchema.parse(output)).toMatchObject(output);
     const viaUnion = jobResultSchema.parse(output);
     expect(viaUnion).toMatchObject({ filesFailed: 1, failures: output.failures, aborted: false, photo: output.photo });
+  });
+
+  it('keeps the pets block of a drive run summary', () => {
+    const pets = {
+      ran: true, skippedReason: null, filesIndexed: 1, observationsAdded: 6, rejectedLowQuality: 0, petsCreated: 1,
+      filesFailed: 0, failureCodes: [], aborted: false, error: null,
+    };
+    const summary = {
+      runId: 'run-1', root: '/drive', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: null,
+      foldersTotal: 1, foldersDone: 1, filesTotal: 1, filesDone: 1, filesSkipped: 0, filesDuplicateSkipped: 0, filesFailed: 0,
+      snapshotSkipped: 0, elapsedMs: 1, failures: [], pets,
+    };
+
+    expect(jobResultSchema.parse(summary)).toEqual(summary);
+  });
+
+  it('keeps a pets index result whole through jobResultSchema instead of stripping it to another shape', () => {
+    const output = {
+      root: '/videos',
+      foldersMatched: 1,
+      filesInScope: 3,
+      filesScanned: 3,
+      filesIndexed: 2,
+      observationsAdded: 4,
+      rejectedLowQuality: 1,
+      petsCreated: 1,
+      filesFailed: 1,
+      failures: [{ path: '/videos/bad.mp4', fingerprint: 'fp-bad', code: 'processing_error', message: 'boom' }],
+      aborted: false,
+      photo: { inScope: 4, scanned: 3, indexed: 2, observationsAdded: 5, rejectedLowQuality: 0, failed: 1 },
+    };
+
+    expect(jobResultSchema.parse(output)).toEqual(output);
   });
 
   it('round-trips photoScanSummarySchema through jobResultSchema with the media discriminator, and every other member rejects it', () => {

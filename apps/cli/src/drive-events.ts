@@ -14,6 +14,10 @@ export const DRIVE_EVENT_STEPS = [
   'faces_file_failed',
   'faces_done',
   'faces_pass_skipped',
+  'pets_scanning',
+  'pets_file_failed',
+  'pets_done',
+  'pets_pass_skipped',
 ] as const;
 
 export type DriveEventStep = (typeof DRIVE_EVENT_STEPS)[number];

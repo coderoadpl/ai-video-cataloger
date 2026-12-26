@@ -338,7 +338,7 @@ const peopleScenarios = (library: SyntheticLibrary): Scenario[] => {
   const people: Scenario = {
     group: 'People',
     label: 'people list, unchanged library',
-    run: async ({ session }) => (await session.request(API_ROUTES.facesPeople.path)).byteLength,
+    run: async ({ session }) => (await session.request(`${API_ROUTES.facesPeople.path}?kind=face`)).byteLength,
   };
   return [
     people,

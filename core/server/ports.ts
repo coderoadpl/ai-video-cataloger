@@ -24,6 +24,7 @@ import type {
   FaceLandmarks,
   FaceObservation,
   FaceObservationSummary,
+  PetSpecies,
   FileArtifact,
   FileArtifactId,
   GeminiUsageAccounting,
@@ -1170,6 +1171,31 @@ export interface FaceEnginePort {
   dependency(): Promise<Result<DependencyStatus, AppError>>;
 }
 
+export interface PetDetection {
+  bbox: FaceBox;
+  boxPx: number;
+  species: PetSpecies;
+  score: number;
+}
+
+export interface PetEnginePort {
+  load(): Promise<Result<void, AppError>>;
+  detect(frame: FaceFrameInput, signal?: AbortSignal | undefined): Promise<Result<PetDetection[], AppError>>;
+  embed(
+    frame: FaceFrameInput,
+    detection: PetDetection,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<Float32Array, AppError>>;
+  writeCrop(
+    frame: FaceFrameInput,
+    detection: PetDetection,
+    outputPath: string,
+    signal?: AbortSignal | undefined,
+  ): Promise<Result<void, AppError>>;
+  dispose(): Promise<Result<void, AppError>>;
+  dependency(): Promise<Result<DependencyStatus, AppError>>;
+}
+
 export interface CliPathPort {
   commandName: string;
   ownedInstallPaths: readonly string[];
@@ -1474,6 +1500,7 @@ export interface ModelDownloadPort {
     artifact: FileArtifact,
     options: { force: boolean; onProgress?: (progress: FileArtifactDownloadProgress) => void; signal?: AbortSignal | undefined },
   ): Promise<Result<{ artifactId: FileArtifactId; path: string; downloaded: boolean; skipped: boolean; sizeBytes?: number }, AppError>>;
+  deleteFileArtifact(artifact: FileArtifact): Promise<Result<{ deleted: boolean }, AppError>>;
 }
 
 export interface FileArtifactStatus {
@@ -1496,6 +1523,9 @@ export type JobKind =
   | 'faces_index'
   | 'faces_recluster'
   | 'faces_exemplars'
+  | 'pet_artifact_download'
+  | 'pets_index'
+  | 'pets_recluster'
   | 'materialize'
   | 'thumbnails'
   | 'gps_backfill'
@@ -1510,6 +1540,7 @@ export type JobKind =
   | 'restore';
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export const JOB_CANCELLED_ERROR_MESSAGE = 'Job cancelled';
+export const PET_ARTIFACTS_RESOURCE = 'pet-artifacts';
 export type ProcessJobStep =
   | 'run-started'
   | 'folder-started'
@@ -1531,6 +1562,14 @@ export type ProcessJobStep =
   | 'faces_done'
   | 'faces_pass_skipped'
   | 'faces_waiting'
+  | 'pets_scanning'
+  | 'pets_extracting_frames'
+  | 'pets_detecting'
+  | 'pets_file_failed'
+  | 'pets_clustering'
+  | 'pets_done'
+  | 'pets_pass_skipped'
+  | 'pets_waiting'
   | 'artifact_reused'
   | 'catalog_index_skipped'
   | 'catalog_snapshot_skipped'
@@ -1573,6 +1612,11 @@ export type ProcessJobStep =
   | 'photo-faces-file-failed'
   | 'photo-faces-summary'
   | 'photo-faces-skipped'
+  | 'photo-pets-scanning'
+  | 'photo-pets-detecting'
+  | 'photo-pets-file-failed'
+  | 'photo-pets-summary'
+  | 'photo-pets-skipped'
   | 'photo-import-libra-scanning'
   | 'photo-import-libra-summary'
   | 'library-trash-preflight'
