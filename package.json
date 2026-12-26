@@ -44,6 +44,7 @@
     "test:e2e:people": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=people",
     "test:e2e:people-media": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=people-media",
     "test:e2e:people-pairs": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=people-pairs",
+    "test:e2e:pets": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=pets",
     "test:e2e:library": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=library",
     "test:e2e:library-hide-trash": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=library-hide-trash",
     "test:e2e:map": "pnpm run electron:build && playwright test --config test/e2e/playwright.config.ts --project=map",

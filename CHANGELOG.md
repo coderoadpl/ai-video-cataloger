@@ -34,6 +34,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - The Model Manager lists the face and pet model packs with their state (installed, not installed or damaged), size and licence, installs them with progress, and removes the pet pack after a confirmation. A download that is already running is picked up when the window is opened again.
 - The People tab has a "People | Pets" switch with a count on each side, shown while pet recognition is on or any pet is stored, and it remembers the chosen side. Pets have the same cards, menu, merging and pair review ("Same pet?", keys 1, 2, 3 and Backspace) as people, plus the species. "Index pets" and "Regroup" run from the header with progress; regrouping asks first when a name could be lost. With faces off and pets on or stored, the tab opens on Pets.
 - The Collection has a separate Pets filter next to People once any pet is stored, photo and video details list pets under their own heading, and clicking a pet there or on its card shows its photos and videos.
+- `pnpm run test:e2e:pets` drives the Pets side of the app through real clicks over seeded pets and is part of the pre-release e2e run.
 
 ### Changed
 
