@@ -600,6 +600,13 @@ const SubjectView = ({
           )}
           testId="people-no-models-state"
         />
+      ) : kind === 'pet' && !hasCachedPeople && people.activeJobLabel !== null ? (
+        <EmptyState
+          title={dictionary.pets.lookingTitle}
+          body={dictionary.pets.lookingBody}
+          action={null}
+          testId="people-indexing-state"
+        />
       ) : kind === 'pet' && !hasCachedPeople && people.filesProcessed > 0 ? (
         <EmptyState
           title={dictionary.pets.nothingFoundTitle}
@@ -765,6 +772,7 @@ const SubjectView = ({
               inputRef={focusOnMount}
               fullWidth
               size="small"
+              sx={{ mt: 1 }}
               label={copy.displayName}
               value={rename?.value ?? ''}
               onChange={(event) => {

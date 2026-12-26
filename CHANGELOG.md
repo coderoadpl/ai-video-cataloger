@@ -45,6 +45,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Fixed
 
+- The label of the name field in the rename dialog of a person is no longer cut off at the top.
 - `drive` reports `faces_waiting` when its faces pass waits for another faces job; the event was lost before it reached the caller.
 - A face indexing pass keeps only the most recent decoded frame in memory instead of every frame it has read, so long passes no longer grow without bound.
 - The native macOS prototype keeps browsing while another process writes to the catalog: new snapshots are copied and checked in the background and bursts of changes are merged, a failed refresh keeps the last version with a notice and a Try Again button, an unreadable `photos.db` leaves the videos available, and ⌘R refreshes without losing the current view. A catalog in an unsupported version, or one that two copies in a row show as damaged, is not copied again until it changes, and the benchmark tool refuses to write to any catalog that is not synthetic.

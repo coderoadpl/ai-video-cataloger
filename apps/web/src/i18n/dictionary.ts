@@ -705,6 +705,8 @@ export interface Dictionary {
     petName: (index: number) => string;
     species: { dog: string; cat: string };
     groupsHint: string;
+    lookingTitle: string;
+    lookingBody: string;
     nothingFoundTitle: string;
     nothingFoundBody: string;
     indexOpenFolder: string;
@@ -1925,6 +1927,8 @@ export const en: Dictionary = {
     petName: (index) => `Pet ${String(index + 1)}`,
     species: { dog: 'Dog', cat: 'Cat' },
     groupsHint: 'One pet often lands in several groups. Start by naming and merging the two or three largest.',
+    lookingTitle: 'Looking for dogs and cats',
+    lookingBody: 'Pets appear here when the work is done.',
     nothingFoundTitle: 'No pets found',
     nothingFoundBody: 'No dog or cat was recognized at least twice in the indexed videos and photos.',
     indexOpenFolder: 'Choose Index pets to look for dogs and cats in the open folder.',
@@ -3277,6 +3281,8 @@ export const pl: Dictionary = {
     petName: (index) => `Zwierzak ${String(index + 1)}`,
     species: { dog: 'Pies', cat: 'Kot' },
     groupsHint: 'Jedno zwierzę często trafia do kilku grup. Zacznij od nazwania i scalenia dwóch lub trzech największych.',
+    lookingTitle: 'Szukamy psów i kotów',
+    lookingBody: 'Zwierzęta pojawią się tutaj po zakończeniu pracy.',
     nothingFoundTitle: 'Nie znaleziono zwierząt',
     nothingFoundBody: 'W zindeksowanych filmach i zdjęciach żaden pies ani kot nie został rozpoznany co najmniej dwa razy.',
     indexOpenFolder: 'Wybierz „Indeksuj zwierzęta”, aby poszukać psów i kotów w otwartym folderze.',
