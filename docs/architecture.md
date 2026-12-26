@@ -1854,6 +1854,12 @@ with the same best-effort rule. A drive run reports `pets_scanning`, `pets_file_
 a photos run reports the `photo-pets-*` steps, and the `skipPets` input of both routes turns
 the pass off for one run. With `pets_enabled` off neither reports anything.
 
+On the command line, `models pets status|install|remove` and
+`pets status|index|recluster|list|name|merge|forget|purge` mirror `models faces` and `faces`
+in arguments, envelopes and exit codes, and `--skip-pets` on `process-drive` and
+`photos process` sets `skipPets`. `pets` commands send `kind=pet` and `faces` commands
+`kind=face`, so neither can change a subject of the other kind.
+
 People payloads keep observation counts because grouping quality is about detected face
 frames, but the Osoby card and person-media panel also need distinct file counts per
 medium so a person seen in many frames of one clip still reads as one video. Media chips
