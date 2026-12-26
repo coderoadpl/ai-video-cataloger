@@ -169,12 +169,12 @@ struct CatalogCompatibilityTests {
 
     init() throws { fixture = try SyntheticHome() }
 
-    @Test(arguments: [18, 20])
+    @Test(arguments: [CatalogSchema.catalogVersion - 1, CatalogSchema.catalogVersion + 1])
     func otherSchemaVersions(_ version: Int) async throws {
         try CatalogWriter(path: fixture.home.catalogDatabase).execute("UPDATE schema_meta SET version = \(version)")
-        let expected: CatalogError = version < 19
-            ? .migrationRequired(database: "catalog.db", found: version, supported: 19)
-            : .snapshotIncompatible(database: "catalog.db", found: version, supported: 19)
+        let expected: CatalogError = version < CatalogSchema.catalogVersion
+            ? .migrationRequired(database: "catalog.db", found: version, supported: CatalogSchema.catalogVersion)
+            : .snapshotIncompatible(database: "catalog.db", found: version, supported: CatalogSchema.catalogVersion)
         await #expect(throws: expected) { _ = try await fixture.library() }
     }
 

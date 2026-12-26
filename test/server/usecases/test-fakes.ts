@@ -4,6 +4,7 @@ import path from 'node:path';
 import { sha256Hex } from '@core/domain/sha256.js';
 import {
   FACE_ENGINE_VERSION,
+  SUBJECT_ENGINE_VERSION,
   updateCentroid,
   type GridThumbnailState,
   GLOBAL_CATALOG_SCHEMA_VERSION,
@@ -37,6 +38,7 @@ import {
   type PhotoExtension,
   type Result,
   type SpendLedgerEntry,
+  type SubjectKind,
   type TimelineIntervalKind,
   type Video,
   type WhisperModelName,
@@ -146,10 +148,13 @@ import type {
   TranscribeInput,
   TranscriptionOutput,
   TranscriberPort,
+  SubjectKindFilter,
 } from '../../../core/server/ports.js';
 import { JOB_CANCELLED_ERROR_MESSAGE, SQLITE_SIDECAR_SUFFIXES } from '../../../core/server/ports.js';
 import { isReadOnlyWriteError } from '../../../core/server/usecases/folder-identity.js';
 import { isNonEmptyFile } from '../../../core/server/usecases/shared.js';
+
+export const matchesKind = (row: { kind: SubjectKind }, kind: SubjectKindFilter): boolean => kind === 'all' || row.kind === kind;
 
 export interface FakeFile {
   content: string | null;
@@ -1306,6 +1311,7 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
   private readonly people = new Map<string, Person>();
   private readonly faceObservations = new Map<string, FaceObservation>();
   readonly faceIndexState = new Map<string, { completedAt: string; engineVersion: number }>();
+  readonly petIndexState = new Map<string, { completedAt: string; engineVersion: number }>();
   readonly driveRuns = new Map<string, DriveRunRecord>();
   deleteFaceObservationsForFileCalls = 0;
 
@@ -1778,6 +1784,19 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok({ totalFiles: [...this.files.values()].filter((file) => (file.hiddenAt ?? null) === null).length, rows }));
   }
 
+  private indexStateFor(kind: SubjectKind): Map<string, { completedAt: string; engineVersion: number }> {
+    return kind === 'pet' ? this.petIndexState : this.faceIndexState;
+  }
+
+  private fallbackIndices(): Map<string, number> {
+    const next: Record<SubjectKind, number> = { face: 0, pet: 0 };
+    return new Map([...this.people.values()].map((person) => {
+      const index = next[person.kind];
+      next[person.kind] += 1;
+      return [person.personId, index];
+    }));
+  }
+
   listLibraryFacets(hiddenPhotoFingerprints: readonly string[] = []): Promise<Result<LibraryFacets, AppError>> {
     const visibleFiles = [...this.files.values()].filter((file) => (file.hiddenAt ?? null) === null);
     const visibleFileByFingerprint = new Map(visibleFiles.map((file) => [file.fingerprint, file]));
@@ -1792,7 +1811,7 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
 
     const hidden = new Set(hiddenPhotoFingerprints);
     const peopleCounts = new Map<string, Set<string>>();
-    const indices = new Map([...this.people.keys()].map((personId, index) => [personId, index]));
+    const indices = this.fallbackIndices();
     for (const observation of this.faceObservations.values()) {
       if (observation.personId === null || hidden.has(observation.fingerprint)) continue;
       if ((this.files.get(observation.fingerprint)?.hiddenAt ?? null) !== null) continue;
@@ -1801,7 +1820,7 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
       peopleCounts.set(observation.personId, fingerprints);
     }
     const people = [...peopleCounts.entries()]
-      .map(([personId, fingerprints]) => ({ personId, displayName: this.people.get(personId)?.displayName ?? null, count: fingerprints.size, fallbackIndex: indices.get(personId) ?? 0 }))
+      .map(([personId, fingerprints]) => ({ personId, kind: this.people.get(personId)?.kind ?? 'face', displayName: this.people.get(personId)?.displayName ?? null, count: fingerprints.size, fallbackIndex: indices.get(personId) ?? 0 }))
       .sort((left, right) => (left.displayName ?? '').localeCompare(right.displayName ?? '') || left.fallbackIndex - right.fallbackIndex);
 
     const placeCounts = new Map<string, { name: string; country: string | null; countryCode: string | null; count: number }>();
@@ -1866,10 +1885,11 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     for (const observation of this.faceObservations.values()) {
       if (observation.fingerprint === fingerprint && observation.personId !== null) personIds.add(observation.personId);
     }
-    const indices = new Map([...this.people.keys()].map((personId, index) => [personId, index]));
+    const indices = this.fallbackIndices();
     const result = [...personIds]
       .map((personId) => ({
         personId,
+        kind: this.people.get(personId)?.kind ?? 'face',
         displayName: this.people.get(personId)?.displayName ?? null,
         fallbackIndex: indices.get(personId) ?? 0,
       }))
@@ -2072,6 +2092,7 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
       this.faceObservations.delete(observation.obsId);
     }
     this.faceIndexState.delete(fingerprint);
+    this.petIndexState.delete(fingerprint);
     this.analyses.delete(fingerprint);
     for (const key of this.variants.keys()) {
       if (key.startsWith(`${fingerprint}\u0000`)) this.variants.delete(key);
@@ -2116,7 +2137,7 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok(runs));
   }
 
-  listFaceIndexCandidates(rootPath: string): Promise<Result<FaceIndexScope, AppError>> {
+  listFaceIndexCandidates(rootPath: string, kind: SubjectKind): Promise<Result<FaceIndexScope, AppError>> {
     const canonicalRoot = canonicalPath(rootPath);
     const matchedFolderIds = new Set(
       [...this.folders.values()]
@@ -2131,8 +2152,8 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
       const analysis = this.analyses.get(file.fingerprint);
       if (analysis === undefined) continue;
       filesInScope += 1;
-      const state = this.faceIndexState.get(file.fingerprint);
-      if (state !== undefined && state.engineVersion >= FACE_ENGINE_VERSION) continue;
+      const state = this.indexStateFor(kind).get(file.fingerprint);
+      if (state !== undefined && state.engineVersion >= SUBJECT_ENGINE_VERSION[kind]) continue;
       candidates.push({ file, analysis, folder, previousEngineVersion: state?.engineVersion ?? null });
     }
     return Promise.resolve(ok({
@@ -2143,18 +2164,18 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     }));
   }
 
-  completeFaceIndex(fingerprint: string, engineVersion: number): Promise<Result<void, AppError>> {
-    this.faceIndexState.set(fingerprint, { completedAt: '2026-01-01T00:00:00.000Z', engineVersion });
+  completeFaceIndex(fingerprint: string, engineVersion: number, kind: SubjectKind): Promise<Result<void, AppError>> {
+    this.indexStateFor(kind).set(fingerprint, { completedAt: '2026-01-01T00:00:00.000Z', engineVersion });
     return Promise.resolve(ok(undefined));
   }
 
-  deleteFaceObservationsForFile(fingerprint: string): Promise<Result<{ cropPaths: string[] }, AppError>> {
-    this.deleteDecisionsAnchoredOnObservations([...this.faceObservations.values()].filter((o) => o.fingerprint === fingerprint).map((o) => o.obsId));
+  deleteFaceObservationsForFile(fingerprint: string, kind: SubjectKindFilter): Promise<Result<{ cropPaths: string[] }, AppError>> {
+    this.deleteDecisionsAnchoredOnObservations([...this.faceObservations.values()].filter((o) => o.fingerprint === fingerprint && matchesKind(o, kind)).map((o) => o.obsId));
     this.deleteFaceObservationsForFileCalls += 1;
     const cropPaths: string[] = [];
     const affectedPersonIds = new Set<string>();
     for (const observation of [...this.faceObservations.values()]) {
-      if (observation.fingerprint !== fingerprint) continue;
+      if (observation.fingerprint !== fingerprint || !matchesKind(observation, kind)) continue;
       if (typeof observation.cropPath === 'string' && observation.cropPath.length > 0) cropPaths.push(observation.cropPath);
       if (observation.personId !== null) affectedPersonIds.add(observation.personId);
       this.faceObservations.delete(observation.obsId);
@@ -2176,12 +2197,12 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok({ cropPaths }));
   }
 
-  listUnassignedFaceObservations(): Promise<Result<FaceObservation[], AppError>> {
-    return Promise.resolve(ok([...this.faceObservations.values()].filter((observation) => observation.personId === null)));
+  listUnassignedFaceObservations(kind: SubjectKind): Promise<Result<FaceObservation[], AppError>> {
+    return Promise.resolve(ok([...this.faceObservations.values()].filter((observation) => observation.kind === kind && observation.personId === null)));
   }
 
-  listPeople(): Promise<Result<Person[], AppError>> {
-    return Promise.resolve(ok([...this.people.values()]));
+  listPeople(kind: SubjectKindFilter): Promise<Result<Person[], AppError>> {
+    return Promise.resolve(ok([...this.people.values()].filter((person) => matchesKind(person, kind))));
   }
 
   getPerson(personId: string): Promise<Result<Person | null, AppError>> {
@@ -2214,8 +2235,8 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok({ personId, displayName, affectedFingerprints: this.fingerprintsForPerson(personId) }));
   }
 
-  listFaceObservations(input: { fingerprint?: string | undefined; personId?: string | undefined } = {}): Promise<Result<FaceObservation[], AppError>> {
-    let rows = [...this.faceObservations.values()];
+  listFaceObservations(input: { kind: SubjectKindFilter; fingerprint?: string | undefined; personId?: string | undefined }): Promise<Result<FaceObservation[], AppError>> {
+    let rows = [...this.faceObservations.values()].filter((observation) => matchesKind(observation, input.kind));
     if (input.fingerprint !== undefined) rows = rows.filter((observation) => observation.fingerprint === input.fingerprint);
     else if (input.personId !== undefined) rows = rows.filter((observation) => observation.personId === input.personId);
     return Promise.resolve(ok(rows));
@@ -2223,12 +2244,21 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
 
   peoplePairDecisions: PeoplePairDecision[] = [];
 
-  listPeoplePairDecisions(): Promise<Result<PeoplePairDecision[], AppError>> {
-    return Promise.resolve(ok([...this.peoplePairDecisions]));
+  listPeoplePairDecisions(kind: SubjectKind): Promise<Result<PeoplePairDecision[], AppError>> {
+    return Promise.resolve(ok(this.peoplePairDecisions.filter((row) => this.decisionKind(row) === kind)));
+  }
+
+  private decisionKind(row: PeoplePairDecision): SubjectKind {
+    return this.faceObservations.get(row.obsAId)?.kind === 'pet' || this.faceObservations.get(row.obsBId)?.kind === 'pet' ? 'pet' : 'face';
   }
 
   recordPeoplePairDecision(input: PeoplePairDecision): Promise<Result<void, AppError>> {
     const row = normalizePeoplePairDecision(input);
+    const kindA = this.faceObservations.get(row.obsAId)?.kind;
+    const kindB = this.faceObservations.get(row.obsBId)?.kind;
+    if (kindA !== undefined && kindB !== undefined && kindA !== kindB) {
+      return Promise.resolve({ ok: false, error: appError('validation', 'A pet and a person cannot be compared') });
+    }
     this.peoplePairDecisions = this.peoplePairDecisions.filter((existing) => existing.obsAId !== row.obsAId || existing.obsBId !== row.obsBId);
     this.peoplePairDecisions.push(row);
     return Promise.resolve(ok(undefined));
@@ -2240,8 +2270,8 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok(undefined));
   }
 
-  latestUserPeoplePairDecision(): Promise<Result<PeoplePairDecision | null, AppError>> {
-    const rows = this.peoplePairDecisions.filter((row) => row.source === 'user').sort((a, b) =>
+  latestUserPeoplePairDecision(kind: SubjectKind): Promise<Result<PeoplePairDecision | null, AppError>> {
+    const rows = this.peoplePairDecisions.filter((row) => row.source === 'user' && this.decisionKind(row) === kind).sort((a, b) =>
       b.decidedAt.localeCompare(a.decidedAt) || a.obsAId.localeCompare(b.obsAId) || a.obsBId.localeCompare(b.obsBId));
     return Promise.resolve(ok(rows[0] ?? null));
   }
@@ -2261,14 +2291,15 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok(new Map([...this.faceObservations.values()].filter((o) => ids.has(o.obsId)).map((o) => [o.obsId, new Float32Array(o.embedding)]))));
   }
 
-  listFaceObservationSummaries(): Promise<Result<FaceObservationSummary[], AppError>> {
-    return Promise.resolve(ok([...this.faceObservations.values()].map((observation) => ({
+  listFaceObservationSummaries(kind: SubjectKindFilter): Promise<Result<FaceObservationSummary[], AppError>> {
+    return Promise.resolve(ok([...this.faceObservations.values()].filter((observation) => matchesKind(observation, kind)).map((observation) => ({
       obsId: observation.obsId,
       fingerprint: observation.fingerprint,
       personId: observation.personId,
       quality: observation.quality,
       cropPath: observation.cropPath,
       media: observation.media,
+      ...(observation.species === undefined || observation.species === null ? {} : { species: observation.species }),
     }))));
   }
 
@@ -2288,6 +2319,7 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     const from = this.people.get(input.fromPersonId);
     const to = this.people.get(input.toPersonId);
     if (from === undefined || to === undefined) return Promise.resolve({ ok: false, error: appError('not_found', 'Person not found') });
+    if (from.kind !== to.kind) return Promise.resolve({ ok: false, error: appError('validation', 'A pet and a person cannot be merged') });
     const moved = [...this.faceObservations.values()].filter((observation) => observation.personId === input.fromPersonId);
     const affectedFingerprints = uniqueFingerprints(moved);
     for (const observation of moved) this.faceObservations.set(observation.obsId, { ...observation, personId: input.toPersonId });
@@ -2327,32 +2359,34 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     return Promise.resolve(ok({ personId, deleted: true, cropPaths, affectedFingerprints }));
   }
 
-  purgeFaces(): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>> {
-    this.peoplePairDecisions = [];
-    const observationRows = [...this.faceObservations.values()];
-    const peopleRows = [...this.people.values()];
+  purgeFaces(kind: SubjectKind): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>> {
+    this.peoplePairDecisions = this.peoplePairDecisions.filter((row) => this.decisionKind(row) !== kind);
+    if (kind === 'pet') this.petIndexState.clear();
+    const observationRows = [...this.faceObservations.values()].filter((observation) => observation.kind === kind);
+    const peopleRows = [...this.people.values()].filter((person) => person.kind === kind);
     const cropPaths = observationRows.map((observation) => observation.cropPath).filter((value): value is string => typeof value === 'string' && value.length > 0);
     for (const cropPath of cropPaths) this.pendingFaceCrops.set(cropPath, null);
-    this.faceObservations.clear();
-    this.people.clear();
+    for (const observation of observationRows) this.faceObservations.delete(observation.obsId);
+    for (const person of peopleRows) this.people.delete(person.personId);
     return Promise.resolve(ok({ peopleDeleted: peopleRows.length, observationsDeleted: observationRows.length, cropPaths: [...this.pendingFaceCrops.keys()] }));
   }
 
-  faceStatus(): Promise<Result<FaceStatusCounts, AppError>> {
-    const observationRows = [...this.faceObservations.values()];
+  faceStatus(kind: SubjectKind): Promise<Result<FaceStatusCounts, AppError>> {
+    const observationRows = [...this.faceObservations.values()].filter((observation) => observation.kind === kind);
     return Promise.resolve(ok({
-      people: this.people.size,
+      people: [...this.people.values()].filter((person) => person.kind === kind).length,
       observations: observationRows.length,
       assignedObservations: observationRows.filter((observation) => observation.personId !== null).length,
       unassignedObservations: observationRows.filter((observation) => observation.personId === null).length,
       filesIndexed: new Set(observationRows.map((observation) => observation.fingerprint)).size,
       videosIndexed: new Set(observationRows.filter((observation) => observation.media === 'video').map((observation) => observation.fingerprint)).size,
       photosWithFaces: new Set(observationRows.filter((observation) => observation.media === 'photo').map((observation) => observation.fingerprint)).size,
-      staleVersionFiles: [...this.faceIndexState.values()].filter((state) => state.engineVersion < FACE_ENGINE_VERSION).length,
+      staleVersionFiles: [...this.indexStateFor(kind).values()].filter((state) => state.engineVersion < SUBJECT_ENGINE_VERSION[kind]).length,
     }));
   }
 
   replaceFaceClustering(input: {
+    kind: SubjectKind;
     people: readonly Person[];
     assignments: readonly { obsId: string; personId: string | null }[];
   }): Promise<Result<{
@@ -2361,14 +2395,15 @@ export class InMemoryGlobalCatalogStore implements GlobalCatalogStore {
     observationsReassigned: number;
     affectedFingerprints: string[];
   }, AppError>> {
-    const personsDeleted = this.people.size;
-    this.people.clear();
+    const replaced = [...this.people.values()].filter((person) => person.kind === input.kind);
+    const personsDeleted = replaced.length;
+    for (const person of replaced) this.people.delete(person.personId);
     for (const person of input.people) this.people.set(person.personId, person);
     let observationsReassigned = 0;
     const affected = new Set<string>();
     for (const assignment of input.assignments) {
       const existing = this.faceObservations.get(assignment.obsId);
-      if (existing === undefined) continue;
+      if (existing === undefined || existing.kind !== input.kind) continue;
       if (existing.personId !== assignment.personId) {
         observationsReassigned += 1;
         affected.add(existing.fingerprint);
@@ -2458,8 +2493,9 @@ const uniqueFingerprints = (rows: readonly FaceObservation[]): string[] =>
   [...new Set(rows.map((row) => row.fingerprint))];
 
 const fakeCentroid = (embeddings: readonly (readonly number[])[]): number[] => {
-  if (embeddings.length === 0) return Array.from({ length: 128 }, () => 0);
-  const totals = Array.from({ length: 128 }, () => 0);
+  const dimension = embeddings[0]?.length ?? 128;
+  if (embeddings.length === 0) return Array.from({ length: dimension }, () => 0);
+  const totals = Array.from({ length: dimension }, () => 0);
   for (const embedding of embeddings) {
     embedding.forEach((value, index) => {
       const current = totals[index];
@@ -2512,6 +2548,7 @@ export class InMemoryPhotosStore implements PhotosStore {
   readonly analysisErrors = new Map<string, RecordPhotoAnalysisFailureInput>();
   readonly photoTagAliases = new Map<string, string>();
   readonly faceIndexState = new Map<string, number>();
+  readonly petIndexState = new Map<string, number>();
   persistCount = 0;
   checkpointCount = 0;
 
@@ -2594,6 +2631,7 @@ export class InMemoryPhotosStore implements PhotosStore {
   deletePhoto(fingerprint: string): Promise<Result<void, AppError>> {
     this.photoRows.delete(fingerprint);
     this.faceIndexState.delete(fingerprint);
+    this.petIndexState.delete(fingerprint);
     for (const key of [...this.sightings.keys()]) {
       if (key.startsWith(`${fingerprint} `)) this.sightings.delete(key);
     }
@@ -3139,7 +3177,11 @@ export class InMemoryPhotosStore implements PhotosStore {
     return Promise.resolve(ok(undefined));
   }
 
-  listPhotoFaceIndexCandidates(root: string):
+  private photoIndexStateFor(kind: SubjectKind): Map<string, number> {
+    return kind === 'pet' ? this.petIndexState : this.faceIndexState;
+  }
+
+  listPhotoFaceIndexCandidates(root: string, kind: SubjectKind):
   Promise<Result<{ inScope: number; candidates: PhotoFaceIndexCandidate[] }, AppError>> {
     const canonicalRoot = canonicalPath(root);
     const inScope = [...this.photoRows.values()]
@@ -3150,24 +3192,29 @@ export class InMemoryPhotosStore implements PhotosStore {
       .map((photo) => ({
         fingerprint: photo.fingerprint,
         currentPath: photo.currentPath,
-        previousEngineVersion: this.faceIndexState.get(photo.fingerprint) ?? null,
+        previousEngineVersion: this.photoIndexStateFor(kind).get(photo.fingerprint) ?? null,
       }))
-      .filter((candidate) => candidate.previousEngineVersion === null || candidate.previousEngineVersion < FACE_ENGINE_VERSION)
+      .filter((candidate) => candidate.previousEngineVersion === null || candidate.previousEngineVersion < SUBJECT_ENGINE_VERSION[kind])
       .sort((left, right) => left.fingerprint.localeCompare(right.fingerprint));
     return Promise.resolve(ok({ inScope: inScope.length, candidates }));
   }
 
-  completePhotoFaceIndex(fingerprint: string, engineVersion: number): Promise<Result<void, AppError>> {
-    this.faceIndexState.set(fingerprint, engineVersion);
+  completePhotoFaceIndex(fingerprint: string, engineVersion: number, kind: SubjectKind): Promise<Result<void, AppError>> {
+    this.photoIndexStateFor(kind).set(fingerprint, engineVersion);
     return Promise.resolve(ok(undefined));
   }
 
-  countStalePhotoFaceIndexFiles(engineVersion: number): Promise<Result<number, AppError>> {
-    return Promise.resolve(ok([...this.faceIndexState.values()].filter((version) => version < engineVersion).length));
+  countStalePhotoFaceIndexFiles(engineVersion: number, kind: SubjectKind): Promise<Result<number, AppError>> {
+    return Promise.resolve(ok([...this.photoIndexStateFor(kind).values()].filter((version) => version < engineVersion).length));
   }
 
-  countPhotoFaceIndexFiles(): Promise<Result<number, AppError>> {
-    return Promise.resolve(ok(this.faceIndexState.size));
+  countPhotoFaceIndexFiles(kind: SubjectKind): Promise<Result<number, AppError>> {
+    return Promise.resolve(ok(this.photoIndexStateFor(kind).size));
+  }
+
+  clearPhotoFaceIndex(kind: SubjectKind): Promise<Result<void, AppError>> {
+    this.photoIndexStateFor(kind).clear();
+    return Promise.resolve(ok(undefined));
   }
 
   private isPhotoScoped(fingerprint: string, currentPath: string, root: string | null): boolean {

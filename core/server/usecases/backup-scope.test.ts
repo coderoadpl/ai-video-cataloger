@@ -21,6 +21,7 @@ describe('backup scope', () => {
       'config.json',
       'faces/obs/person/crop.jpg',
       'folders/folder-1/config.json',
+      'pets/obs/clip/0-0.jpg',
       'photos.db',
     ]);
     expect(result.value.entries.some((entry) => /credentials|catalog\.lock|\.tmp$/.test(entry.archivePath))).toBe(false);
@@ -56,6 +57,7 @@ const fixtureFileSystem = (): InMemoryFileSystem => {
   fs.addFile('/workspace/.ai-video-cataloger/catalog.lock', { content: '{}' });
   fs.addFile('/workspace/.ai-video-cataloger/faces/obs/person/crop.jpg', { content: 'crop' });
   fs.addFile('/workspace/.ai-video-cataloger/faces/obs/person/write.tmp', { content: 'temp' });
+  fs.addFile('/workspace/.ai-video-cataloger/pets/obs/clip/0-0.jpg', { content: 'crop' });
   fs.addFile('/media/library/.ai-video-cataloger/config.json', { content: '{}' });
   fs.addFile('/media/library/.ai-video-cataloger/credentials.json', { content: '{}' });
   fs.addFile('/workspace/.ai-video-cataloger/photo-artifacts/proxies/photo.jpg', { content: 'proxy' });

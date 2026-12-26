@@ -442,9 +442,9 @@ Processing-config resolution (owner decision 2026-07-17): **explicit CLI
 flag > folder config > home config > built-in default**, per key. The home
 scope holds global defaults (the wizard and `models use` write there when no
 folder is in play); a folder's own config overrides point-wise, preserving
-per-folder parity — a folder that sets a key always wins. Three app-global keys
-are exempt: `ui_language`, `faces_enabled`, and `gemini_monthly_budget_usd` are
-always resolved home-scoped and ignore folder overrides. The GUI Prerequisites modal reads the
+per-folder parity — a folder that sets a key always wins. Four app-global keys
+are exempt: `ui_language`, `faces_enabled`, `pets_enabled`, and
+`gemini_monthly_budget_usd` are always resolved home-scoped and ignore folder overrides. The GUI Prerequisites modal reads the
 configured-readiness section from `/api/readiness` with the selected folder;
 the doctor contract stays unchanged.
 
@@ -1402,7 +1402,8 @@ the search document and its FTS row, `face_observations` and
 observations is deleted); for a photo, every `photo_paths` sighting and the
 `photos`/`photo_analyses`/`photo_file_tags`/`photo_search_documents`/
 `photo_face_index_state` rows **plus** that photo's `face_observations` rows in
-`catalog.db`, since the identity pool is shared (ADR-0016); the per-observation
+`catalog.db`, since the identity pool is shared (ADR-0016), of both kinds and with
+the pet index state of either medium (ADR-0024); the per-observation
 crop directory, the photo proxy/thumb/grid-thumb/variant artifacts, and — under
 the video artifact root, which is the folder's own `.ai-video-cataloger/` when
 writable and `~/.ai-video-cataloger/read-only-folders/{folderId}/` otherwise —
@@ -1816,6 +1817,18 @@ applies them once per index run, over that run's unassigned pool in a stable ord
 observation set groups the same way whatever order the files were walked in; it stays
 cheap to be wrong on precisely because the rebuild exists. ADR-0018, D11 and D12 for the
 constraints and for name carrying, D13 and D14 for the run phase.
+
+The identity pool holds two **kinds** of subject, `face` and `pet` (dogs and cats), in the
+same `people` and `face_observations` tables. Kind is a wall, not a label: the embedding
+dimension is fixed per kind (128 and 384), vectors of different kinds are never compared,
+and every store operation that clusters, rebuilds, purges or lists pair decisions takes a
+required `kind`, so no pet operation can re-mint, rename or delete a human identity.
+Clustering thresholds form a profile per kind, with the face profile as the default. For
+pets the rebuild and the incremental path both derive two extra cannot-link rules from the
+observations themselves: two detections on one photo are two animals, and a dog is never a
+cat. Index progress lives in `pet_index_state` (`catalog.db`, since **V20**) and
+`photo_pet_index_state` (`photos.db`, since **v8**), apart from the face state.
+[ADR-0024](decisions/0024-local-pet-recognition.md).
 
 People payloads keep observation counts because grouping quality is about detected face
 frames, but the Osoby card and person-media panel also need distinct file counts per

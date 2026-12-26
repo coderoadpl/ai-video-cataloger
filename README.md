@@ -502,9 +502,9 @@ pnpm run smoke
 ```
 
 `AVC_GATE_TIMEOUT_FACTOR` (default `1`) multiplies every vitest test/hook
-timeout and every CLI-suite spawn timeout at once, for the case where the gates
-share the machine with other heavy work; a non-numeric or non-positive value
-falls back to `1`. It buys headroom on a loaded machine — it never excuses a red
+timeout, every Testing Library async wait and every CLI-suite spawn timeout at
+once, for the case where the gates share the machine with other heavy work; a
+non-numeric or non-positive value falls back to `1`. It buys headroom on a loaded machine — it never excuses a red
 gate, which stays a P1 under the flake doctrine.
 
 CI runs on GitHub-hosted runners: `check` and `smoke` on `macos-15`, `ai-review`

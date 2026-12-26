@@ -174,7 +174,7 @@ struct VideoQueries {
         try reader.query(
             """
             WITH ordered_people AS (
-              SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+              SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people WHERE kind = 'face'
             )
             SELECT DISTINCT p.person_id, p.display_name, p.fallback_index
             FROM face_observations o JOIN ordered_people p ON p.person_id = o.person_id
@@ -189,7 +189,7 @@ struct VideoQueries {
         try reader.query(
             """
             WITH ordered_people AS (
-              SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+              SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people WHERE kind = 'face'
             ),
             \(Self.hiddenFingerprints),
             visible_faces AS MATERIALIZED (

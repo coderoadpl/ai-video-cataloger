@@ -21,6 +21,8 @@ import {
 
 import type { CatalogSearchFilters } from '@core/server/ports.js';
 
+import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
+
 import { SqliteGlobalCatalogStore, type GlobalCatalogAdapterOptions } from './global-catalog.js';
 import { SqliteClient, openHomeDatabase, openReadOnlyDatabase } from './sqlite-client.js';
 import {
@@ -135,7 +137,7 @@ describe('SqliteGlobalCatalogStore', () => {
       const after = openReadOnlyDatabase(databasePath);
       try {
         expect(after.exec('SELECT * FROM people_pair_decisions')).toEqual([]);
-        expect(after.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[19]]);
+        expect(after.exec('SELECT version FROM schema_meta')[0]?.values).toEqual([[GLOBAL_CATALOG_SCHEMA_VERSION]]);
         expect(snapshotAllTables(after, tables)).toEqual(snapshot);
       } finally { after.close(); }
     }
@@ -150,16 +152,16 @@ describe('SqliteGlobalCatalogStore', () => {
     const row = { obsAId: 'a', obsBId: 'b', personAId: 'pa', personBId: null, decision: 'different' as const, decidedAt: '2026-01-01T00:00:00.000Z', source: 'user' as const };
     expect((await store.recordPeoplePairDecision(row)).ok).toBe(true);
     expect((await store.recordPeoplePairDecision({ ...row, obsAId: 'b', obsBId: 'a', personAId: null, personBId: 'pa', decision: 'skip' })).ok).toBe(true);
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([{ ...row, decision: 'skip' }]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([{ ...row, decision: 'skip' }]));
     await store.recordPeoplePairDecision({ ...row, obsAId: 'c', obsBId: 'd', source: 'import', decidedAt: '2026-02-01T00:00:00.000Z' });
-    expect(await store.latestUserPeoplePairDecision()).toEqual(ok({ ...row, decision: 'skip' }));
+    expect(await store.latestUserPeoplePairDecision('face')).toEqual(ok({ ...row, decision: 'skip' }));
     await store.deletePeoplePairDecisionsForObservations(['b']);
-    expect(await store.latestUserPeoplePairDecision()).toEqual(ok(null));
+    expect(await store.latestUserPeoplePairDecision('face')).toEqual(ok(null));
     await store.deletePeoplePairDecisionsForObservations(['c']);
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([]));
     await store.recordPeoplePairDecision(row);
     await store.deletePeoplePairDecision('b', 'a');
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([]));
     await store.dispose();
   });
 
@@ -170,8 +172,8 @@ describe('SqliteGlobalCatalogStore', () => {
     for (const obsId of ['a', 'b']) await store.upsertFaceObservation({ obsId, fingerprint: obsId, kind: 'face', media: 'video', frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding, quality: 0.9, personId: 'old', cropPath: null });
     const decision = { obsAId: 'a', obsBId: 'b', personAId: 'old', personBId: 'old', decision: 'different' as const, source: 'user' as const, decidedAt: '2026-01-01T00:00:00.000Z' };
     await store.recordPeoplePairDecision(decision);
-    await store.replaceFaceClustering({ people: [{ personId: 'new', displayName: null, kind: 'face', createdAt: decision.decidedAt, centroid: embedding, exemplarCount: 1 }], assignments: [{ obsId: 'a', personId: 'new' }, { obsId: 'b', personId: null }] });
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([{ ...decision, personAId: 'new', personBId: null }]));
+    await store.replaceFaceClustering({ kind: 'face', people: [{ personId: 'new', displayName: null, kind: 'face', createdAt: decision.decidedAt, centroid: embedding, exemplarCount: 1 }], assignments: [{ obsId: 'a', personId: 'new' }, { obsId: 'b', personId: null }] });
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([{ ...decision, personAId: 'new', personBId: null }]));
     await store.dispose();
   });
 
@@ -189,11 +191,11 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.recordPeoplePairDecision(row);
     await store.recordPeoplePairDecision(unrelated);
     if (action === 'forget-person') await store.forgetPerson('a');
-    if (action === 'delete-photo') await store.deleteFaceObservationsForFile('a');
+    if (action === 'delete-photo') await store.deleteFaceObservationsForFile('a', 'face');
     if (action === 'forget-video') await store.forgetEntry('a');
-    if (action === 'purge') await store.purgeFaces();
+    if (action === 'purge') await store.purgeFaces('face');
     if (action === 'hide') await store.setHidden(['a'], 1);
-    expect(await store.listPeoplePairDecisions()).toEqual(ok(action === 'purge' ? [] : action === 'hide' ? [row, unrelated] : [unrelated]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok(action === 'purge' ? [] : action === 'hide' ? [row, unrelated] : [unrelated]));
     await store.dispose();
   });
 
@@ -208,7 +210,7 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.recordPeoplePairDecision({ ...row, obsBId: 'o-c', personBId: 'c' });
     await store.recordPeoplePairDecision({ ...row, obsAId: 'old-mixed-a', obsBId: 'old-mixed-b', personAId: 'b', personBId: 'b' });
     expect(await store.mergePeople({ fromPersonId: 'a', toPersonId: 'b' })).toMatchObject({ value: { decisionsInvalidated: 1 } });
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([
       { ...row, obsBId: 'o-c', personAId: 'b', personBId: 'c' },
       { ...row, obsAId: 'old-mixed-a', obsBId: 'old-mixed-b', personAId: 'b', personBId: 'b' },
     ]));
@@ -225,9 +227,9 @@ describe('SqliteGlobalCatalogStore', () => {
     }
     await store.recordPeoplePairDecision({ obsAId: 'a', obsBId: 'b', personAId: null, personBId: null, decision: 'different', source: 'user', decidedAt: '2026-01-01T00:00:00.000Z' });
     for (const observation of observations) await store.upsertFaceObservation({ ...observation, personId: observation.obsId });
-    expect(await store.listPeoplePairDecisions()).toMatchObject({ value: [{ personAId: null, personBId: null }] });
+    expect(await store.listPeoplePairDecisions('face')).toMatchObject({ value: [{ personAId: null, personBId: null }] });
     expect(await store.mergePeople({ fromPersonId: 'a', toPersonId: 'b' })).toMatchObject({ value: { decisionsInvalidated: 1 } });
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([]));
     await store.dispose();
   });
 
@@ -241,9 +243,9 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.recordPeoplePairDecision({ obsAId: 'a', obsBId: 'b', personAId: null, personBId: null, decision: 'different', source: 'user', decidedAt: '2026-01-01T00:00:00.000Z' });
     await store.assignFaceObservation('a', 'a');
     await store.assignFaceObservation('b', 'b');
-    expect(await store.listPeoplePairDecisions()).toMatchObject({ value: [{ personAId: 'a', personBId: 'b' }] });
+    expect(await store.listPeoplePairDecisions('face')).toMatchObject({ value: [{ personAId: 'a', personBId: 'b' }] });
     expect(await store.mergePeople({ fromPersonId: 'a', toPersonId: 'b' })).toMatchObject({ value: { decisionsInvalidated: 1 } });
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([]));
     await store.dispose();
   });
 
@@ -251,10 +253,10 @@ describe('SqliteGlobalCatalogStore', () => {
     const store = createStore({ homeDirectory: await tempHome() });
     const embedding = Array.from({ length: 128 }, (_, i) => i === 0 ? 1 : 0);
     for (const id of ['a', 'b']) await store.upsertFaceObservation({ obsId: id, fingerprint: id, personId: id, kind: 'face', media: 'video', frameTsS: 0, bbox: { x: 0, y: 0, width: 100, height: 100 }, embedding, quality: 0.9, cropPath: null });
-    if (change === 'missing') await store.deleteFaceObservationsForFile('a');
+    if (change === 'missing') await store.deleteFaceObservationsForFile('a', 'face');
     else await store.assignFaceObservation('a', null);
     expect(await store.recordPeoplePairDecision({ obsAId: 'a', obsBId: 'b', personAId: 'a', personBId: 'b', decision: 'different', source: 'user', decidedAt: '2026-01-01T00:00:00.000Z' })).toMatchObject({ ok: false, error: { code: 'conflict' } });
-    expect(await store.listPeoplePairDecisions()).toEqual(ok([]));
+    expect(await store.listPeoplePairDecisions('face')).toEqual(ok([]));
     await store.dispose();
   });
 
@@ -313,9 +315,9 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.dispose();
     const reopened = createStore({ homeDirectory: home });
     expect(await reopened.forgetPerson('person-a')).toMatchObject({ ok: true, value: { cropPaths: ['faces/obs/fp-a/crop.jpg'] } });
-    expect(await reopened.purgeFaces()).toMatchObject({ ok: true, value: { cropPaths: ['faces/obs/fp-a/crop.jpg'] } });
+    expect(await reopened.purgeFaces('face')).toMatchObject({ ok: true, value: { cropPaths: ['faces/obs/fp-a/crop.jpg'] } });
     await reopened.completeFaceCropCleanup('faces/obs/fp-a/crop.jpg');
-    expect(await reopened.purgeFaces()).toMatchObject({ ok: true, value: { cropPaths: [] } });
+    expect(await reopened.purgeFaces('face')).toMatchObject({ ok: true, value: { cropPaths: [] } });
     await reopened.dispose();
   });
 
@@ -343,7 +345,7 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.upsertFile(file);
     await store.upsertPerson(personFor('person-a', 1));
     await store.upsertFaceObservation(observationFor('obs-a', file.fingerprint, 'person-a'));
-    expect(await store.replaceFaceClustering({ people: [{ ...personFor('person-a', 1), displayName: null }], assignments: [{ obsId: 'obs-a', personId: 'person-a' }] })).toMatchObject({ ok: true, value: { observationsReassigned: 0, affectedFingerprints: [file.fingerprint] } });
+    expect(await store.replaceFaceClustering({ kind: 'face', people: [{ ...personFor('person-a', 1), displayName: null }], assignments: [{ obsId: 'obs-a', personId: 'person-a' }] })).toMatchObject({ ok: true, value: { observationsReassigned: 0, affectedFingerprints: [file.fingerprint] } });
     await store.flush();
 
     const client = openReadOnlyDatabase(store.databasePath());
@@ -357,7 +359,7 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.upsertFaceObservation(observationFor('obs-a', 'fp-a', null));
 
     const prepare = vi.spyOn(SqliteClient.prototype, 'prepare');
-    expect(await store.faceStatus()).toMatchObject({ ok: true, value: { observations: 1, unassignedObservations: 1 } });
+    expect(await store.faceStatus('face')).toMatchObject({ ok: true, value: { observations: 1, unassignedObservations: 1 } });
     expect(prepare.mock.calls.map(([sql]) => sql).filter((sql) => /select.*(?:embedding|bbox_json).*face_observations/iu.test(sql))).toEqual([]);
     prepare.mockRestore();
     await store.dispose();
@@ -871,7 +873,7 @@ describe('SqliteGlobalCatalogStore', () => {
     await store.upsertFaceObservation(observationFor('obs-2', 'fp-second', 'person-shared'));
     await store.upsertFaceObservation(observationFor('obs-3', file.fingerprint, 'person-solo'));
 
-    const deleted = await store.deleteFaceObservationsForFile(file.fingerprint);
+    const deleted = await store.deleteFaceObservationsForFile(file.fingerprint, 'face');
     expect(deleted.ok).toBe(true);
 
     const survivor = await store.getPerson('person-shared');
@@ -1048,7 +1050,7 @@ describe('SqliteGlobalCatalogStore', () => {
       if (!file.ok) throw new Error(file.error.message);
       if (!store.durabilityStatus().pendingWrites) throw new Error('Expected uncheckpointed WAL commits');
       if (${String(abrupt)}) process.kill(process.pid, 'SIGKILL');
-    `, home], { encoding: 'utf8', timeout: 5000 });
+    `, home], { encoding: 'utf8', timeout: scaledTimeout(5000) });
     expect(child.error).toBeUndefined();
     expect(child.stderr).toBe('');
     expect(child.signal).toBe(abrupt ? 'SIGKILL' : null);
@@ -1459,7 +1461,7 @@ describe('SqliteGlobalCatalogStore', () => {
     const merged = await store.mergePeople({ fromPersonId: 'named', toPersonId: 'unnamed' });
 
     expect(merged.ok && merged.value.movedObservations).toBe(1);
-    const people = await store.listPeople();
+    const people = await store.listPeople('face');
     expect(people.ok && people.value.map((person) => [person.personId, person.displayName]))
       .toEqual([['unnamed', 'Ada']]);
   });
@@ -1495,11 +1497,11 @@ describe('SqliteGlobalCatalogStore', () => {
     expect((await store.flush()).ok).toBe(true);
 
     const reopened = createStore({ homeDirectory: home });
-    const people = await reopened.listPeople();
+    const people = await reopened.listPeople('face');
     expect(people.ok && people.value.length).toBe(0);
-    const observations = await reopened.listFaceObservations();
+    const observations = await reopened.listFaceObservations({ kind: 'face' });
     expect(observations.ok && observations.value.length).toBe(0);
-    const status = await reopened.faceStatus();
+    const status = await reopened.faceStatus('face');
     expect(status.ok && status.value.observations).toBe(0);
   });
 
@@ -1551,7 +1553,7 @@ describe('SqliteGlobalCatalogStore', () => {
     ]);
 
     const reopened = createStore({ homeDirectory: home });
-    const pooled = await reopened.listFaceObservations({ personId: 'person-1' });
+    const pooled = await reopened.listFaceObservations({ kind: 'face', personId: 'person-1' });
     expect(pooled.ok && pooled.value.map((observation) => ({
       obsId: observation.obsId,
       media: observation.media,
@@ -1566,7 +1568,7 @@ describe('SqliteGlobalCatalogStore', () => {
         bbox: { x: 1, y: 2, width: 3, height: 4, sourceWidth: 1280, sourceHeight: 720 },
       },
     ]);
-    const status = await reopened.faceStatus();
+    const status = await reopened.faceStatus('face');
     expect(status.ok && status.value).toMatchObject({
       filesIndexed: 2,
       videosIndexed: 1,
@@ -1615,7 +1617,7 @@ describe('SqliteGlobalCatalogStore', () => {
     expect((await store.flush()).ok).toBe(true);
 
     const reopened = createStore({ homeDirectory: home });
-    const summaries = await reopened.listFaceObservationSummaries();
+    const summaries = await reopened.listFaceObservationSummaries('face');
 
     expect(summaries.ok && summaries.value).toEqual([
       {
@@ -1662,9 +1664,10 @@ describe('SqliteGlobalCatalogStore', () => {
       personId: 'person-old',
       cropPath: '/home/.ai-video-cataloger/faces/person-old/exemplar-001.jpg',
     });
-    await store.completeFaceIndex(file.fingerprint, 2);
+    await store.completeFaceIndex(file.fingerprint, 2, 'face');
 
     const replaced = await store.replaceFaceClustering({
+kind: 'face',
       people: [{
         personId: 'person-new',
         displayName: null,
@@ -1683,12 +1686,12 @@ describe('SqliteGlobalCatalogStore', () => {
     expect((await store.flush()).ok).toBe(true);
 
     const reopened = createStore({ homeDirectory: home });
-    const people = await reopened.listPeople();
+    const people = await reopened.listPeople('face');
     expect(people.ok && people.value.map((person) => person.personId)).toEqual(['person-new']);
-    const observations = await reopened.listFaceObservations();
+    const observations = await reopened.listFaceObservations({ kind: 'face' });
     expect(observations.ok && observations.value[0]?.personId).toBe('person-new');
     expect(observations.ok && observations.value[0]?.cropPath).toBe('/home/.ai-video-cataloger/faces/person-old/exemplar-001.jpg');
-    const status = await reopened.faceStatus();
+    const status = await reopened.faceStatus('face');
     expect(status.ok && status.value.staleVersionFiles).toBe(0);
   });
 
@@ -1835,9 +1838,9 @@ describe('SqliteGlobalCatalogStore', () => {
       cropPath: '/home/faces/person-1/exemplar-001.jpg',
     });
 
-    const removed = await store.deleteFaceObservationsForFile(file.fingerprint);
+    const removed = await store.deleteFaceObservationsForFile(file.fingerprint, 'face');
     expect(removed.ok && removed.value.cropPaths).toEqual(['/home/faces/person-1/exemplar-001.jpg']);
-    const observations = await store.listFaceObservations({ fingerprint: file.fingerprint });
+    const observations = await store.listFaceObservations({ kind: 'face', fingerprint: file.fingerprint });
     expect(observations.ok && observations.value.length).toBe(0);
   });
 
@@ -2418,7 +2421,7 @@ describe('SqliteGlobalCatalogStore', () => {
     seeded.close();
 
     const reopened = createStore({ homeDirectory: home });
-    expect((await reopened.faceStatus()).ok).toBe(true);
+    expect((await reopened.faceStatus('face')).ok).toBe(true);
     await reopened.flush();
 
     const migrated = openReadOnlyDatabase(reopened.databasePath());
@@ -2455,7 +2458,7 @@ describe('SqliteGlobalCatalogStore', () => {
     expect(await readFile(videoCrop, 'utf8')).toBe('video-crop');
     await reopened.dispose();
     const secondOpen = createStore({ homeDirectory: home });
-    expect((await secondOpen.faceStatus()).ok).toBe(true);
+    expect((await secondOpen.faceStatus('face')).ok).toBe(true);
     await secondOpen.dispose();
     const backupNamesAfterSecondOpen = (await readdir(backupDirectory))
       .filter((name) => /^face-observations-photo-libra-.+\.ndjson$/.test(name));
@@ -2708,7 +2711,7 @@ describe('SqliteGlobalCatalogStore', () => {
     await writeV5Catalog(home);
 
     const store = createStore({ homeDirectory: home });
-    const status = await store.faceStatus();
+    const status = await store.faceStatus('face');
     expect(status.ok).toBe(true);
     if (!status.ok) throw new Error(status.error.message);
     expect(status.value.observations).toBe(1);
@@ -3052,7 +3055,7 @@ describe('SqliteGlobalCatalogStore', () => {
     });
 
     const nfdRoot = '/media/Å-ring'.normalize('NFD');
-    const scope = await store.listFaceIndexCandidates(nfdRoot);
+    const scope = await store.listFaceIndexCandidates(nfdRoot, 'face');
 
     expect(scope.ok).toBe(true);
     if (!scope.ok) return;
@@ -3077,7 +3080,7 @@ describe('SqliteGlobalCatalogStore', () => {
     });
 
     const nfcRoot = '/media/Å-ring'.normalize('NFC');
-    const scope = await store.listFaceIndexCandidates(nfcRoot);
+    const scope = await store.listFaceIndexCandidates(nfcRoot, 'face');
 
     expect(scope.ok).toBe(true);
     if (!scope.ok) return;
@@ -3430,7 +3433,7 @@ describe('SqliteGlobalCatalogStore listLibraryFacets (Library spec 2)', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.people).toEqual([{ personId: 'person-facet', displayName: 'person-facet', count: 1, fallbackIndex: 0 }]);
+    expect(result.value.people).toEqual([{ personId: 'person-facet', kind: 'face', displayName: 'person-facet', count: 1, fallbackIndex: 0 }]);
     expect(result.value.places).toEqual([{ name: 'Wrocław', country: 'Poland', countryCode: 'PL', count: 1 }]);
     expect(result.value.years).toEqual([{ year: '2026', count: 1 }]);
     expect(result.value.counts).toEqual({ total: 3, withGps: 1, withoutCaptureDate: 2, missing: 1, hidden: 0 });
@@ -3521,8 +3524,8 @@ describe('SqliteGlobalCatalogStore listPeopleForFile', () => {
     expect(found).toEqual({
       ok: true,
       value: [
-        { personId: 'person-a', displayName: 'person-a', fallbackIndex: 0 },
-        { personId: 'person-b', displayName: 'person-b', fallbackIndex: 1 },
+        { personId: 'person-a', kind: 'face', displayName: 'person-a', fallbackIndex: 0 },
+        { personId: 'person-b', kind: 'face', displayName: 'person-b', fallbackIndex: 1 },
       ],
     });
     expect(empty).toEqual({ ok: true, value: [] });

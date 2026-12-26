@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AppError, CatalogFile, CatalogFolder, FaceObservation, Result } from '@core/domain/index.js';
 
 import { InMemoryFileSystem, InMemoryGlobalCatalogStore, InMemoryPhotosStore } from '../../../test/server/usecases/test-fakes.js';
+import type { SubjectKindFilter } from '../ports.js';
 import { libraryFacets } from './library-facets.js';
 
 const folderOnline: CatalogFolder = {
@@ -57,7 +58,7 @@ class ObservationScanCountingCatalog extends InMemoryGlobalCatalogStore {
   fullObservationScans = 0;
 
   override listFaceObservations(
-    input: { fingerprint?: string | undefined; personId?: string | undefined } = {},
+    input: { kind: SubjectKindFilter; fingerprint?: string | undefined; personId?: string | undefined },
   ): Promise<Result<FaceObservation[], AppError>> {
     if (input.fingerprint === undefined && input.personId === undefined) this.fullObservationScans += 1;
     return super.listFaceObservations(input);
@@ -364,7 +365,7 @@ describe('libraryFacets', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.people).toEqual([{ personId: 'p-named', displayName: 'Alex', count: 1, fallbackIndex: 0 }]);
+    expect(result.value.people).toEqual([{ personId: 'p-named', kind: 'face', displayName: 'Alex', count: 1, fallbackIndex: 0 }]);
     expect(globalCatalog.fullObservationScans).toBe(0);
   });
 });

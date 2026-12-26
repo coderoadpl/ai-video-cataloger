@@ -2,8 +2,8 @@ import Foundation
 import Synchronization
 
 public enum CatalogSchema {
-    public static let catalogVersion = 19
-    public static let photosVersion = 7
+    public static let catalogVersion = 20
+    public static let photosVersion = 8
 }
 
 struct FacetCache {

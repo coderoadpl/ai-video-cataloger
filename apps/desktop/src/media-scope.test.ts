@@ -248,6 +248,7 @@ describe('catalogMediaRoots', () => {
   it('scopes media to the faces root, the mirrors of the folders it is given, and the static photo-artifacts root', () => {
     expect(catalogMediaRoots('/home/u', ['folder-a', 'folder-b'])).toEqual([
       { path: path.join('/home/u', '.ai-video-cataloger', 'faces') },
+      { path: path.join('/home/u', '.ai-video-cataloger', 'pets') },
       {
         path: path.join('/home/u', '.ai-video-cataloger', 'read-only-folders'),
         allowedChildren: new Set(['folder-a', 'folder-b']),
@@ -259,6 +260,7 @@ describe('catalogMediaRoots', () => {
   it('also admits the sidecar dir of every writable catalog folder it is given', () => {
     expect(catalogMediaRoots('/home/u', [], ['/drives/a', '/drives/b'])).toEqual([
       { path: path.join('/home/u', '.ai-video-cataloger', 'faces') },
+      { path: path.join('/home/u', '.ai-video-cataloger', 'pets') },
       { path: path.join('/home/u', '.ai-video-cataloger', 'read-only-folders'), allowedChildren: new Set() },
       { path: path.join('/home/u', '.ai-video-cataloger', 'photo-artifacts') },
       { path: path.join('/drives/a', '.ai-video-cataloger') },

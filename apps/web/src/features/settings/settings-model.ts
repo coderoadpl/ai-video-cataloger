@@ -42,6 +42,7 @@ export const draftFromStored = (config: StoredConfig, defaults: StoredDefaults):
     analyzer_backend: config.analyzer_backend ?? defaults.analyzer_backend,
     local_model: config.local_model ?? defaults.local_model,
     faces_enabled: config.faces_enabled ?? defaults.faces_enabled,
+    pets_enabled: config.pets_enabled ?? defaults.pets_enabled,
     faces_pair_scope: config.faces_pair_scope ?? defaults.faces_pair_scope,
     gemini_batch_mode: config.gemini_batch_mode ?? defaults.gemini_batch_mode,
     gemini_monthly_budget_usd: config.gemini_monthly_budget_usd ?? defaults.gemini_monthly_budget_usd,

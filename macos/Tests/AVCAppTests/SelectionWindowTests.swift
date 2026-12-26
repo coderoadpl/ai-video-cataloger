@@ -94,7 +94,7 @@ struct SelectionWindowTests {
         let (chosen, generation) = (model.selection, model.generation)
         try Originals.execute([(model.home.catalogDatabase, "UPDATE files SET size = size + 1")])
         try await app.waitUntil("the catalog refreshes in the background") { model.generation > generation }
-        try Originals.execute([(model.home.catalogDatabase, "UPDATE schema_meta SET version = 20")])
+        try Originals.execute([(model.home.catalogDatabase, "UPDATE schema_meta SET version = \(CatalogSchema.catalogVersion + 1)")])
         try await app.waitUntil("the notice appears above the map") { !model.notices.isEmpty }
         try await Task.sleep(for: .milliseconds(500))
         #expect(popover() === list && model.selection == chosen)

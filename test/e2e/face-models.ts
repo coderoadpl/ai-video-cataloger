@@ -7,7 +7,7 @@ import { fileArtifactPath, HuggingFaceWhisperModelDownloader } from '../../adapt
 import { scratchDirectory } from './helpers.js';
 import {
   appError,
-  FILE_ARTIFACTS,
+  FACE_ARTIFACTS,
   FILE_ARTIFACT_IDS,
   ok,
   type AppError,
@@ -96,7 +96,7 @@ export const ensureE2eFaceModels = async (
 
   const fs = deps.fs ?? nodeFaceModelsFs;
   const downloader = deps.downloader ?? new HuggingFaceWhisperModelDownloader({ homeDirectory: cacheDirectory.value });
-  const artifacts = parsed.data.artifacts ?? Object.values(FILE_ARTIFACTS);
+  const artifacts = parsed.data.artifacts ?? FACE_ARTIFACTS;
   let downloadAttempts = 0;
 
   for (const artifact of artifacts) {

@@ -605,6 +605,7 @@ describe('route schemas', () => {
     expect(libraryPreviewInputSchema.parse({ fingerprint: 'fp-1' })).toEqual({ fingerprint: 'fp-1' });
     expect(catalogFilePersonSchema.parse({ personId: 'person-a', displayName: null })).toEqual({
       personId: 'person-a',
+      kind: 'face',
       displayName: null,
       fallbackIndex: 0,
     });
@@ -623,7 +624,7 @@ describe('route schemas', () => {
       rotation: 0,
       people: [{ personId: 'person-a', displayName: 'Ada' }],
     });
-    expect(output.people).toEqual([{ personId: 'person-a', displayName: 'Ada', fallbackIndex: 0 }]);
+    expect(output.people).toEqual([{ personId: 'person-a', kind: 'face', displayName: 'Ada', fallbackIndex: 0 }]);
     expect(output.transcriptSegments).toEqual([{ start: 0, end: 1, text: 'hello' }]);
     expect(output.width).toBe(1920);
     expect(output.analysis).toBeNull();

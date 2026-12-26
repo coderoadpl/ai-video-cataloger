@@ -48,6 +48,7 @@ const configPayload = (facesEnabled: boolean) => {
       promptStyle: 'file-urls',
     }),
     faces_enabled: facesEnabled ? 'true' : 'false',
+    pets_enabled: 'false',
     faces_pair_scope: 'standard',
     gemini_batch_mode: 'false',
     gemini_monthly_budget_usd: 'null',

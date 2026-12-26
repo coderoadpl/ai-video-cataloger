@@ -7,6 +7,8 @@ import { z } from 'zod';
 import {
   ERROR_CODES,
   FACE_ENGINE_VERSION,
+  SUBJECT_ENGINE_VERSION,
+  type SubjectKind,
   analysisLanguageResolutionSchema,
   acceptsGpsWrite,
   appError,
@@ -64,10 +66,12 @@ import {
   createPhotosSchemaSqlV3,
   createPhotosSchemaSqlV4,
   createPhotosSchemaSqlV7,
+  createPhotosSchemaSqlV8,
   photoAnalysisErrors,
   photoAnalyses,
   photoAnalysisConfigs,
   photoFaceIndexState,
+  photoPetIndexState,
   photoFileTags,
   photoFolders,
   photoPaths,
@@ -110,6 +114,11 @@ export interface PhotosAdapterOptions {
   nowMs?: (() => number) | undefined;
   onPersist?: (() => void) | undefined;
 }
+
+const PHOTO_INDEX_STATE_TABLE = {
+  face: 'photo_face_index_state',
+  pet: 'photo_pet_index_state',
+} as const satisfies Record<SubjectKind, string>;
 
 export class SqlitePhotosStore implements PhotosStore {
   private readonly filePath: string;
@@ -392,6 +401,7 @@ export class SqlitePhotosStore implements PhotosStore {
     return this.write((db, client) => {
       withSqliteTransaction(client, () => {
         client.run('DELETE FROM photo_face_index_state WHERE fingerprint = ?', [fingerprint]);
+        client.run('DELETE FROM photo_pet_index_state WHERE fingerprint = ?', [fingerprint]);
         client.run('DELETE FROM photo_file_tags WHERE fingerprint = ?', [fingerprint]);
         client.run('DELETE FROM photo_analyses WHERE fingerprint = ?', [fingerprint]);
         client.run('DELETE FROM photo_analysis_errors WHERE fingerprint = ?', [fingerprint]);
@@ -450,13 +460,13 @@ export class SqlitePhotosStore implements PhotosStore {
     });
   }
 
-  async listPhotoFaceIndexCandidates(root: string):
+  async listPhotoFaceIndexCandidates(root: string, kind: SubjectKind):
   Promise<Result<{ inScope: number; candidates: PhotoFaceIndexCandidate[] }, AppError>> {
     return this.read((_db, client) => {
       const canonicalRoot = canonicalPath(root);
       const rows = client.exec(
         `SELECT p.fingerprint AS fingerprint, p.current_path AS current_path,
-            (SELECT s.engine_version FROM photo_face_index_state s WHERE s.fingerprint = p.fingerprint) AS engine_version
+            (SELECT s.engine_version FROM ${PHOTO_INDEX_STATE_TABLE[kind]} s WHERE s.fingerprint = p.fingerprint) AS engine_version
          FROM photos p
          WHERE p.proxy_state = 'done' AND p.missing_at IS NULL
            AND EXISTS (
@@ -473,40 +483,45 @@ export class SqlitePhotosStore implements PhotosStore {
         const fingerprint = stringValue(value[0]);
         const currentPath = stringValue(value[1]);
         const previousEngineVersion = nullableNumberValue(value[2]);
-        if (previousEngineVersion !== null && previousEngineVersion >= FACE_ENGINE_VERSION) continue;
+        if (previousEngineVersion !== null && previousEngineVersion >= SUBJECT_ENGINE_VERSION[kind]) continue;
         candidates.push({ fingerprint, currentPath, previousEngineVersion });
       }
       return { inScope, candidates };
     });
   }
 
-  async completePhotoFaceIndex(fingerprint: string, engineVersion: number): Promise<Result<void, AppError>> {
+  async completePhotoFaceIndex(fingerprint: string, engineVersion: number, kind: SubjectKind): Promise<Result<void, AppError>> {
     return this.write((db) => {
-      db.insert(photoFaceIndexState)
+      const indexState = kind === 'pet' ? photoPetIndexState : photoFaceIndexState;
+      db.insert(indexState)
         .values({ fingerprint, completedAt: new Date().toISOString(), engineVersion })
         .onConflictDoUpdate({
-          target: photoFaceIndexState.fingerprint,
+          target: indexState.fingerprint,
           set: { completedAt: new Date().toISOString(), engineVersion },
         })
         .run();
     });
   }
 
-  async countStalePhotoFaceIndexFiles(engineVersion: number): Promise<Result<number, AppError>> {
+  async countStalePhotoFaceIndexFiles(engineVersion: number, kind: SubjectKind): Promise<Result<number, AppError>> {
     return this.read((_db, client) => {
       const result = client.exec(
-        'SELECT COUNT(*) FROM photo_face_index_state WHERE engine_version < ?',
+        `SELECT COUNT(*) FROM ${PHOTO_INDEX_STATE_TABLE[kind]} WHERE engine_version < ?`,
         [engineVersion],
       );
       return numberValue(result[0]?.values[0]?.[0]);
     });
   }
 
-  async countPhotoFaceIndexFiles(): Promise<Result<number, AppError>> {
+  async countPhotoFaceIndexFiles(kind: SubjectKind): Promise<Result<number, AppError>> {
     return this.read((_db, client) => {
-      const result = client.exec('SELECT COUNT(*) FROM photo_face_index_state');
+      const result = client.exec(`SELECT COUNT(*) FROM ${PHOTO_INDEX_STATE_TABLE[kind]}`);
       return numberValue(result[0]?.values[0]?.[0]);
     });
+  }
+
+  async clearPhotoFaceIndex(kind: SubjectKind): Promise<Result<void, AppError>> {
+    return this.write((_db, client) => { client.run(`DELETE FROM ${PHOTO_INDEX_STATE_TABLE[kind]}`); });
   }
 
   async listPhotoGeoBackfillCandidates(input: { root: string | null }): Promise<Result<PhotoGeoBackfillCandidate[], AppError>> {
@@ -1614,6 +1629,9 @@ const migrate = (client: SqliteClient, currentVersion: number): void => {
   if (currentVersion < 6) client.run('DELETE FROM photo_face_index_state');
   if (currentVersion < 7) {
     for (const statement of createPhotosSchemaSqlV7) runPhotosMigrationStatement(client, statement);
+  }
+  if (currentVersion < 8) {
+    for (const statement of createPhotosSchemaSqlV8) client.run(statement);
   }
   if (currentVersion < PHOTOS_SCHEMA_VERSION) {
     client.run('DELETE FROM schema_meta');

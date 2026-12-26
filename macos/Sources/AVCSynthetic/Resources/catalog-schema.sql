@@ -52,7 +52,7 @@ CREATE TABLE face_observations (
       embedding BLOB,
       quality REAL,
       person_id TEXT,
-      crop_path TEXT, media TEXT NOT NULL DEFAULT 'video',
+      crop_path TEXT, media TEXT NOT NULL DEFAULT 'video', species TEXT,
       FOREIGN KEY (fingerprint) REFERENCES files(fingerprint) ON DELETE CASCADE,
       FOREIGN KEY (person_id) REFERENCES people(person_id) ON DELETE SET NULL
     );
@@ -109,6 +109,13 @@ CREATE TABLE people_pair_decisions (
     PRIMARY KEY (obs_a_id, obs_b_id)
   );
 
+CREATE TABLE pet_index_state (
+      fingerprint TEXT PRIMARY KEY,
+      completed_at TEXT NOT NULL,
+      engine_version INTEGER NOT NULL,
+      FOREIGN KEY (fingerprint) REFERENCES files(fingerprint) ON DELETE CASCADE
+    );
+
 CREATE TABLE schema_meta (version INTEGER PRIMARY KEY);
 
 CREATE TABLE search_documents (
@@ -149,6 +156,8 @@ CREATE INDEX idx_analyses_fingerprint ON analyses(fingerprint);
 
 CREATE INDEX idx_face_observations_fingerprint ON face_observations(fingerprint);
 
+CREATE INDEX idx_face_observations_kind ON face_observations(kind);
+
 CREATE INDEX idx_face_observations_person ON face_observations(person_id);
 
 CREATE INDEX idx_face_observations_person_fingerprint ON face_observations(person_id, fingerprint);
@@ -175,8 +184,10 @@ CREATE INDEX idx_files_hidden_fingerprint ON files(fingerprint) WHERE hidden_at 
 
 CREATE INDEX idx_files_place_name ON files(place_name);
 
+CREATE INDEX idx_people_kind ON people(kind);
+
 CREATE INDEX people_pair_decisions_person_a_idx ON people_pair_decisions(person_a_id);
 
 CREATE INDEX people_pair_decisions_person_b_idx ON people_pair_decisions(person_b_id);
 
-INSERT INTO schema_meta (version) VALUES (19);
+INSERT INTO schema_meta (version) VALUES (20);

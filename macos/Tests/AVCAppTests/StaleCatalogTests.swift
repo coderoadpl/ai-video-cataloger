@@ -22,7 +22,7 @@ struct StaleCatalogTests {
         let model = app.model
         #expect(model.notices.isEmpty)
         let items = model.items
-        let sql = "UPDATE files SET hidden_at = 1; UPDATE schema_meta SET version = 20"
+        let sql = "UPDATE files SET hidden_at = 1; UPDATE schema_meta SET version = \(CatalogSchema.catalogVersion + 1)"
         try execute(sql, on: model.home.catalogDatabase)
         try await app.waitUntil("the stale notice appears") { !model.notices.isEmpty }
         #expect(model.notices.map { $0.hasPrefix("Showing an earlier version of the library.") } == [true])
@@ -31,7 +31,7 @@ struct StaleCatalogTests {
         #expect(model.message == nil)
         try await app.snapshot("stale")
 
-        try execute("UPDATE schema_meta SET version = 19", on: model.home.catalogDatabase)
+        try execute("UPDATE schema_meta SET version = \(CatalogSchema.catalogVersion)", on: model.home.catalogDatabase)
         await model.reload()
         #expect(model.notices.isEmpty)
         try await app.waitUntil("the hidden videos leave the grid") { !model.items.contains { $0.media == .video } }

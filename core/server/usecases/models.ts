@@ -1,5 +1,5 @@
 import {
-  FILE_ARTIFACTS,
+  FACE_ARTIFACTS,
   LOCAL_AI_HARDWARE_TIERS,
   WHISPER_MODELS,
   appError,
@@ -158,7 +158,7 @@ export const listWhisperModels = async (deps: ModelsDeps): Promise<Result<Whispe
 
 export const faceArtifactsStatus = async (deps: ModelsDeps): Promise<Result<FaceArtifactsStatusOutput, AppError>> => {
   const artifacts: FaceArtifactListEntry[] = [];
-  for (const artifact of Object.values(FILE_ARTIFACTS)) {
+  for (const artifact of FACE_ARTIFACTS) {
     const status = await deps.downloads.fileArtifactStatus(artifact);
     if (!status.ok) return status;
     artifacts.push(faceArtifactEntry(deps, artifact, status.value));
@@ -181,7 +181,7 @@ export const installFaceArtifacts = async (
       const started = await context.reportProgress({ step: 'downloading', percentage: 0 });
       if (!started.ok) return started;
       let index = 0;
-      for (const artifact of Object.values(FILE_ARTIFACTS)) {
+      for (const artifact of FACE_ARTIFACTS) {
         index += 1;
         const downloaded = await deps.downloads.downloadFileArtifact(artifact, {
           force: input.force,
@@ -191,7 +191,7 @@ export const installFaceArtifacts = async (
               step: 'downloading',
               ...(progress.percentage === null ? {} : { percentage: progress.percentage }),
               current: index,
-              total: Object.values(FILE_ARTIFACTS).length,
+              total: FACE_ARTIFACTS.length,
               data: {
                 artifactId: progress.artifactId,
                 downloadedBytes: progress.downloadedBytes,

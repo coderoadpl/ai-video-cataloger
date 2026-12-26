@@ -28,10 +28,17 @@ export const WHISPER_MODELS: Record<WhisperModelName, WhisperModel> = {
   'large-v3-turbo': { name: 'large-v3-turbo', size: '1.6GB', sizeMb: 1549 },
 };
 
-export const FILE_ARTIFACT_IDS = [
+export const FACE_ARTIFACT_IDS = [
   'face-detector/yunet-2023mar',
   'face-embedder/sface-2021dec',
 ] as const;
+
+export const PET_ARTIFACT_IDS = [
+  'pet-detector/dfine-s-coco',
+  'pet-embedder/dinov2-small',
+] as const;
+
+export const FILE_ARTIFACT_IDS = [...FACE_ARTIFACT_IDS, ...PET_ARTIFACT_IDS] as const;
 export const fileArtifactIdSchema = z.enum(FILE_ARTIFACT_IDS);
 export type FileArtifactId = z.output<typeof fileArtifactIdSchema>;
 
@@ -61,7 +68,25 @@ export const FILE_ARTIFACTS: Record<FileArtifactId, FileArtifact> = {
     url: 'https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx',
     license: 'Apache-2.0',
   },
+  'pet-detector/dfine-s-coco': {
+    id: 'pet-detector/dfine-s-coco',
+    filename: 'dfine_s_coco.onnx',
+    bytes: 41535197,
+    sha256: 'cd8a49a945feda6d28c6304ae8ae85c2759ba1d78a5a83a22c5ce8db82ef7238',
+    url: 'https://huggingface.co/onnx-community/dfine_s_coco-ONNX/resolve/a3cf03147a9b86c78475139115c8ac142577352d/onnx/model.onnx',
+    license: 'Apache-2.0',
+  },
+  'pet-embedder/dinov2-small': {
+    id: 'pet-embedder/dinov2-small',
+    filename: 'dinov2_small.onnx',
+    bytes: 88532934,
+    sha256: 'f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a',
+    url: 'https://huggingface.co/onnx-community/dinov2-small/resolve/8b1f705a3a7f6f062f6bdd21986c1583d3ef105d/onnx/model.onnx',
+    license: 'Apache-2.0',
+  },
 };
+
+export const FACE_ARTIFACTS: readonly FileArtifact[] = FACE_ARTIFACT_IDS.map((id) => FILE_ARTIFACTS[id]);
 
 export const LOCAL_AI_MODEL_TAGS = ['gemma3:4b', 'gemma3:12b', 'gemma3:27b', 'qwen2.5vl:7b'] as const;
 export const localAiModelTagSchema = z.enum(LOCAL_AI_MODEL_TAGS);

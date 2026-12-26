@@ -749,7 +749,7 @@ describe('libraryPreviewDetail', () => {
         width: null,
         height: null,
         rotation: null,
-        people: [{ personId: 'person-a', displayName: 'Ada', fallbackIndex: 0 }],
+        people: [{ personId: 'person-a', kind: 'face', displayName: 'Ada', fallbackIndex: 0 }],
         analysis: { label: 'settings partly unknown', createdAt: '2026-01-02T00:00:00.000Z' },
       },
     });

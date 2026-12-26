@@ -152,6 +152,7 @@ describe('SqlitePhotosStore', () => {
       'idx_photo_file_tags_tag_fp',
       'idx_photo_paths_folder',
       'idx_photo_paths_path',
+      'idx_photo_pet_index_engine',
       'idx_photos_captured_at',
       'idx_photos_collection_all_captured_desc',
       'idx_photos_collection_hidden_captured_desc',
@@ -335,7 +336,7 @@ describe('SqlitePhotosStore', () => {
     await store.upsertFolder(folder);
     await store.upsertPhoto(photo({ proxyState: 'done', proxyWidth: 1280, proxyHeight: 720 }));
     await store.upsertSighting(sighting());
-    await store.completePhotoFaceIndex(photo().fingerprint, FACE_ENGINE_VERSION);
+    await store.completePhotoFaceIndex(photo().fingerprint, FACE_ENGINE_VERSION, 'face');
     await store.flush();
     await store.dispose();
 
@@ -344,7 +345,7 @@ describe('SqlitePhotosStore', () => {
     seeded.close();
 
     const reopened = createStore({ homeDirectory: home });
-    const candidates = await reopened.listPhotoFaceIndexCandidates(folder.currentPath);
+    const candidates = await reopened.listPhotoFaceIndexCandidates(folder.currentPath, 'face');
     expect(candidates.ok).toBe(true);
     if (!candidates.ok) throw new Error(candidates.error.message);
     expect(candidates.value).toEqual({
@@ -769,7 +770,7 @@ describe('SqlitePhotosStore', () => {
       }));
       await store.upsertSighting(sighting({ fingerprint: 'ph_0000000000000004', currentPath: '/media/photos/d.jpg' }));
 
-      const listed = await store.listPhotoFaceIndexCandidates('/media/photos');
+      const listed = await store.listPhotoFaceIndexCandidates('/media/photos', 'face');
       expect(listed.ok && listed.value).toEqual({
         inScope: 2,
         candidates: [
@@ -789,7 +790,7 @@ describe('SqlitePhotosStore', () => {
       }));
       await store.upsertSighting(sighting({ fingerprint: 'ph_0000000000000009', currentPath: '/media/photoscope/e.jpg' }));
 
-      const listed = await store.listPhotoFaceIndexCandidates('/media/photos');
+      const listed = await store.listPhotoFaceIndexCandidates('/media/photos', 'face');
       expect(listed.ok && listed.value.candidates.map((candidate) => candidate.fingerprint))
         .toEqual(['ph_0000000000000001', 'ph_0000000000000002']);
     });
@@ -797,10 +798,10 @@ describe('SqlitePhotosStore', () => {
     it('drops a photo completed at the current engine version and keeps a stale one', async () => {
       const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
-      expect((await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION)).ok).toBe(true);
-      expect((await store.completePhotoFaceIndex('ph_0000000000000002', FACE_ENGINE_VERSION - 1)).ok).toBe(true);
+      expect((await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION, 'face')).ok).toBe(true);
+      expect((await store.completePhotoFaceIndex('ph_0000000000000002', FACE_ENGINE_VERSION - 1, 'face')).ok).toBe(true);
 
-      const listed = await store.listPhotoFaceIndexCandidates('/media/photos');
+      const listed = await store.listPhotoFaceIndexCandidates('/media/photos', 'face');
       expect(listed.ok && listed.value).toEqual({
         inScope: 2,
         candidates: [
@@ -814,15 +815,15 @@ describe('SqlitePhotosStore', () => {
 
       const counts = await store.counts('/media/photos');
       expect(counts.ok && counts.value).toMatchObject({ facesIndexed: 1 });
-      const stale = await store.countStalePhotoFaceIndexFiles(FACE_ENGINE_VERSION);
+      const stale = await store.countStalePhotoFaceIndexFiles(FACE_ENGINE_VERSION, 'face');
       expect(stale).toEqual({ ok: true, value: 1 });
     });
 
     it('re-completing a photo overwrites its engine version instead of inserting a second row', async () => {
       const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
-      await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION - 1);
-      await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION);
+      await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION - 1, 'face');
+      await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION, 'face');
       expect((await store.flush()).ok).toBe(true);
 
       const client = openReadOnlyDatabase(store.databasePath());
@@ -834,7 +835,7 @@ describe('SqlitePhotosStore', () => {
     it('forgets the face index state when the photo row is deleted', async () => {
       const store = createStore({ homeDirectory: await tempHome() });
       await seedProxied(store);
-      await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION);
+      await store.completePhotoFaceIndex('ph_0000000000000001', FACE_ENGINE_VERSION, 'face');
       expect((await store.deletePhoto('ph_0000000000000001')).ok).toBe(true);
 
       const counts = await store.counts(null);

@@ -121,9 +121,16 @@ export const faceObservations = sqliteTable('face_observations', {
   personId: text('person_id'),
   cropPath: text('crop_path'),
   media: text('media').notNull().default('video'),
+  species: text('species'),
 });
 
 export const faceIndexState = sqliteTable('face_index_state', {
+  fingerprint: text('fingerprint').primaryKey(),
+  completedAt: text('completed_at').notNull(),
+  engineVersion: integer('engine_version').notNull(),
+});
+
+export const petIndexState = sqliteTable('pet_index_state', {
   fingerprint: text('fingerprint').primaryKey(),
   completedAt: text('completed_at').notNull(),
   engineVersion: integer('engine_version').notNull(),
@@ -156,6 +163,7 @@ export const globalCatalogSchema = {
   people,
   faceObservations,
   faceIndexState,
+  petIndexState,
   peoplePairDecisions,
 };
 
@@ -427,4 +435,16 @@ export const migrateGlobalCatalogSchemaSqlV19 = [
   )`,
   'CREATE INDEX IF NOT EXISTS people_pair_decisions_person_a_idx ON people_pair_decisions(person_a_id)',
   'CREATE INDEX IF NOT EXISTS people_pair_decisions_person_b_idx ON people_pair_decisions(person_b_id)',
+] as const;
+
+export const migrateGlobalCatalogSchemaSqlV20 = [
+  'ALTER TABLE face_observations ADD COLUMN species TEXT',
+  `CREATE TABLE IF NOT EXISTS pet_index_state (
+      fingerprint TEXT PRIMARY KEY,
+      completed_at TEXT NOT NULL,
+      engine_version INTEGER NOT NULL,
+      FOREIGN KEY (fingerprint) REFERENCES files(fingerprint) ON DELETE CASCADE
+    )`,
+  'CREATE INDEX IF NOT EXISTS idx_people_kind ON people(kind)',
+  'CREATE INDEX IF NOT EXISTS idx_face_observations_kind ON face_observations(kind)',
 ] as const;

@@ -57,7 +57,7 @@ extension VideoQueries {
         let facets = try database.reader.query(
             """
             WITH ordered_people AS (
-              SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+              SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people WHERE kind = 'face'
             ),
             \(Self.hiddenFingerprints)
             SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index

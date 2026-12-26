@@ -1,12 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray, isNull, or } from 'drizzle-orm';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 
 import {
-  FACE_ENGINE_VERSION,
+  EMBEDDING_DIM_BY_KIND,
+  SUBJECT_ENGINE_VERSION,
+  petSpeciesSchema,
+  subjectEmbeddingSchema,
   normalizePeoplePairDecision,
   orderObservationPair,
   peoplePairDecisionSchema,
@@ -40,6 +43,8 @@ import {
   type FaceObservationSummary,
   type GpsSource,
   type Person,
+  type PetSpecies,
+  type SubjectKind,
   type Result,
   type TimelineIntervalKind,
 } from '@core/domain/index.js';
@@ -72,6 +77,7 @@ import type {
   GlobalCatalogCounts,
   GlobalCatalogStore,
   LibraryFacets,
+  SubjectKindFilter,
   ReconcileFolderInput,
   ReconcileFolderResult,
   RootRelocationInput,
@@ -84,6 +90,7 @@ import {
   createGlobalCatalogSchemaSqlV1,
   driveRuns,
   faceIndexState,
+  petIndexState,
   faceObservations,
   fileTags,
   files,
@@ -105,6 +112,7 @@ import {
   migrateGlobalCatalogSchemaSqlV17,
   migrateGlobalCatalogSchemaSqlV18,
   migrateGlobalCatalogSchemaSqlV19,
+  migrateGlobalCatalogSchemaSqlV20,
   peoplePairDecisions,
   schemaMeta,
   tagAliases,
@@ -1175,35 +1183,35 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       const peopleRows = validatedHiddenPhotos.length === 0
         ? (client.exec(
           `WITH ordered_people AS (
-            SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+            SELECT person_id, display_name, kind, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rowid) - 1 AS fallback_index FROM people
           )
-          SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index
+          SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index, p.kind
           FROM ordered_people p
           JOIN face_observations o ON o.person_id = p.person_id
           WHERE o.fingerprint NOT IN (SELECT fingerprint FROM files WHERE hidden_at IS NOT NULL)
           GROUP BY p.person_id
-          ORDER BY p.display_name IS NULL, p.display_name, p.fallback_index`,
+          ORDER BY p.display_name IS NULL, p.display_name, p.kind, p.fallback_index`,
         )[0]?.values ?? [])
         : (client.exec(
           `WITH ordered_people AS (
-            SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+            SELECT person_id, display_name, kind, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rowid) - 1 AS fallback_index FROM people
           ),
           hidden_fps(fp) AS MATERIALIZED (
             SELECT value FROM json_each(?)
             UNION
             SELECT fingerprint FROM files WHERE hidden_at IS NOT NULL
           )
-          SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index
+          SELECT p.person_id, p.display_name, COUNT(DISTINCT o.fingerprint), p.fallback_index, p.kind
           FROM ordered_people p
           JOIN face_observations o ON o.person_id = p.person_id
           WHERE NOT EXISTS (SELECT 1 FROM hidden_fps h WHERE h.fp = o.fingerprint)
           GROUP BY p.person_id
-          ORDER BY p.display_name IS NULL, p.display_name, p.fallback_index`,
+          ORDER BY p.display_name IS NULL, p.display_name, p.kind, p.fallback_index`,
           [JSON.stringify(validatedHiddenPhotos)],
         )[0]?.values ?? []);
       const facetPeople: LibraryFacets['people'] = peopleRows.map((raw) => {
-        const row = z.tuple([z.string(), z.string().nullable(), z.number(), z.number()]).parse(raw);
-        return { personId: row[0], displayName: row[1], count: row[2], fallbackIndex: row[3] };
+        const row = z.tuple([z.string(), z.string().nullable(), z.number(), z.number(), z.string()]).parse(raw);
+        return { personId: row[0], kind: subjectKindOf(row[4]), displayName: row[1], count: row[2], fallbackIndex: row[3] };
       });
 
       const placeRows = client.exec(
@@ -1285,17 +1293,18 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     return this.read((_db, client) => {
       const rows = client.exec(
         `WITH ordered_people AS (
-          SELECT person_id, display_name, ROW_NUMBER() OVER (ORDER BY rowid) - 1 AS fallback_index FROM people
+          SELECT person_id, display_name, kind, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rowid) - 1 AS fallback_index FROM people
         )
-        SELECT DISTINCT p.person_id, p.display_name, p.fallback_index
+        SELECT DISTINCT p.person_id, p.display_name, p.fallback_index, p.kind
           FROM face_observations o
           JOIN ordered_people p ON p.person_id = o.person_id
           WHERE o.fingerprint = $fingerprint AND o.person_id IS NOT NULL
-          ORDER BY p.display_name IS NULL, p.display_name, p.fallback_index`,
+          ORDER BY p.display_name IS NULL, p.display_name, p.kind, p.fallback_index`,
         { $fingerprint: fingerprint },
       )[0]?.values ?? [];
       return rows.map((row) => ({
         personId: stringValue(row[0]),
+        kind: subjectKindOf(row[3]),
         displayName: nullableStringValue(row[1]),
         fallbackIndex: numberValue(row[2]),
       }));
@@ -1503,6 +1512,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       deleteDecisionsAnchoredOnObservations(db, observationRows.map((row) => row.obsId));
       db.delete(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).run();
       db.delete(faceIndexState).where(eq(faceIndexState.fingerprint, fingerprint)).run();
+      db.delete(petIndexState).where(eq(petIndexState.fingerprint, fingerprint)).run();
       db.delete(fileTags).where(eq(fileTags.fingerprint, fingerprint)).run();
       db.delete(analyses).where(eq(analyses.fingerprint, fingerprint)).run();
       db.delete(files).where(eq(files.fingerprint, fingerprint)).run();
@@ -1555,8 +1565,9 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       .map(rowToDriveRun));
   }
 
-  async listFaceIndexCandidates(rootPath: string): Promise<Result<FaceIndexScope, AppError>> {
+  async listFaceIndexCandidates(rootPath: string, kind: SubjectKind): Promise<Result<FaceIndexScope, AppError>> {
     return this.read((db) => {
+      const indexState = indexStateFor(kind);
       const canonicalRoot = canonicalPath(rootPath);
       const candidates: FaceIndexCandidate[] = [];
       const folderRows = db.select().from(folders).all()
@@ -1569,8 +1580,8 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
           const analysisRow = selectedAnalysisRow(db, fileRow.fingerprint);
           if (analysisRow === undefined) continue;
           filesInScope += 1;
-          const stateRow = db.select().from(faceIndexState).where(eq(faceIndexState.fingerprint, fileRow.fingerprint)).get();
-          if (stateRow !== undefined && stateRow.engineVersion >= FACE_ENGINE_VERSION) continue;
+          const stateRow = db.select().from(indexState).where(eq(indexState.fingerprint, fileRow.fingerprint)).get();
+          if (stateRow !== undefined && stateRow.engineVersion >= SUBJECT_ENGINE_VERSION[kind]) continue;
           candidates.push({
             file: rowToFile(fileRow),
             analysis: rowToAnalysis(analysisRow, tagsForVariant(db, fileRow.fingerprint, analysisRow.configId)),
@@ -1588,39 +1599,41 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     });
   }
 
-  async completeFaceIndex(fingerprint: string, engineVersion: number): Promise<Result<void, AppError>> {
+  async completeFaceIndex(fingerprint: string, engineVersion: number, kind: SubjectKind): Promise<Result<void, AppError>> {
     return this.write((db) => {
-      db.insert(faceIndexState)
+      const indexState = indexStateFor(kind);
+      db.insert(indexState)
         .values({ fingerprint, completedAt: new Date().toISOString(), engineVersion })
         .onConflictDoUpdate({
-          target: faceIndexState.fingerprint,
+          target: indexState.fingerprint,
           set: { completedAt: new Date().toISOString(), engineVersion },
         })
         .run();
     });
   }
 
-  async deleteFaceObservationsForFile(fingerprint: string): Promise<Result<{ cropPaths: string[] }, AppError>> {
+  async deleteFaceObservationsForFile(fingerprint: string, kind: SubjectKindFilter): Promise<Result<{ cropPaths: string[] }, AppError>> {
     return this.write((db, client) => {
-      const observationRows = db.select().from(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).all();
+      const scope = and(eq(faceObservations.fingerprint, fingerprint), observationsOfKind(kind));
+      const observationRows = db.select().from(faceObservations).where(scope).all();
       const cropPaths = observationRows.map((row) => row.cropPath).filter((value): value is string => typeof value === 'string' && value.length > 0);
       const affectedPersonIds = affectedPersonIdsOf(observationRows);
       deleteDecisionsAnchoredOnObservations(db, observationRows.map((row) => row.obsId));
-      db.delete(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).run();
+      db.delete(faceObservations).where(scope).run();
       recomputeAffectedPersons(db, affectedPersonIds);
       syncSearchDocument(db, client, fingerprint);
       return { cropPaths };
     });
   }
 
-  async listUnassignedFaceObservations(): Promise<Result<FaceObservation[], AppError>> {
+  async listUnassignedFaceObservations(kind: SubjectKind): Promise<Result<FaceObservation[], AppError>> {
     return this.read((db) =>
-      db.select().from(faceObservations).where(isNull(faceObservations.personId)).all()
+      db.select().from(faceObservations).where(and(isNull(faceObservations.personId), observationsOfKind(kind))).all()
         .map(rowToFaceObservation));
   }
 
-  async listPeople(): Promise<Result<Person[], AppError>> {
-    return this.read((db) => db.select().from(people).all().map(rowToPerson));
+  async listPeople(kind: SubjectKindFilter): Promise<Result<Person[], AppError>> {
+    return this.read((db) => db.select().from(people).where(peopleOfKind(kind)).all().map(rowToPerson));
   }
 
   async getPerson(personId: string): Promise<Result<Person | null, AppError>> {
@@ -1653,7 +1666,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       if (row === undefined) throw new CatalogAppError(appError('not_found', 'Person not found'));
       const person = rowToPerson(row);
       db.update(people).set({
-        centroid: embeddingToBlob(updateCentroid(person.centroid, person.exemplarCount, z.array(z.number().finite()).length(128).parse(embedding))),
+        centroid: embeddingToBlob(updateCentroid(person.centroid, person.exemplarCount, subjectEmbeddingSchema(person.kind).parse(embedding))),
         exemplarCount: person.exemplarCount + 1,
       }).where(eq(people.personId, personId)).run();
     });
@@ -1670,20 +1683,18 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     });
   }
 
-  async listFaceObservations(input: { fingerprint?: string | undefined; personId?: string | undefined } = {}): Promise<Result<FaceObservation[], AppError>> {
+  async listFaceObservations(input: { kind: SubjectKindFilter; fingerprint?: string | undefined; personId?: string | undefined }): Promise<Result<FaceObservation[], AppError>> {
     return this.read((db) => {
-      if (input.fingerprint !== undefined) {
-        return db.select().from(faceObservations).where(eq(faceObservations.fingerprint, input.fingerprint)).all().map(rowToFaceObservation);
-      }
-      if (input.personId !== undefined) {
-        return db.select().from(faceObservations).where(eq(faceObservations.personId, input.personId)).all().map(rowToFaceObservation);
-      }
-      return db.select().from(faceObservations).all().map(rowToFaceObservation);
+      const scope = input.fingerprint !== undefined
+        ? eq(faceObservations.fingerprint, input.fingerprint)
+        : input.personId !== undefined ? eq(faceObservations.personId, input.personId) : undefined;
+      return db.select().from(faceObservations).where(and(scope, observationsOfKind(input.kind))).all().map(rowToFaceObservation);
     });
   }
 
-  async listPeoplePairDecisions(): Promise<Result<PeoplePairDecision[], AppError>> {
+  async listPeoplePairDecisions(kind: SubjectKind): Promise<Result<PeoplePairDecision[], AppError>> {
     return this.read((db) => peoplePairDecisionSchema.array().parse(db.select().from(peoplePairDecisions)
+      .where(decisionsOfKind(db, kind))
       .orderBy(asc(peoplePairDecisions.obsAId), asc(peoplePairDecisions.obsBId)).all()));
   }
 
@@ -1695,6 +1706,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       if (a === undefined || b === undefined || a.personId !== row.personAId || b.personId !== row.personBId) {
         throw new CatalogAppError(appError('conflict', 'Pair anchors changed before the decision was recorded'));
       }
+      if (a.kind !== b.kind) throw new CatalogAppError(appError('validation', 'A pet and a person cannot be compared'));
       db.insert(peoplePairDecisions).values(row).onConflictDoUpdate({
         target: [peoplePairDecisions.obsAId, peoplePairDecisions.obsBId], set: row,
       }).run();
@@ -1708,9 +1720,9 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     });
   }
 
-  async latestUserPeoplePairDecision(): Promise<Result<PeoplePairDecision | null, AppError>> {
+  async latestUserPeoplePairDecision(kind: SubjectKind): Promise<Result<PeoplePairDecision | null, AppError>> {
     return this.read((db) => {
-      const row = db.select().from(peoplePairDecisions).where(eq(peoplePairDecisions.source, 'user'))
+      const row = db.select().from(peoplePairDecisions).where(and(eq(peoplePairDecisions.source, 'user'), decisionsOfKind(db, kind)))
         .orderBy(desc(peoplePairDecisions.decidedAt), asc(peoplePairDecisions.obsAId), asc(peoplePairDecisions.obsBId)).get();
       return row === undefined ? null : peoplePairDecisionSchema.parse(row);
     });
@@ -1725,18 +1737,20 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       const ids = z.array(z.string().min(1)).parse(obsIds);
       const result = new Map<string, Float32Array>();
       for (let offset = 0; offset < ids.length; offset += 500) {
-        const rows = db.select({ obsId: faceObservations.obsId, embedding: faceObservations.embedding }).from(faceObservations)
+        const rows = db.select({ obsId: faceObservations.obsId, kind: faceObservations.kind, embedding: faceObservations.embedding }).from(faceObservations)
           .where(inArray(faceObservations.obsId, ids.slice(offset, offset + 500))).all();
-        for (const row of rows) result.set(z.string().min(1).parse(row.obsId), new Float32Array(z.array(z.number().finite()).length(128).parse(blobToEmbedding(z.instanceof(Uint8Array).parse(row.embedding)))));
+        for (const row of rows) result.set(z.string().min(1).parse(row.obsId), new Float32Array(subjectEmbeddingSchema(subjectKindOf(row.kind)).parse(blobToEmbedding(z.instanceof(Uint8Array).parse(row.embedding), subjectKindOf(row.kind)))));
       }
       return result;
     });
   }
 
-  async listFaceObservationSummaries(): Promise<Result<FaceObservationSummary[], AppError>> {
+  async listFaceObservationSummaries(kind: SubjectKindFilter): Promise<Result<FaceObservationSummary[], AppError>> {
     return this.read((_db, client) => {
       const rows = client.exec(
-        'SELECT obs_id, fingerprint, person_id, quality, crop_path, media FROM face_observations',
+        `SELECT obs_id, fingerprint, person_id, quality, crop_path, media, species FROM face_observations
+          WHERE $kind = 'all' OR kind = $kind`,
+        { $kind: kind },
       )[0]?.values ?? [];
       return rows.map((row) => ({
         obsId: stringValue(row[0]),
@@ -1745,6 +1759,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
         quality: nullableNumberValue(row[3]) ?? 0,
         cropPath: nullableStringValue(row[4]),
         media: row[5] === 'photo' ? 'photo' as const : 'video' as const,
+        ...speciesOf(row[6]),
       }));
     });
   }
@@ -1764,6 +1779,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
             quality: observation.quality,
             personId: observation.personId,
             cropPath: observation.cropPath,
+            species: observation.species ?? null,
           },
         })
         .run();
@@ -1787,6 +1803,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
       const from = db.select().from(people).where(eq(people.personId, input.fromPersonId)).get();
       const to = db.select().from(people).where(eq(people.personId, input.toPersonId)).get();
       if (from === undefined || to === undefined) throw new CatalogAppError(appError('not_found', 'Person not found'));
+      if (from.kind !== to.kind) throw new CatalogAppError(appError('validation', 'A pet and a person cannot be merged'));
       const rows = db.select().from(faceObservations).where(eq(faceObservations.personId, input.fromPersonId)).all();
       const affectedFingerprints = uniqueFingerprints([
         ...rows,
@@ -1805,7 +1822,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
         person_b_id = (SELECT person_id FROM face_observations WHERE obs_id = obs_b_id)`);
       const embeddings = db.select().from(faceObservations).where(eq(faceObservations.personId, input.toPersonId)).all()
         .map((row) => rowToFaceObservation(row).embedding);
-      const centroid = centroidFor(embeddings);
+      const centroid = centroidFor(embeddings, subjectKindOf(to.kind));
       db.update(people).set({
         centroid: embeddingToBlob(centroid),
         exemplarCount: embeddings.length,
@@ -1839,17 +1856,18 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     });
   }
 
-  async purgeFaces(): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>> {
+  async purgeFaces(kind: SubjectKind): Promise<Result<{ peopleDeleted: number; observationsDeleted: number; cropPaths: string[] }, AppError>> {
     return this.write((db, client) => {
-      const observationRows = db.select().from(faceObservations).all();
-      const peopleRows = db.select().from(people).all();
+      const observationRows = db.select().from(faceObservations).where(observationsOfKind(kind)).all();
+      const peopleRows = db.select().from(people).where(peopleOfKind(kind)).all();
       const affectedFingerprints = uniqueFingerprints(observationRows);
       for (const row of observationRows) {
         if (row.cropPath !== null) client.run('INSERT OR IGNORE INTO pending_face_crop_cleanup (crop_path, person_id) VALUES (?, ?)', [row.cropPath, row.personId]);
       }
-      db.delete(peoplePairDecisions).run();
-      db.delete(faceObservations).run();
-      db.delete(people).run();
+      db.delete(peoplePairDecisions).where(decisionsOfKind(db, kind)).run();
+      db.delete(faceObservations).where(observationsOfKind(kind)).run();
+      db.delete(people).where(peopleOfKind(kind)).run();
+      if (kind === 'pet') db.delete(petIndexState).run();
       for (const fingerprint of affectedFingerprints) syncSearchDocument(db, client, fingerprint);
       return { peopleDeleted: peopleRows.length, observationsDeleted: observationRows.length, cropPaths: pendingCropPaths(client) };
     });
@@ -1859,14 +1877,14 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     return this.write((_db, client) => { client.run('DELETE FROM pending_face_crop_cleanup WHERE crop_path = ?', [z.string().parse(cropPath)]); });
   }
 
-  async faceStatus(): Promise<Result<FaceStatusCounts, AppError>> {
+  async faceStatus(kind: SubjectKind): Promise<Result<FaceStatusCounts, AppError>> {
     return this.read((_db, client) => {
       const row = z.array(z.number()).length(8).parse(client.exec(`SELECT
-        (SELECT COUNT(*) FROM people), COUNT(*), COUNT(person_id), COUNT(*) - COUNT(person_id),
+        (SELECT COUNT(*) FROM people WHERE kind = $kind), COUNT(*), COUNT(person_id), COUNT(*) - COUNT(person_id),
         COUNT(DISTINCT fingerprint), COUNT(DISTINCT CASE WHEN media = 'video' THEN fingerprint END),
         COUNT(DISTINCT CASE WHEN media = 'photo' THEN fingerprint END),
-        (SELECT COUNT(*) FROM face_index_state WHERE engine_version < ?)
-        FROM face_observations`, [FACE_ENGINE_VERSION])[0]?.values[0]);
+        (SELECT COUNT(*) FROM ${kind === 'pet' ? 'pet_index_state' : 'face_index_state'} WHERE engine_version < $engineVersion)
+        FROM face_observations WHERE kind = $kind`, { $kind: kind, $engineVersion: SUBJECT_ENGINE_VERSION[kind] })[0]?.values[0]);
       return {
         people: numberValue(row[0]), observations: numberValue(row[1]), assignedObservations: numberValue(row[2]),
         unassignedObservations: numberValue(row[3]), filesIndexed: numberValue(row[4]), videosIndexed: numberValue(row[5]),
@@ -1876,6 +1894,7 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   }
 
   async replaceFaceClustering(input: {
+    kind: SubjectKind;
     people: readonly Person[];
     assignments: readonly { obsId: string; personId: string | null }[];
   }): Promise<Result<{
@@ -1885,22 +1904,27 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
     affectedFingerprints: string[];
   }, AppError>> {
     return this.write((db, client) => {
+      if (input.people.some((person) => person.kind !== input.kind)) {
+        throw new CatalogAppError(appError('validation', 'A clustering can only replace subjects of its own kind'));
+      }
+      const observationScope = observationsOfKind(input.kind);
+      const peopleScope = peopleOfKind(input.kind);
       const beforeObservations = new Map(
-        db.select().from(faceObservations).all().map((row) => [row.obsId, row.personId]),
+        db.select().from(faceObservations).where(observationScope).all().map((row) => [row.obsId, row.personId]),
       );
-      const beforeNames = new Map(db.select({ personId: people.personId, displayName: people.displayName }).from(people).all().map((row) => [row.personId, row.displayName]));
+      const beforeNames = new Map(db.select({ personId: people.personId, displayName: people.displayName }).from(people).where(peopleScope).all().map((row) => [row.personId, row.displayName]));
       const afterNames = new Map(input.people.map((person) => [person.personId, person.displayName]));
       const personsDeleted = beforeNames.size;
-      db.delete(people).run();
+      db.delete(people).where(peopleScope).run();
       for (const person of input.people) db.insert(people).values(personToRow(person)).run();
 
       let observationsReassigned = 0;
       const affected = new Set<string>();
-      for (const row of db.select({ fingerprint: faceObservations.fingerprint, personId: faceObservations.personId }).from(faceObservations).all()) {
+      for (const row of db.select({ fingerprint: faceObservations.fingerprint, personId: faceObservations.personId }).from(faceObservations).where(observationScope).all()) {
         if (row.personId !== null && beforeNames.get(row.personId) !== afterNames.get(row.personId)) affected.add(row.fingerprint);
       }
       for (const assignment of input.assignments) {
-        const row = db.select().from(faceObservations).where(eq(faceObservations.obsId, assignment.obsId)).get();
+        const row = db.select().from(faceObservations).where(and(eq(faceObservations.obsId, assignment.obsId), observationScope)).get();
         if (row === undefined) continue;
         if (beforeObservations.get(assignment.obsId) !== assignment.personId) {
           observationsReassigned += 1;
@@ -2042,6 +2066,19 @@ export class SqliteGlobalCatalogStore implements GlobalCatalogStore {
   }
 }
 
+const PRE_V16_OBSERVATION_COLUMNS = {
+  obsId: faceObservations.obsId,
+  fingerprint: faceObservations.fingerprint,
+  kind: faceObservations.kind,
+  frameTsS: faceObservations.frameTsS,
+  bboxJson: faceObservations.bboxJson,
+  embedding: faceObservations.embedding,
+  quality: faceObservations.quality,
+  personId: faceObservations.personId,
+  cropPath: faceObservations.cropPath,
+  media: faceObservations.media,
+};
+
 const photoObservationMigrationRowSchema = z.object({
   obsId: z.string(),
   fingerprint: z.string(),
@@ -2146,6 +2183,9 @@ const migrate = (client: SqliteClient, backupDirectory: string, currentVersion: 
   if (currentVersion < 19 || !hasCatalogTable(client, 'people_pair_decisions')) {
     for (const statement of migrateGlobalCatalogSchemaSqlV19) runMigrationStatement(client, statement);
   }
+  if (currentVersion < 20) {
+    for (const statement of migrateGlobalCatalogSchemaSqlV20) runMigrationStatement(client, statement);
+  }
   if (currentVersion < GLOBAL_CATALOG_SCHEMA_VERSION) {
     client.run('DELETE FROM schema_meta');
     const db = drizzleSqlite(client, { schema: globalCatalogSchema });
@@ -2173,7 +2213,7 @@ const missingCatalogCollectionIndexes = (client: SqliteClient): string[] => {
 const backupAndDeleteImportedPhotoObservations = (client: SqliteClient, backupDirectory: string): void => {
   const db = drizzleSqlite(client, { schema: globalCatalogSchema });
   const rows = photoObservationMigrationRowSchema.array().parse(
-    db.select().from(faceObservations).where(eq(faceObservations.media, 'photo')).all(),
+    db.select(PRE_V16_OBSERVATION_COLUMNS).from(faceObservations).where(eq(faceObservations.media, 'photo')).all(),
   );
   if (rows.length === 0) return;
   mkdirSync(backupDirectory, { recursive: true });
@@ -2381,12 +2421,32 @@ const upsertAnalysisConfig = (db: GlobalDrizzle, variant: CatalogVariant): void 
     .run();
 };
 
+const subjectKindOf = (value: unknown): SubjectKind => (value === 'pet' ? 'pet' : 'face');
+
+const speciesOf = (value: unknown): { species?: PetSpecies } => {
+  const parsed = petSpeciesSchema.safeParse(value);
+  return parsed.success ? { species: parsed.data } : {};
+};
+
+const indexStateFor = (kind: SubjectKind) => (kind === 'pet' ? petIndexState : faceIndexState);
+
+const peopleOfKind = (kind: SubjectKindFilter) => (kind === 'all' ? undefined : eq(people.kind, kind));
+
+const observationsOfKind = (kind: SubjectKindFilter) => (kind === 'all' ? undefined : eq(faceObservations.kind, kind));
+
+const decisionsOfKind = (db: GlobalDrizzle, kind: SubjectKind) => {
+  const petObservationIds = db.select({ obsId: faceObservations.obsId }).from(faceObservations).where(observationsOfKind('pet'));
+  return kind === 'pet'
+    ? inArray(peoplePairDecisions.obsAId, petObservationIds)
+    : notInArray(peoplePairDecisions.obsAId, petObservationIds);
+};
+
 const rowToPerson = (row: typeof people.$inferSelect): Person => ({
   personId: row.personId,
   displayName: row.displayName,
-  kind: 'face',
+  kind: subjectKindOf(row.kind),
   createdAt: row.createdAt,
-  centroid: blobToEmbedding(row.centroid),
+  centroid: blobToEmbedding(row.centroid, subjectKindOf(row.kind)),
   exemplarCount: row.exemplarCount,
 });
 
@@ -2402,14 +2462,15 @@ const personToRow = (person: Person): typeof people.$inferInsert => ({
 const rowToFaceObservation = (row: typeof faceObservations.$inferSelect): FaceObservation => ({
   obsId: row.obsId,
   fingerprint: row.fingerprint,
-  kind: 'face',
+  kind: subjectKindOf(row.kind),
   frameTsS: row.frameTsS,
   bbox: parseBbox(row.bboxJson),
-  embedding: blobToEmbedding(row.embedding),
+  embedding: blobToEmbedding(row.embedding, subjectKindOf(row.kind)),
   quality: row.quality ?? 0,
   personId: row.personId,
   cropPath: row.cropPath,
   media: row.media === 'photo' ? 'photo' : 'video',
+  ...speciesOf(row.species),
 });
 
 const faceObservationToRow = (observation: FaceObservation): typeof faceObservations.$inferInsert => ({
@@ -2423,6 +2484,7 @@ const faceObservationToRow = (observation: FaceObservation): typeof faceObservat
   personId: observation.personId,
   cropPath: observation.cropPath,
   media: observation.media,
+  species: observation.species ?? null,
 });
 
 const parseBbox = (value: string | null): FaceObservation['bbox'] => {
@@ -2436,13 +2498,15 @@ const parseBbox = (value: string | null): FaceObservation['bbox'] => {
   return { x: 0, y: 0, width: 1, height: 1 };
 };
 
+const zeroEmbedding = (kind: SubjectKind): number[] => Array.from({ length: EMBEDDING_DIM_BY_KIND[kind] }, () => 0);
+
 const embeddingToBlob = (embedding: readonly number[]): Buffer => {
   const array = new Float32Array(embedding);
   return Buffer.from(array.buffer, array.byteOffset, array.byteLength);
 };
 
-const blobToEmbedding = (value: unknown): number[] => {
-  if (!(value instanceof Uint8Array)) return Array.from({ length: 128 }, () => 0);
+const blobToEmbedding = (value: unknown, kind: SubjectKind): number[] => {
+  if (!(value instanceof Uint8Array)) return zeroEmbedding(kind);
   const floats = new Float32Array(new Uint8Array(value).buffer);
   const embedding: number[] = [];
   for (const component of floats) embedding.push(component);
@@ -2584,7 +2648,7 @@ const groupVariantTagNames = (
 };
 
 const faceNamesForFingerprint = (db: GlobalDrizzle, fingerprint: string): string[] => {
-  const observationRows = db.select().from(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).all();
+  const observationRows = db.select({ personId: faceObservations.personId }).from(faceObservations).where(eq(faceObservations.fingerprint, fingerprint)).all();
   const names = new Set<string>();
   for (const observation of observationRows) {
     if (observation.personId === null) continue;
@@ -3087,15 +3151,15 @@ const recomputeAffectedPersons = (db: GlobalDrizzle, personIds: readonly string[
     }
     const embeddings = remaining.map((row) => rowToFaceObservation(row).embedding);
     db.update(people)
-      .set({ centroid: embeddingToBlob(centroidFor(embeddings)), exemplarCount: embeddings.length })
+      .set({ centroid: embeddingToBlob(centroidFor(embeddings, subjectKindOf(remaining[0]?.kind))), exemplarCount: embeddings.length })
       .where(eq(people.personId, personId))
       .run();
   }
 };
 
-const centroidFor = (embeddings: readonly (readonly number[])[]): number[] => {
-  if (embeddings.length === 0) return Array.from({ length: 128 }, () => 0);
-  const totals = Array.from({ length: 128 }, () => 0);
+const centroidFor = (embeddings: readonly (readonly number[])[], kind: SubjectKind): number[] => {
+  const totals = zeroEmbedding(kind);
+  if (embeddings.length === 0) return totals;
   for (const embedding of embeddings) {
     embedding.forEach((value, index) => {
       const current = totals[index];

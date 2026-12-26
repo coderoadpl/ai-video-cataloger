@@ -1,12 +1,22 @@
 import { z } from 'zod';
 
-export const SUBJECT_KINDS = ['face'] as const;
+export const SUBJECT_KINDS = ['face', 'pet'] as const;
 export const subjectKindSchema = z.enum(SUBJECT_KINDS);
 export type SubjectKind = z.output<typeof subjectKindSchema>;
 
+export const PET_SPECIES = ['dog', 'cat'] as const;
+export const petSpeciesSchema = z.enum(PET_SPECIES);
+export type PetSpecies = z.output<typeof petSpeciesSchema>;
+
 export const FACE_EMBEDDING_DIM = 128;
 
+export const PET_EMBEDDING_DIM = 384;
+
+export const EMBEDDING_DIM_BY_KIND = { face: FACE_EMBEDDING_DIM, pet: PET_EMBEDDING_DIM } as const;
+
 export const FACE_ENGINE_VERSION = 2;
+
+export const PET_ENGINE_VERSION = 1;
 
 export const DEFAULT_FACE_CLUSTER_CUT_SIMILARITY = 0.56;
 
@@ -30,6 +40,61 @@ export const FACE_QUALITY = {
   minScore: 0.7,
   minBoxPx: 48,
 } as const;
+
+export const SUBJECT_ENGINE_VERSION = {
+  face: FACE_ENGINE_VERSION,
+  pet: PET_ENGINE_VERSION,
+} as const satisfies Record<SubjectKind, number>;
+
+export const PET_CLUSTERING = {
+  reviewBandMin: 0.2,
+  clusterCutSimilarity: 0.35,
+  minStrongFraction: 0.3,
+  autoAssignSimilarity: 0.6,
+  autoAssignMargin: 0.08,
+  newClusterSimilarity: 0.35,
+  newClusterMinObservations: 2,
+} as const;
+
+export const PET_QUALITY = {
+  minScore: 0.55,
+  minBoxPx: 48,
+} as const;
+
+interface SubjectClusteringProfile {
+  embeddingDim: number;
+  personIdPrefix: string;
+  identityMinScore: number;
+  minBoxPx: number;
+  reviewBandMin: number;
+  clusterCutSimilarity: number;
+  minStrongFraction: number;
+  autoAssignSimilarity: number;
+  autoAssignMargin: number;
+  newClusterSimilarity: number;
+  newClusterMinObservations: number;
+  separatesByPhotoAndSpecies: boolean;
+}
+
+const CLUSTERING_PROFILES: Record<SubjectKind, SubjectClusteringProfile> = {
+  face: {
+    ...FACE_CLUSTERING,
+    embeddingDim: FACE_EMBEDDING_DIM,
+    personIdPrefix: 'person-',
+    identityMinScore: FACE_IDENTITY_MIN_SCORE,
+    minBoxPx: FACE_QUALITY.minBoxPx,
+    minStrongFraction: FACE_CLUSTER_MIN_STRONG_FRACTION,
+    separatesByPhotoAndSpecies: false,
+  },
+  pet: {
+    ...PET_CLUSTERING,
+    embeddingDim: PET_EMBEDDING_DIM,
+    personIdPrefix: 'pet-',
+    identityMinScore: PET_QUALITY.minScore,
+    minBoxPx: PET_QUALITY.minBoxPx,
+    separatesByPhotoAndSpecies: true,
+  },
+};
 
 export const FACE_LIMITS = {
   maxFramesPerVideo: 6,
@@ -68,6 +133,7 @@ export const selectDisplayedExemplars = <T extends ExemplarCandidate>(observatio
 export interface FaceObservationSummary extends ExemplarCandidate {
   personId: string | null;
   media: 'video' | 'photo';
+  species?: PetSpecies;
 }
 
 export interface PersonObservationTotals {
@@ -126,8 +192,15 @@ export interface FaceObsIdParts {
   detectionIndex: number;
 }
 
-export const parseFaceObsId = (obsId: string): FaceObsIdParts | null => {
-  const marker = ':face:';
+export const parseFaceObsId = (obsId: string): FaceObsIdParts | null => parseSubjectObsId(obsId, 'face');
+
+export const petObsId = (parts: FaceObsIdParts): string =>
+  `${parts.fingerprint}:pet:${parts.frameIndex}:${parts.detectionIndex}`;
+
+export const parsePetObsId = (obsId: string): FaceObsIdParts | null => parseSubjectObsId(obsId, 'pet');
+
+const parseSubjectObsId = (obsId: string, kind: SubjectKind): FaceObsIdParts | null => {
+  const marker = `:${kind}:`;
   const markerIndex = obsId.indexOf(marker);
   if (markerIndex <= 0) return null;
   const fingerprint = obsId.slice(0, markerIndex);
@@ -247,16 +320,24 @@ export const faceLandmarksSchema = z.object({
 });
 export type FaceLandmarks = z.output<typeof faceLandmarksSchema>;
 
-export const faceEmbeddingSchema = z.array(z.number()).length(FACE_EMBEDDING_DIM);
-export type FaceEmbedding = z.output<typeof faceEmbeddingSchema>;
+const embeddingSchema = z.array(z.number());
+
+const matchesKindDimension = (kind: SubjectKind, embedding: readonly number[]): boolean =>
+  embedding.length === EMBEDDING_DIM_BY_KIND[kind];
+
+export const subjectEmbeddingSchema = (kind: SubjectKind): z.ZodType<number[]> =>
+  embeddingSchema.length(EMBEDDING_DIM_BY_KIND[kind]);
 
 export const personSchema = z.object({
   personId: z.string().min(1),
   displayName: z.string().min(1).nullable(),
   kind: subjectKindSchema,
   createdAt: z.iso.datetime(),
-  centroid: faceEmbeddingSchema,
+  centroid: embeddingSchema,
   exemplarCount: z.number().int().nonnegative(),
+}).refine((person) => matchesKindDimension(person.kind, person.centroid), {
+  path: ['centroid'],
+  message: 'Centroid length does not match the subject kind',
 });
 export type Person = z.output<typeof personSchema>;
 
@@ -264,13 +345,20 @@ export const faceObservationSchema = z.object({
   obsId: z.string().min(1),
   fingerprint: z.string().min(1),
   kind: subjectKindSchema,
+  species: petSpeciesSchema.nullable().optional(),
   frameTsS: z.number().nonnegative().nullable(),
   bbox: faceBoxSchema,
-  embedding: faceEmbeddingSchema,
+  embedding: embeddingSchema,
   quality: z.number(),
   personId: z.string().min(1).nullable(),
   cropPath: z.string().min(1).nullable(),
   media: z.enum(['video', 'photo']).default('video'),
+}).refine((observation) => matchesKindDimension(observation.kind, observation.embedding), {
+  path: ['embedding'],
+  message: 'Embedding length does not match the subject kind',
+}).refine((observation) => (observation.kind === 'pet') === ((observation.species ?? null) !== null), {
+  path: ['species'],
+  message: 'Species is required for a pet and forbidden for a face',
 });
 export type FaceObservation = z.output<typeof faceObservationSchema>;
 
@@ -328,7 +416,9 @@ export type FaceAssignment =
 export const classifyFace = (
   embedding: readonly number[],
   people: readonly PersonCentroid[],
+  kind: SubjectKind = 'face',
 ): FaceAssignment => {
+  const profile = CLUSTERING_PROFILES[kind];
   const ranked = people
     .map((person) => ({ personId: person.personId, similarity: cosineSimilarity(embedding, person.centroid) }))
     .sort((left, right) => right.similarity - left.similarity);
@@ -339,10 +429,10 @@ export const classifyFace = (
   const runnerUp = ranked[1]?.similarity ?? 0;
   const margin = best.similarity - runnerUp;
 
-  if (best.similarity >= FACE_CLUSTERING.autoAssignSimilarity && margin >= FACE_CLUSTERING.autoAssignMargin) {
+  if (best.similarity >= profile.autoAssignSimilarity && margin >= profile.autoAssignMargin) {
     return { decision: 'assign', personId: best.personId, similarity: best.similarity, margin };
   }
-  if (best.similarity >= FACE_CLUSTERING.reviewBandMin) {
+  if (best.similarity >= profile.reviewBandMin) {
     return { decision: 'review', personId: best.personId, similarity: best.similarity, margin };
   }
   return { decision: 'unassigned', similarity: best.similarity, margin };
@@ -370,6 +460,7 @@ const unitDistance = (left: UnitVector, right: UnitVector): number => {
 };
 
 interface SeedPool {
+  profile: SubjectClusteringProfile;
   units: readonly UnitVector[];
   compatible: (left: number, right: number) => boolean;
   available: (index: number) => boolean;
@@ -380,10 +471,12 @@ interface SeedPool {
 const MAX_TRACKED_SEED_NEIGHBOURS = 256;
 
 const createSeedPool = (
+  profile: SubjectClusteringProfile,
   units: readonly UnitVector[],
   compatible: (left: number, right: number) => boolean,
   available: (index: number) => boolean,
 ): SeedPool => ({
+  profile,
   units,
   compatible,
   available,
@@ -394,7 +487,7 @@ const createSeedPool = (
 const supports = (pool: SeedPool, candidate: number, other: number): boolean =>
   candidate !== other && pool.compatible(candidate, other)
   && unitDot(pool.units[candidate] ?? new Float32Array(), pool.units[other] ?? new Float32Array())
-    >= FACE_CLUSTERING.newClusterSimilarity;
+    >= pool.profile.newClusterSimilarity;
 
 const rememberNeighbour = (pool: SeedPool, candidate: number, other: number): void => {
   const neighbours = pool.similarNeighbours[candidate];
@@ -409,7 +502,7 @@ function* countSupporters(pool: SeedPool, indices: readonly number[]): Generator
     const unit = pool.units[candidate] ?? new Float32Array();
     for (let otherPosition = position + 1; otherPosition < indices.length; otherPosition += 1) {
       const other = indices[otherPosition] ?? 0;
-      if (unitDot(unit, pool.units[other] ?? new Float32Array()) < FACE_CLUSTERING.newClusterSimilarity) continue;
+      if (unitDot(unit, pool.units[other] ?? new Float32Array()) < pool.profile.newClusterSimilarity) continue;
       rememberNeighbour(pool, candidate, other);
       rememberNeighbour(pool, other, candidate);
       if (pool.compatible(candidate, other)) pool.supporterCounts[candidate] = (pool.supporterCounts[candidate] ?? 0) + 1;
@@ -460,9 +553,9 @@ function* pickClusterSeed(pool: SeedPool, indices: readonly number[]): Generator
   const attempted = new Set<number>();
   for (;;) {
     const anchor = mostSupportedCandidate(pool, indices, attempted);
-    if (anchor === undefined || (pool.supporterCounts[anchor] ?? 0) + 1 < FACE_CLUSTERING.newClusterMinObservations) return [];
+    if (anchor === undefined || (pool.supporterCounts[anchor] ?? 0) + 1 < pool.profile.newClusterMinObservations) return [];
     const group = groupAroundAnchor(pool, indices, anchor);
-    if (group.length >= FACE_CLUSTERING.newClusterMinObservations) return group.sort((left, right) => left - right);
+    if (group.length >= pool.profile.newClusterMinObservations) return group.sort((left, right) => left - right);
     attempted.add(anchor);
     yield 'identities';
   }
@@ -477,18 +570,19 @@ const drainSteps = <T>(steps: Generator<unknown, T>): T => {
 export const findNewClusterSeed = (
   embeddings: readonly (readonly number[])[],
   compatible: (left: number, right: number) => boolean = () => true,
+  kind: SubjectKind = 'face',
 ): number[] => {
   const indices = embeddings.map((_embedding, index) => index);
-  const pool = createSeedPool(embeddings.map(toUnitVector), compatible, () => true);
+  const pool = createSeedPool(CLUSTERING_PROFILES[kind], embeddings.map(toUnitVector), compatible, () => true);
   return drainSteps((function* () {
     yield* countSupporters(pool, indices);
     return yield* pickClusterSeed(pool, indices);
   })());
 };
 
-const meanEmbedding = (embeddings: readonly (readonly number[])[]): number[] => {
-  if (embeddings.length === 0) return Array.from({ length: FACE_EMBEDDING_DIM }, () => 0);
-  const totals = Array.from({ length: FACE_EMBEDDING_DIM }, () => 0);
+const meanEmbedding = (embeddings: readonly (readonly number[])[], dimension: number): number[] => {
+  const totals = Array.from({ length: dimension }, () => 0);
+  if (embeddings.length === 0) return totals;
   for (const embedding of embeddings) {
     embedding.forEach((value, index) => {
       const current = totals[index];
@@ -498,7 +592,40 @@ const meanEmbedding = (embeddings: readonly (readonly number[])[]): number[] => 
   return normalizeEmbedding(totals.map((value) => value / embeddings.length));
 };
 
-export interface IdentityCandidate {
+export interface SubjectSighting {
+  fingerprint?: string | undefined;
+  media?: FaceObservation['media'] | undefined;
+  species?: PetSpecies | null | undefined;
+}
+
+interface SubjectTraits {
+  photos: Set<string>;
+  species: Set<PetSpecies>;
+}
+
+const NO_TRAITS: SubjectTraits = { photos: new Set(), species: new Set() };
+
+const traitsOf = (profile: SubjectClusteringProfile, sighting: SubjectSighting): SubjectTraits =>
+  !profile.separatesByPhotoAndSpecies
+    ? NO_TRAITS
+    : {
+        photos: new Set(sighting.media === 'photo' && sighting.fingerprint !== undefined ? [sighting.fingerprint] : []),
+        species: new Set(sighting.species === null || sighting.species === undefined ? [] : [sighting.species]),
+      };
+
+const areDistinctAnimals = (left: SubjectTraits, right: SubjectTraits): boolean => {
+  const [fewer, more] = left.photos.size <= right.photos.size ? [left.photos, right.photos] : [right.photos, left.photos];
+  for (const photo of fewer) if (more.has(photo)) return true;
+  for (const species of left.species) if (right.species.size > 0 && !right.species.has(species)) return true;
+  return false;
+};
+
+const absorbTraits = (target: SubjectTraits, source: SubjectTraits): void => {
+  for (const photo of source.photos) target.photos.add(photo);
+  for (const species of source.species) target.species.add(species);
+};
+
+export interface IdentityCandidate extends SubjectSighting {
   obsId: string;
   embedding: readonly number[];
   quality: number;
@@ -509,6 +636,8 @@ export interface IdentityPerson {
   centroid: readonly number[];
   exemplarCount: number;
   memberObsIds: readonly string[];
+  photoFingerprints?: readonly string[] | undefined;
+  species?: PetSpecies | null | undefined;
 }
 
 export type IdentityTarget =
@@ -525,6 +654,7 @@ interface IdentityGroup {
   unit: UnitVector;
   exemplarCount: number;
   members: Set<string>;
+  traits: SubjectTraits;
   drift: number;
   refreshedAtDrift: number;
 }
@@ -539,6 +669,7 @@ interface PlannedCandidate {
   embedding: readonly number[];
   unit: UnitVector;
   partners: ReadonlySet<string> | undefined;
+  traits: SubjectTraits;
   nearGroups: Map<number, TrackedSimilarity>;
 }
 
@@ -553,7 +684,9 @@ export function* planIdentityAssignmentSteps(
   pool: readonly IdentityCandidate[],
   people: readonly IdentityPerson[],
   cannotLink: readonly (readonly [string, string])[],
+  kind: SubjectKind = 'face',
 ): Generator<'identities', IdentityStep[]> {
+  const profile = CLUSTERING_PROFILES[kind];
   const blocked = new Map<string, Set<string>>();
   for (const [left, right] of cannotLink) {
     blocked.set(left, (blocked.get(left) ?? new Set<string>()).add(right));
@@ -567,17 +700,22 @@ export function* planIdentityAssignmentSteps(
       unit: toUnitVector(person.centroid),
       exemplarCount: person.exemplarCount,
       members: new Set(person.memberObsIds),
+      traits: {
+        photos: new Set(person.photoFingerprints ?? []),
+        species: new Set(person.species === null || person.species === undefined ? [] : [person.species]),
+      },
       drift: 0,
       refreshedAtDrift: 0,
     }));
   const candidates: PlannedCandidate[] = [...pool]
-    .filter((candidate) => candidate.quality >= FACE_IDENTITY_MIN_SCORE)
+    .filter((candidate) => candidate.quality >= profile.identityMinScore)
     .sort((left, right) => right.quality - left.quality || left.obsId.localeCompare(right.obsId))
     .map((candidate) => ({
       obsId: candidate.obsId,
       embedding: candidate.embedding,
       unit: toUnitVector(candidate.embedding),
       partners: blocked.get(candidate.obsId),
+      traits: traitsOf(profile, candidate),
       nearGroups: new Map(),
     }));
   const assigned = new Uint8Array(candidates.length);
@@ -589,6 +727,7 @@ export function* planIdentityAssignmentSteps(
   const unassignedIndices = (): number[] => indices.filter((index) => assigned[index] === 0);
 
   const blocks = (group: IdentityGroup, candidate: PlannedCandidate): boolean => {
+    if (areDistinctAnimals(group.traits, candidate.traits)) return true;
     if (candidate.partners === undefined) return false;
     for (const partner of candidate.partners) if (group.members.has(partner)) return true;
     return false;
@@ -635,8 +774,8 @@ export function* planIdentityAssignmentSteps(
         runnerUp = similarity;
       }
     }
-    const clears = bestSimilarity >= FACE_CLUSTERING.autoAssignSimilarity
-      && bestSimilarity - runnerUp >= FACE_CLUSTERING.autoAssignMargin;
+    const clears = bestSimilarity >= profile.autoAssignSimilarity
+      && bestSimilarity - runnerUp >= profile.autoAssignMargin;
     return clears ? best : undefined;
   };
 
@@ -654,6 +793,7 @@ export function* planIdentityAssignmentSteps(
       group.unit = unit;
       group.exemplarCount += 1;
       group.members.add(candidate.obsId);
+      absorbTraits(group.traits, candidate.traits);
       steps.push({ kind: 'assign', obsId: candidate.obsId, target: group.target });
       progressed = true;
       yield* markAssigned([index]);
@@ -665,15 +805,17 @@ export function* planIdentityAssignmentSteps(
 
   function* seedPass(): Generator<'identities', boolean> {
     const usable = unassignedIndices();
-    if (usable.length < FACE_CLUSTERING.newClusterMinObservations) return false;
+    if (usable.length < profile.newClusterMinObservations) return false;
     if (seedPool === undefined) {
       seedPool = createSeedPool(
+        profile,
         candidates.map((candidate) => candidate.unit),
         (left, right) => {
           const leftCandidate = candidates[left];
           const rightCandidate = candidates[right];
           return leftCandidate !== undefined && rightCandidate !== undefined
-            && rightCandidate.partners?.has(leftCandidate.obsId) !== true;
+            && rightCandidate.partners?.has(leftCandidate.obsId) !== true
+            && !areDistinctAnimals(leftCandidate.traits, rightCandidate.traits);
         },
         (index) => assigned[index] === 0,
       );
@@ -684,13 +826,16 @@ export function* planIdentityAssignmentSteps(
     const members = seed.flatMap((index) => candidates[index] ?? []);
     const index = createdCount;
     createdCount += 1;
-    const centroid = meanEmbedding(members.map((member) => member.embedding));
+    const centroid = meanEmbedding(members.map((member) => member.embedding), profile.embeddingDim);
+    const traits: SubjectTraits = { photos: new Set(), species: new Set() };
+    for (const member of members) absorbTraits(traits, member.traits);
     groups.push({
       target: { kind: 'created', index },
       centroid,
       unit: toUnitVector(centroid),
       exemplarCount: members.length,
       members: new Set(members.map((member) => member.obsId)),
+      traits,
       drift: 0,
       refreshedAtDrift: 0,
     });
@@ -712,9 +857,10 @@ export const planIdentityAssignments = (
   pool: readonly IdentityCandidate[],
   people: readonly IdentityPerson[],
   cannotLink: readonly (readonly [string, string])[],
-): IdentityStep[] => drainSteps(planIdentityAssignmentSteps(pool, people, cannotLink));
+  kind: SubjectKind = 'face',
+): IdentityStep[] => drainSteps(planIdentityAssignmentSteps(pool, people, cannotLink, kind));
 
-export interface FaceClusterInput {
+export interface FaceClusterInput extends SubjectSighting {
   obsId: string;
   embedding: readonly number[];
   quality: number;
@@ -736,14 +882,15 @@ export interface FaceClusteringOutcome {
 }
 
 export interface FaceClusteringOptions {
+  kind?: SubjectKind | undefined;
   constraints?: { mustLink: readonly (readonly [string, string])[]; cannotLink: readonly (readonly [string, string])[] };
   clusterCutSimilarity?: number | undefined;
   minStrongFraction?: number | undefined;
   onSimilarityBlock?: ((candidatePairs: number) => void) | undefined;
 }
 
-const personIdFromSeed = (seedObsId: string, taken: ReadonlySet<string>): string => {
-  const base = `person-${seedObsId.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase().slice(0, 32)}`;
+const personIdFromSeed = (prefix: string, seedObsId: string, taken: ReadonlySet<string>): string => {
+  const base = `${prefix}${seedObsId.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase().slice(0, 32)}`;
   if (!taken.has(base)) return base;
   let suffix = 2;
   while (taken.has(`${base}-${suffix}`)) suffix += 1;
@@ -756,6 +903,7 @@ interface AgglomerativeCluster {
   members: number[];
   minObsId: string;
   totals: number[];
+  traits: SubjectTraits;
 }
 
 interface MergeCandidate {
@@ -907,9 +1055,9 @@ class MergeHeap {
 const pairIds = (leftId: number, rightId: number): { leftId: number; rightId: number } =>
   leftId < rightId ? { leftId, rightId } : { leftId: rightId, rightId: leftId };
 
-const isClusterableFaceInput = (observation: FaceClusterInput): boolean =>
-  observation.quality >= FACE_IDENTITY_MIN_SCORE
-  && (observation.boxPx === undefined || observation.boxPx >= FACE_QUALITY.minBoxPx);
+const isClusterable = (profile: SubjectClusteringProfile, observation: FaceClusterInput): boolean =>
+  observation.quality >= profile.identityMinScore
+  && (observation.boxPx === undefined || observation.boxPx >= profile.minBoxPx);
 
 interface FacePairSum {
   sum: number;
@@ -1075,21 +1223,27 @@ class FaceSimilarityEdgeBuilder {
 export interface PreparedFaceClustering {
   ordered: FaceClusterInput[];
   unassignedObsIds: string[];
+  unassigned?: readonly FaceClusterInput[] | undefined;
   edges: FaceSimilarityEdges;
 }
 
 export const prepareFaceClustering = (
   observations: readonly FaceClusterInput[],
-  options: Pick<FaceClusteringOptions, 'onSimilarityBlock'> = {},
-): PreparedFaceClustering => {
+  options: Pick<FaceClusteringOptions, 'kind' | 'onSimilarityBlock'> = {},
+): PreparedFaceClustering => finishClusteringSteps(prepareFaceClusteringSteps(observations, options));
+
+function* prepareFaceClusteringSteps(
+  observations: readonly FaceClusterInput[],
+  options: Pick<FaceClusteringOptions, 'kind' | 'onSimilarityBlock'>,
+): Generator<'similarity', PreparedFaceClustering, void> {
+  const kind = options.kind ?? 'face';
+  const profile = CLUSTERING_PROFILES[kind];
   const allOrdered = [...observations].sort((left, right) => left.obsId.localeCompare(right.obsId));
-  const ordered = allOrdered.filter(isClusterableFaceInput);
-  const unassignedObsIds = allOrdered
-    .filter((observation) => !isClusterableFaceInput(observation))
-    .map((observation) => observation.obsId);
-  const edges = buildFaceSimilarityEdges(ordered, options.onSimilarityBlock);
-  return { ordered, unassignedObsIds, edges };
-};
+  const ordered = allOrdered.filter((observation) => isClusterable(profile, observation));
+  const unassigned = allOrdered.filter((observation) => !isClusterable(profile, observation));
+  const edges = yield* buildFaceSimilarityEdgeSteps(ordered, options.onSimilarityBlock, kind);
+  return { ordered, unassigned, unassignedObsIds: unassigned.map((observation) => observation.obsId), edges };
+}
 
 export const buildFaceSimilarityEdges = (
   ordered: readonly FaceClusterInput[],
@@ -1099,7 +1253,9 @@ export const buildFaceSimilarityEdges = (
 function* buildFaceSimilarityEdgeSteps(
   ordered: readonly FaceClusterInput[],
   onSimilarityBlock?: ((candidatePairs: number) => void) | undefined,
+  kind: SubjectKind = 'face',
 ): Generator<'similarity', FaceSimilarityEdges, void> {
+  const { reviewBandMin } = CLUSTERING_PROFILES[kind];
   let comparisons = 0;
   const builder = new FaceSimilarityEdgeBuilder(ordered.length);
   for (let leftBlockStart = 0; leftBlockStart < ordered.length; leftBlockStart += FACE_CLUSTERING.edgeBlockSize) {
@@ -1117,7 +1273,7 @@ function* buildFaceSimilarityEdgeSteps(
           comparisons += 1;
           if (comparisons % 512 === 0) yield 'similarity';
           const similarity = cosineSimilarity(left.embedding, right.embedding);
-          if (similarity < FACE_CLUSTERING.reviewBandMin) continue;
+          if (similarity < reviewBandMin) continue;
           builder.append(leftIndex, rightIndex, similarity);
         }
       }
@@ -1170,11 +1326,8 @@ export function* clusterFaceObservationSteps(
   observations: readonly FaceClusterInput[],
   options: FaceClusteringOptions = {},
 ): Generator<'similarity' | 'clustering', FaceClusteringOutcome, void> {
-  const allOrdered = [...observations].sort((left, right) => left.obsId.localeCompare(right.obsId));
-  const ordered = allOrdered.filter(isClusterableFaceInput);
-  const unassignedObsIds = allOrdered.filter((observation) => !isClusterableFaceInput(observation)).map((observation) => observation.obsId);
-  const edges = yield* buildFaceSimilarityEdgeSteps(ordered, options.onSimilarityBlock);
-  return yield* clusterPreparedFaceObservationSteps({ ordered, unassignedObsIds, edges }, options);
+  const prepared = yield* prepareFaceClusteringSteps(observations, options);
+  return yield* clusterPreparedFaceObservationSteps(prepared, options);
 }
 
 const finishClusteringSteps = <T>(steps: Generator<string, T, void>): T => {
@@ -1188,8 +1341,9 @@ function* clusterPreparedFaceObservationSteps(
   options: Omit<FaceClusteringOptions, 'onSimilarityBlock'> = {},
 ): Generator<'clustering', FaceClusteringOutcome, void> {
   let steps = 0;
-  const clusterCutSimilarity = options.clusterCutSimilarity ?? FACE_CLUSTERING.clusterCutSimilarity;
-  const minStrongFraction = options.minStrongFraction ?? FACE_CLUSTER_MIN_STRONG_FRACTION;
+  const profile = CLUSTERING_PROFILES[options.kind ?? 'face'];
+  const clusterCutSimilarity = options.clusterCutSimilarity ?? profile.clusterCutSimilarity;
+  const minStrongFraction = options.minStrongFraction ?? profile.minStrongFraction;
   const ordered = prepared.ordered;
   const unassignedObsIds = [...prepared.unassignedObsIds];
 
@@ -1205,18 +1359,36 @@ function* clusterPreparedFaceObservationSteps(
     }
     return current;
   };
+  const rootTraits = new Map<number, SubjectTraits>();
+  if (profile.separatesByPhotoAndSpecies) {
+    for (const observation of [...ordered, ...prepared.unassigned ?? []]) {
+      const index = allIndices.get(observation.obsId);
+      if (index !== undefined) rootTraits.set(index, traitsOf(profile, observation));
+    }
+  }
   const constraintsApplied = { mustLink: 0, cannotLink: 0 };
   let constraintsStale = 0;
   let constraintConflicts = 0;
   for (const [a, b] of options.constraints?.mustLink ?? []) {
     if (!existing.has(a) || !existing.has(b)) { constraintsStale += 1; continue; }
-    constraintsApplied.mustLink += 1;
     const left = allIndices.get(a);
     const right = allIndices.get(b);
     if (left === undefined || right === undefined) continue;
     const leftRoot = root(left);
     const rightRoot = root(right);
-    parents[Math.max(leftRoot, rightRoot)] = Math.min(leftRoot, rightRoot);
+    if (leftRoot !== rightRoot) {
+      const leftTraits = rootTraits.get(leftRoot) ?? NO_TRAITS;
+      const rightTraits = rootTraits.get(rightRoot) ?? NO_TRAITS;
+      if (areDistinctAnimals(leftTraits, rightTraits)) { constraintConflicts += 1; continue; }
+      const kept = Math.min(leftRoot, rightRoot);
+      parents[Math.max(leftRoot, rightRoot)] = kept;
+      if (profile.separatesByPhotoAndSpecies) {
+        const joined: SubjectTraits = { photos: new Set(leftTraits.photos), species: new Set(leftTraits.species) };
+        absorbTraits(joined, rightTraits);
+        rootTraits.set(kept, joined);
+      }
+    }
+    constraintsApplied.mustLink += 1;
   }
   const forbidden = new Map<number, Set<number>>();
   for (const [a, b] of options.constraints?.cannotLink ?? []) {
@@ -1240,7 +1412,7 @@ function* clusterPreparedFaceObservationSteps(
     const id = root(index);
     const cluster = clusters.get(id);
     if (cluster === undefined) {
-      clusters.set(id, { id, members: [index], minObsId: observation.obsId, totals: [...observation.embedding], constrained: new Set(forbidden.has(index) ? [index] : []) });
+      clusters.set(id, { id, members: [index], minObsId: observation.obsId, totals: [...observation.embedding], constrained: new Set(forbidden.has(index) ? [index] : []), traits: rootTraits.get(id) ?? NO_TRAITS });
     } else {
       cluster.members.push(index);
       cluster.totals = cluster.totals.map((value, i) => value + at(observation.embedding, i));
@@ -1283,6 +1455,7 @@ function* clusterPreparedFaceObservationSteps(
     const left = clusters.get(candidate.leftId);
     const right = clusters.get(candidate.rightId);
     if (left === undefined || right === undefined) continue;
+    if (areDistinctAnimals(left.traits, right.traits)) continue;
     const constrained = left.constrained.size <= right.constrained.size ? left : right;
     const other = constrained === left ? right : left;
     let blocked = false;
@@ -1307,7 +1480,9 @@ function* clusterPreparedFaceObservationSteps(
       members,
       minObsId: left.minObsId.localeCompare(right.minObsId) <= 0 ? left.minObsId : right.minObsId,
       totals: left.totals.map((value, index) => value + at(right.totals, index)),
+      traits: left.traits,
     };
+    if (profile.separatesByPhotoAndSpecies) absorbTraits(merged.traits, right.traits);
     nextClusterId += 1;
 
     const neighbourIds: number[] = [];
@@ -1353,11 +1528,11 @@ function* clusterPreparedFaceObservationSteps(
       .map((index) => ordered[index]?.obsId)
       .filter((obsId): obsId is string => obsId !== undefined)
       .sort();
-    if (memberObsIds.length < FACE_CLUSTERING.newClusterMinObservations) {
+    if (memberObsIds.length < profile.newClusterMinObservations) {
       unassignedObsIds.push(...memberObsIds);
       continue;
     }
-    const personId = personIdFromSeed(memberObsIds[0] ?? cluster.minObsId, taken);
+    const personId = personIdFromSeed(profile.personIdPrefix, memberObsIds[0] ?? cluster.minObsId, taken);
     taken.add(personId);
     finalClusters.push({
       personId,
