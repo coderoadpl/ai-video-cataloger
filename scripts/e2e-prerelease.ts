@@ -22,6 +22,7 @@ const LEGS: readonly string[] = [
   'people',
   'people-media',
   'people-pairs',
+  'pets',
   'library',
   'library-hide-trash',
   'map',

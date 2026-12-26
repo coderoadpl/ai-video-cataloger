@@ -173,6 +173,12 @@ no Dock icon and never steals keyboard focus from whoever is at the keyboard;
   undoes with `Backspace`, and relaunches the app to prove the decisions
   outlived it — an empty queue after the merge is a legitimate outcome, and the
   relaunch is asserted as state equality; outside `check` and `smoke`.
+- `pnpm run test:e2e:pets` = builds Electron and drives the People | Pets switch
+  over seeded pets and one seeded person: pets with faces off, renaming,
+  merging, "Same pet?" answered with the `1`/`2`/`3` keys and undone with
+  `Backspace`, the Collection filtered from a pet card, the Pets field and the
+  file details, and a relaunch that keeps the results. It needs no photos, no
+  models and no network; outside `check` and `smoke`.
 - `pnpm run test:e2e:library-hide-trash` = builds Electron and drives the real
   Kolekcja hide, restore and move-to-Trash controls over seeded analysis
   fixtures in an isolated home, with the native Trash call stubbed only in the
