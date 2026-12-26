@@ -116,8 +116,18 @@ describe('pet pair review queue', () => {
     expect(await petPairs()).toEqual(['pet-anchor|pet-near']);
   });
 
-  it('gates each queue on its own switch', async () => {
+  it('keeps reviewing stored pets after pet recognition is switched off', async () => {
+    await seedPet('pet-near', 0.5);
+    await enable('face');
+    const pair = { personAId: 'pet-anchor', personBId: 'pet-near', kind: 'pet' } as const;
+    expect(await petPairs()).toEqual(['pet-anchor|pet-near']);
+    expect(outcomeCode(await facesPairsDecide(deps, { ...pair, decision: 'different' }))).toBe('ok');
+    expect(await facesPairsUndo(deps, { kind: 'pet' })).toMatchObject({ ok: true, value: { undone: true } });
+  });
+
+  it('gates each queue on its own switch when nothing is stored', async () => {
     expect(outcomeCode(await facesPairs(deps, { limit: 10 }))).toBe('faces_disabled');
+    deps = buildDeps();
     await enable('face');
     expect(outcomeCode(await facesPairs(deps, { limit: 10, kind: 'pet' }))).toBe('pets_disabled');
     expect(outcomeCode(await facesPairsDecide(deps, { personAId: 'a', personBId: 'b', decision: 'same', kind: 'pet' }))).toBe('pets_disabled');

@@ -86,18 +86,26 @@ describe('people by kind', () => {
     expect((await people('pet'))[0]?.species).toBe('cat');
   });
 
-  it('answers all with every enabled kind', async () => {
+  it('answers all with people while enabled and with pets while enabled or stored', async () => {
     await enable('face', 'pet');
     expect((await people('all')).map((item) => item.personId)).toEqual(['person-1', 'pet-1', 'pet-2']);
     await enable('pet');
     expect((await people('all')).map((item) => item.personId)).toEqual(['pet-1', 'pet-2']);
     await enable('face');
-    expect((await people('all')).map((item) => item.personId)).toEqual(['person-1']);
+    expect((await people('all')).map((item) => item.personId)).toEqual(['person-1', 'pet-1', 'pet-2']);
+    await enable();
+    expect((await people('all')).map((item) => item.personId)).toEqual(['pet-1', 'pet-2']);
   });
 
-  it('gates each kind on its own switch', async () => {
+  it('keeps stored people behind their switch and stored pets reachable without it', async () => {
     await enable('pet');
     expect(outcomeCode(await facesPeople(deps))).toBe('faces_disabled');
+    await enable();
+    expect((await people('pet')).map((item) => item.personId)).toEqual(['pet-1', 'pet-2']);
+  });
+
+  it('gates each kind on its own switch when nothing is stored', async () => {
+    deps = buildDeps();
     await enable('face');
     expect(outcomeCode(await facesPeople(deps, { kind: 'pet' }))).toBe('pets_disabled');
     await enable();
@@ -114,12 +122,12 @@ describe('naming, merging and forgetting by kind', () => {
     expect(outcomeCode(await facesForget(deps, { personId: 'pet-2', force: true }))).toBe('ok');
   });
 
-  it('refuses pets while only faces are enabled', async () => {
-    await enable('face');
-    expect(outcomeCode(await facesName(deps, { personId: 'pet-1', displayName: 'Rex' }))).toBe('pets_disabled');
-    expect(outcomeCode(await facesMerge(deps, { fromPersonId: 'pet-1', toPersonId: 'pet-2' }))).toBe('pets_disabled');
-    expect(outcomeCode(await facesForget(deps, { personId: 'pet-1', force: true }))).toBe('pets_disabled');
-    expect(outcomeCode(await facesName(deps, { personId: 'person-1', displayName: 'Alice' }))).toBe('ok');
+  it('keeps stored pets manageable after pet recognition is switched off', async () => {
+    await enable();
+    expect(outcomeCode(await facesName(deps, { personId: 'pet-1', displayName: 'Rex' }))).toBe('ok');
+    expect(outcomeCode(await facesMerge(deps, { fromPersonId: 'pet-2', toPersonId: 'pet-1' }))).toBe('ok');
+    expect(outcomeCode(await facesForget(deps, { personId: 'pet-1', force: true }))).toBe('ok');
+    expect(outcomeCode(await facesName(deps, { personId: 'person-1', displayName: 'Alice' }))).toBe('faces_disabled');
   });
 
   it('allows a manual cat and dog merge but never a pet and a person', async () => {

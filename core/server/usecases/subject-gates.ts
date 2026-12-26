@@ -1,6 +1,6 @@
 import { appError, ok, type AppError, type FileArtifact, type Result, type SubjectKind } from '@core/domain/index.js';
 
-import type { ConfigStore, FileSystemPort, ModelDownloadPort } from '../ports.js';
+import type { ConfigStore, FileSystemPort, GlobalCatalogStore, ModelDownloadPort } from '../ports.js';
 import { resolveConfigValues } from './config-resolution.js';
 
 const SUBJECT_GATES = {
@@ -32,6 +32,9 @@ export const subjectEnabled = async (
   return ok(enabled === 'true' || enabled === 'yes' || enabled === '1');
 };
 
+const subjectDisabled = (kind: SubjectKind): Result<never, AppError> =>
+  ({ ok: false, error: appError(SUBJECT_GATES[kind].code, SUBJECT_GATES[kind].message) });
+
 export const ensureSubjectEnabled = async (
   deps: SubjectGateDeps,
   kind: SubjectKind,
@@ -39,8 +42,31 @@ export const ensureSubjectEnabled = async (
 ): Promise<Result<void, AppError>> => {
   const enabled = await subjectEnabled(deps, kind, folder);
   if (!enabled.ok) return enabled;
-  if (enabled.value) return ok(undefined);
-  return { ok: false, error: appError(SUBJECT_GATES[kind].code, SUBJECT_GATES[kind].message) };
+  return enabled.value ? ok(undefined) : subjectDisabled(kind);
+};
+
+export interface StoredSubjectGateDeps extends SubjectGateDeps {
+  globalCatalog: GlobalCatalogStore;
+}
+
+export const storedSubjectsReachable = async (
+  deps: StoredSubjectGateDeps,
+  kind: SubjectKind,
+): Promise<Result<boolean, AppError>> => {
+  const enabled = await subjectEnabled(deps, kind);
+  if (!enabled.ok || enabled.value || kind === 'face') return enabled;
+  const stored = await deps.globalCatalog.faceStatus(kind);
+  if (!stored.ok) return stored;
+  return ok(stored.value.people > 0 || stored.value.observations > 0);
+};
+
+export const ensureStoredSubjectsReachable = async (
+  deps: StoredSubjectGateDeps,
+  kind: SubjectKind,
+): Promise<Result<void, AppError>> => {
+  const reachable = await storedSubjectsReachable(deps, kind);
+  if (!reachable.ok) return reachable;
+  return reachable.value ? ok(undefined) : subjectDisabled(kind);
 };
 
 export const artifactsInstalled = async (

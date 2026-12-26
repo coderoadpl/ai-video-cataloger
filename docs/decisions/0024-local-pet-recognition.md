@@ -73,6 +73,9 @@ Three facts shape the design:
   the pet pack second, so removing the pack during a pass or a download is a `conflict`
   instead of deleting files under a loaded session, and a pass started during a download
   waits for it (`pets_waiting`).
+- **Stored pets outlive the switch.** `pets_enabled` gates indexing and regrouping. Listing,
+  naming, merging, forgetting, purging and pair review also work while any pet data is
+  stored, so switching recognition off never strands it. People keep the `faces_enabled` gate.
 - **People operations gate on the target.** Naming, merging and forgetting check the switch
   of the kind the target belongs to, so pets work with faces off. The species of a pet is
   the most frequent one among its observations, so a cat merged by hand into a dog, which

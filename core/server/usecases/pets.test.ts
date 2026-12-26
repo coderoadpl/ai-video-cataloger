@@ -425,6 +425,17 @@ describe('pets status and purge', () => {
     expect(await petsPurge(deps, { force: false })).toMatchObject({ ok: false, error: { code: 'confirmation_required' } });
   });
 
+  it('purges stored pets after pet recognition is switched off, while indexing and regrouping stay closed', async () => {
+    const deps = await buildDeps();
+    await deps.globalCatalog.upsertFaceObservation(petObservationFixture({ personId: null }));
+    await deps.config.set({ kind: 'home' }, 'pets_enabled', 'false');
+
+    expect(await petsIndex(deps, { root: '/videos' })).toMatchObject({ ok: false, error: { code: 'pets_disabled' } });
+    expect(await petsRecluster(deps, { dryRun: true })).toMatchObject({ ok: false, error: { code: 'pets_disabled' } });
+    expect(await petsPurge(deps, { force: true })).toMatchObject({ ok: true, value: { observationsDeleted: 1 } });
+    expect(await petsPurge(deps, { force: true })).toMatchObject({ ok: false, error: { code: 'pets_disabled' } });
+  });
+
   it('deletes pet rows, crops and index state and nothing of faces', async () => {
     const deps = await buildDeps();
     const petCrop = `${catalogDir}/pets/obs/fp-1/1-1.jpg`;

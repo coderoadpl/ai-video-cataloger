@@ -23,7 +23,7 @@ import {
 } from '../ports.js';
 import { withFaceMutation } from './faces.js';
 import { appliedFailure, cleanupObservationCrops, isCropOfKind } from './subject-crops.js';
-import { artifactsInstalled, ensureSubjectEnabled, subjectEnabled, type SubjectGateDeps } from './subject-gates.js';
+import { artifactsInstalled, ensureStoredSubjectsReachable, ensureSubjectEnabled, subjectEnabled, type SubjectGateDeps } from './subject-gates.js';
 import {
   failAbortedIndex,
   runPhotoSubjectIndexPass,
@@ -197,7 +197,7 @@ export const petsPurge = async (
   deps: PetsDeps,
   input: { force: boolean },
 ): Promise<Result<{ petsDeleted: number; observationsDeleted: number; cropPathsDeleted: number }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureSubjectEnabled(deps, 'pet');
+  const enabled = await ensureStoredSubjectsReachable(deps, 'pet');
   if (!enabled.ok) return enabled;
   if (!input.force) return { ok: false, error: appError('confirmation_required', 'Purge requires --force flag') };
   const cleared = await deps.photos.clearPhotoFaceIndex('pet');

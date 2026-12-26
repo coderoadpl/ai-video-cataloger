@@ -40,7 +40,14 @@ import type {
 } from '../ports.js';
 import { photoArtifactsRoot, photoProxyPath } from './photo-artifacts.js';
 import { appliedFailure, cleanupObservationCrops, prepareObservationCropPath, reanchorFaceCropPath } from './subject-crops.js';
-import { artifactsInstalled, ensureSubjectEnabled, subjectEnabled, type SubjectGateDeps } from './subject-gates.js';
+import {
+  artifactsInstalled,
+  ensureStoredSubjectsReachable,
+  ensureSubjectEnabled,
+  storedSubjectsReachable,
+  subjectEnabled,
+  type StoredSubjectGateDeps,
+} from './subject-gates.js';
 import {
   failAbortedIndex,
   runPhotoSubjectIndexPass,
@@ -245,27 +252,27 @@ export const runFacesReclusterPass = (
 ): Promise<Result<FacesReclusterOutput, AppError>> =>
   runSubjectReclusterPass(deps, { kind: 'face', clusteringStep: 'faces_clustering', doneStep: 'faces_done' }, input, progress);
 
-const enabledKinds = async (deps: SubjectGateDeps): Promise<Result<SubjectKind[], AppError>> => {
+const reachableKinds = async (deps: StoredSubjectGateDeps): Promise<Result<SubjectKind[], AppError>> => {
   const kinds: SubjectKind[] = [];
   for (const kind of SUBJECT_KINDS) {
-    const enabled = await subjectEnabled(deps, kind);
-    if (!enabled.ok) return enabled;
-    if (enabled.value) kinds.push(kind);
+    const reachable = await storedSubjectsReachable(deps, kind);
+    if (!reachable.ok) return reachable;
+    if (reachable.value) kinds.push(kind);
   }
   return ok(kinds);
 };
 
-const requestedKinds = async (deps: SubjectGateDeps, kind: SubjectKindFilter): Promise<Result<SubjectKind[], AppError>> => {
+const requestedKinds = async (deps: StoredSubjectGateDeps, kind: SubjectKindFilter): Promise<Result<SubjectKind[], AppError>> => {
   if (kind === 'all') {
-    const kinds = await enabledKinds(deps);
+    const kinds = await reachableKinds(deps);
     if (!kinds.ok || kinds.value.length > 0) return kinds;
   }
   const single = kind === 'all' ? 'face' : kind;
-  const enabled = await ensureSubjectEnabled(deps, single);
-  return enabled.ok ? ok([single]) : enabled;
+  const reachable = await ensureStoredSubjectsReachable(deps, single);
+  return reachable.ok ? ok([single]) : reachable;
 };
 
-const ensureTargetsEnabled = async (deps: FacesDeps, personIds: readonly string[]): Promise<Result<void, AppError>> => {
+const ensureTargetsReachable = async (deps: FacesDeps, personIds: readonly string[]): Promise<Result<void, AppError>> => {
   const kinds = new Set<SubjectKind>();
   for (const personId of personIds) {
     const person = await deps.globalCatalog.getPerson(personId);
@@ -338,7 +345,7 @@ export const facesName = async (
   deps: FacesDeps,
   input: { personId: string; displayName: string },
 ): Promise<Result<{ personId: string; displayName: string; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureTargetsEnabled(deps, [input.personId]);
+  const enabled = await ensureTargetsReachable(deps, [input.personId]);
   if (!enabled.ok) return enabled;
   const named = await deps.globalCatalog.setPersonName(input.personId, input.displayName.trim());
   if (!named.ok) return named;
@@ -351,7 +358,7 @@ export const facesMerge = async (
   deps: FacesDeps,
   input: { fromPersonId: string; toPersonId: string },
 ): Promise<Result<{ fromPersonId: string; toPersonId: string; movedObservations: number; decisionsInvalidated: number; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureTargetsEnabled(deps, [input.fromPersonId, input.toPersonId]);
+  const enabled = await ensureTargetsReachable(deps, [input.fromPersonId, input.toPersonId]);
   if (!enabled.ok) return enabled;
   if (input.fromPersonId === input.toPersonId) {
     return { ok: false, error: appError('validation', 'Cannot merge a person into itself') };
@@ -367,7 +374,7 @@ export const facesForget = async (
   deps: FacesDeps,
   input: { personId: string; force: boolean },
 ): Promise<Result<{ personId: string; deleted: boolean; cropPathsDeleted: number; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureTargetsEnabled(deps, [input.personId]);
+  const enabled = await ensureTargetsReachable(deps, [input.personId]);
   if (!enabled.ok) return enabled;
   if (!input.force) return { ok: false, error: appError('confirmation_required', 'Forget requires --force flag') };
   const forgotten = await deps.globalCatalog.forgetPerson(input.personId);

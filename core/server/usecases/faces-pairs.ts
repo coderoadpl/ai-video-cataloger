@@ -8,7 +8,7 @@ import {
   selectExemplars, selectPairReviewCrops, pairReviewSurvivor, pairDecisionIsActive, type PeoplePairDecision, type LabelledPair, appError, ok, type AppError, type Result, type PeoplePairCandidate, type PeoplePairScoreCache,
 } from '@core/domain/index.js';
 import { ensureFacesEnabled, loadSubjectPeople, reanchorFaceCropPath, withFaceMutation, type FacesDeps, type FacesPeopleDeps } from './faces.js';
-import { ensureSubjectEnabled } from './subject-gates.js';
+import { ensureStoredSubjectsReachable } from './subject-gates.js';
 import { resolveConfigValues } from './config-resolution.js';
 
 export interface FacesPairsOutput {
@@ -61,7 +61,7 @@ export const facesPairs = async (deps: FacesPeopleDeps, input: { limit: number; 
   const parsed = pairsInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: appError('validation', 'Invalid pair review limit') };
   const { kind, limit } = parsed.data;
-  const enabled = await ensureSubjectEnabled(deps, kind);
+  const enabled = await ensureStoredSubjectsReachable(deps, kind);
   if (!enabled.ok) return enabled;
   const band = await reviewBand(deps, kind);
   if (!band.ok) return band;
@@ -162,7 +162,7 @@ type PairMutationDeps = FacesPeopleDeps & Pick<FacesDeps, 'jobs'>;
 
 export const facesPairsDecide = async (deps: PairMutationDeps, input: FacesPairsDecideInput): Promise<Result<FacesPairsDecideOutput, AppError>> => withFaceMutation(deps.jobs, async () => {
   const kind = input.kind ?? 'face';
-  const enabled = await ensureSubjectEnabled(deps, kind);
+  const enabled = await ensureStoredSubjectsReachable(deps, kind);
   if (!enabled.ok) return enabled;
   if (input.personAId === input.personBId) return { ok: false, error: appError('validation', 'Cannot decide a self-pair') };
   if (input.survivorPersonId !== undefined && input.survivorPersonId !== input.personAId && input.survivorPersonId !== input.personBId) return { ok: false, error: appError('validation', 'Survivor must belong to the pair') };
@@ -216,7 +216,7 @@ export const facesPairsDecide = async (deps: PairMutationDeps, input: FacesPairs
 
 export const facesPairsUndo = async (deps: PairMutationDeps, input: { kind?: SubjectKind | undefined } = {}): Promise<Result<FacesPairsUndoOutput, AppError>> => withFaceMutation(deps.jobs, async () => {
   const kind = input.kind ?? 'face';
-  const enabled = await ensureSubjectEnabled(deps, kind);
+  const enabled = await ensureStoredSubjectsReachable(deps, kind);
   if (!enabled.ok) return enabled;
   const latest = await deps.globalCatalog.latestUserPeoplePairDecision(kind);
   if (!latest.ok) return latest;
