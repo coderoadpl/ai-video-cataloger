@@ -26,6 +26,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - The pet model pack (about 124 MiB, Apache-2.0) has its own install job (`pet_artifact_download`), status and removal in the server core; removal is refused with `conflict` while the pack is being downloaded or used. No command or button exposes it yet.
 - The server core indexes pets in analysed videos and photo previews (`pets_index`), regroups them (`pets_recluster`), and reports their status and purges them separately from people; while `pets_enabled` is off, indexing, regrouping and purging fail with `pets_disabled` (HTTP 409, CLI exit code 60). No command or button exposes them yet.
 - The server core lists, names, merges, forgets and reviews pets with the same operations as people, each gated on its own switch; pets carry their species, pet review offers pairs with a similarity from 0.20 up to 0.60, and never a cat with a dog, two animals of one photo, or a pet with a person.
+- `drive` and `photos process` can chain a best-effort pet pass after the face pass: with `pets_enabled` off they run no pet inference and report nothing, otherwise a skipped or failed pass is reported (`pets_pass_skipped`, `photo-pets-skipped`) without failing the run, and the `drive` summary gains a `pets` block. The app does not supply a pet engine yet, so the pass is reported as `unavailable` for now.
 
 ### Changed
 

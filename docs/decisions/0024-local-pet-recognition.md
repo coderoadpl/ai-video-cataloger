@@ -69,6 +69,21 @@ Three facts shape the design:
   `faces_enabled`, and is independent of it. When it is on and both models are installed, a
   drive run and a photos run chain the pet pass best-effort, with the ADR-0011 semantics
   and a `--skip-pets` flag.
+- **The model pack is locked while it is read.** A pet pass claims `faces-write` first and
+  the pet pack second, so removing the pack during a pass or a download is a `conflict`
+  instead of deleting files under a loaded session, and a pass started during a download
+  waits for it (`pets_waiting`).
+- **People operations gate on the target.** Naming, merging and forgetting check the switch
+  of the kind the target belongs to, so pets work with faces off. The species of a pet is
+  the most frequent one among its observations, so a cat merged by hand into a dog, which
+  repairs a detector mistake, keeps one species. The merge is allowed, but the next regroup
+  separates the two again by the rule above.
+- **Pair review of pets uses the centroid.** A pair is offered when the similarity of the
+  two centroids is at least 0.20 and below 0.60; a single similar frame does not pull in a
+  pair from below, and pairs from 0.60 are left to regrouping or a manual merge.
+  `faces_pair_scope` does not apply.
+- **A disabled pet pass is silent.** With `pets_enabled` off neither a drive run nor a
+  photos run reports a pet event, so the output of existing setups does not change.
 
 ## Alternatives rejected
 

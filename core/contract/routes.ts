@@ -463,17 +463,26 @@ export const driveRunFailureSchema = z.object({
   message: z.string(),
 });
 
-export const driveRunFacesSchema = z.object({
+const driveRunSubjectShape = {
   ran: z.boolean(),
   skippedReason: z.enum(['flag', 'artifacts_missing', 'unavailable', 'cancelled', 'failed']).nullable(),
   filesIndexed: z.number().int().nonnegative(),
   observationsAdded: z.number().int().nonnegative(),
   rejectedLowQuality: z.number().int().nonnegative().default(0),
-  peopleCreated: z.number().int().nonnegative(),
   filesFailed: z.number().int().nonnegative().default(0),
   failureCodes: z.array(z.object({ code: z.enum(ERROR_CODES), count: z.number().int().positive() })).default([]),
   aborted: z.boolean().default(false),
   error: z.object({ code: z.enum(ERROR_CODES), message: z.string() }).nullable(),
+};
+
+export const driveRunFacesSchema = z.object({
+  ...driveRunSubjectShape,
+  peopleCreated: z.number().int().nonnegative(),
+});
+
+export const driveRunPetsSchema = z.object({
+  ...driveRunSubjectShape,
+  petsCreated: z.number().int().nonnegative(),
 });
 
 export const driveRunSummarySchema = z.object({
@@ -495,6 +504,7 @@ export const driveRunSummarySchema = z.object({
     estimatedCostUsd: z.number().nonnegative(),
   }).optional(),
   faces: driveRunFacesSchema.optional(),
+  pets: driveRunPetsSchema.optional(),
   snapshotSkipped: z.number().int().nonnegative().default(0),
   elapsedMs: z.number().int().nonnegative(),
   failures: z.array(driveRunFailureSchema),

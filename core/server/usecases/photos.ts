@@ -56,6 +56,7 @@ import {
   type PhotoSearchRow,
   type PhotoSightingRecord,
   type PhotosCounts,
+  type PetEnginePort,
   type PhotosStore,
   type PhotoVariantRecord,
   type SpendLedgerPort,
@@ -66,8 +67,10 @@ import { photoArtifactsRoot, photoGridThumbPath, photoProxyPath, photoThumbPath 
 import { reportStep as report } from './process-drive-batch.js';
 import { buildSearchMatch, sanitizeSearchQuery } from './search.js';
 import { isNonEmptyFile, isUnderExcludedDirectory, shouldSkipDirectory } from './shared.js';
+import type { SubjectPhotoIndexOutput } from './subject-index.js';
 import { GRID_THUMBNAIL_GENERATION_VERSION, generateGridThumbnail, type GridThumbnailCandidate } from './thumbnail.js';
 import { faceArtifactsInstalled, facesEnabled, runPhotoFacesIndexPass } from './faces.js';
+import { petArtifactsInstalled, petsEnabled, runPhotoPetsIndexPass } from './pets.js';
 
 export const PHOTO_SCAN_BATCH_SIZE = 500;
 export const PHOTO_PROXY_CONCURRENCY = 4;
@@ -87,6 +90,7 @@ export interface PhotosDeps {
   analyzer: AnalyzerPort;
   downloads?: ModelDownloadPort | undefined;
   faceEngine?: FaceEnginePort | undefined;
+  petEngine?: PetEnginePort | undefined;
   globalCatalog?: GlobalCatalogStore | undefined;
   spendLedger?: SpendLedgerPort | undefined;
 }
@@ -1432,7 +1436,7 @@ export const resolvePhotoAnalyzerOptions = async (
 
 export const enqueuePhotoProcess = async (
   deps: PhotosDeps,
-  input: { root: string | null; force: boolean; batchSize: number | null; fingerprints?: readonly string[] | null },
+  input: { root: string | null; force: boolean; batchSize: number | null; fingerprints?: readonly string[] | null; skipPets?: boolean | undefined },
 ): Promise<Result<{ jobId: string }, AppError>> => {
   let root: string | null = null;
   if (input.root !== null) {
@@ -1450,7 +1454,7 @@ export const enqueuePhotoProcess = async (
     kind: 'photo_process',
     payload: { root, force: input.force, batchSize: input.batchSize, fingerprints },
     resourceKey: root === null ? 'photo-process:*all-roots*' : `photo-process:${root}`,
-    run: (context) => runPhotoProcess(deps, { root, force: input.force, batchSize: input.batchSize, fingerprints }, context),
+    run: (context) => runPhotoProcess(deps, { root, force: input.force, batchSize: input.batchSize, fingerprints, skipPets: input.skipPets }, context),
   });
 };
 
@@ -1711,74 +1715,94 @@ interface PhotoProcessRootSummary {
   splitRetries: number;
 }
 
-const reportPhotoFacesSkipped = async (
+interface ChainedPhotoPass {
+  skippedStep: 'photo-faces-skipped' | 'photo-pets-skipped';
+  installed: () => Promise<Result<boolean, AppError>>;
+  index: () => Promise<Result<SubjectPhotoIndexOutput, AppError>>;
+}
+
+const reportPhotoPassSkipped = async (
   progress: JobExecutionContext | undefined,
+  step: ChainedPhotoPass['skippedStep'],
   root: string,
   reason: string,
   error?: AppError | undefined,
 ): Promise<void> => {
-  await report(progress, 'photo-faces-skipped', {
+  await report(progress, step, {
     root,
     reason,
     ...(error === undefined ? {} : { code: error.code, message: error.message }),
   });
 };
 
-const photoFacesCancelled = (progress: JobExecutionContext | undefined): boolean =>
+const photoPassCancelled = (progress: JobExecutionContext | undefined): boolean =>
   progress?.signal.aborted === true;
+
+const runChainedPhotoPass = async (
+  deps: PhotosDeps,
+  pass: ChainedPhotoPass,
+  root: string,
+  progress: JobExecutionContext | undefined,
+): Promise<void> => {
+  const skip = (reason: string, error?: AppError | undefined): Promise<void> =>
+    reportPhotoPassSkipped(progress, pass.skippedStep, root, reason, error);
+  const installed = await pass.installed();
+  if (!installed.ok) return skip('failed', installed.error);
+  if (!installed.value) return skip('artifacts_missing');
+  const claim = await deps.jobs.acquireResource('faces-write', progress?.signal);
+  if (!claim.ok) return skip(photoPassCancelled(progress) ? 'cancelled' : 'failed', claim.error);
+  try {
+    const indexed = await pass.index();
+    if (!indexed.ok) await skip(photoPassCancelled(progress) ? 'cancelled' : 'failed', indexed.error);
+  } finally {
+    claim.value();
+  }
+};
 
 const runChainedPhotoFacesPass = async (
   deps: PhotosDeps,
   root: string,
   progress: JobExecutionContext | undefined,
 ): Promise<void> => {
-  if (photoFacesCancelled(progress)) {
-    await reportPhotoFacesSkipped(progress, root, 'cancelled');
-    return;
-  }
-  if (deps.downloads === undefined || deps.faceEngine === undefined || deps.globalCatalog === undefined) {
-    await reportPhotoFacesSkipped(progress, root, 'unavailable');
-    return;
-  }
+  const skip = (reason: string, error?: AppError | undefined): Promise<void> =>
+    reportPhotoPassSkipped(progress, 'photo-faces-skipped', root, reason, error);
+  if (photoPassCancelled(progress)) return skip('cancelled');
+  const { downloads, faceEngine, globalCatalog } = deps;
+  if (downloads === undefined || faceEngine === undefined || globalCatalog === undefined) return skip('unavailable');
   const enabled = await facesEnabled(deps, root);
-  if (!enabled.ok) {
-    await reportPhotoFacesSkipped(progress, root, 'failed', enabled.error);
-    return;
-  }
-  if (!enabled.value) {
-    await reportPhotoFacesSkipped(progress, root, 'disabled');
-    return;
-  }
-  const artifactsReady = await faceArtifactsInstalled(deps.downloads);
-  if (!artifactsReady.ok) {
-    await reportPhotoFacesSkipped(progress, root, 'failed', artifactsReady.error);
-    return;
-  }
-  if (!artifactsReady.value) {
-    await reportPhotoFacesSkipped(progress, root, 'artifacts_missing');
-    return;
-  }
-  const claim = await deps.jobs.acquireResource('faces-write', progress?.signal);
-  if (!claim.ok) {
-    await reportPhotoFacesSkipped(progress, root, photoFacesCancelled(progress) ? 'cancelled' : 'failed', claim.error);
-    return;
-  }
-  try {
-    const pass = await runPhotoFacesIndexPass({
-      config: deps.config,
-      downloads: deps.downloads,
-      faceEngine: deps.faceEngine,
-      fs: deps.fs,
-      globalCatalog: deps.globalCatalog,
-      media: deps.media,
-      photos: deps.photos,
-    }, { root }, progress);
-    if (!pass.ok) {
-      await reportPhotoFacesSkipped(progress, root, photoFacesCancelled(progress) ? 'cancelled' : 'failed', pass.error);
-    }
-  } finally {
-    claim.value();
-  }
+  if (!enabled.ok) return skip('failed', enabled.error);
+  if (!enabled.value) return skip('disabled');
+  return runChainedPhotoPass(deps, {
+    skippedStep: 'photo-faces-skipped',
+    installed: () => faceArtifactsInstalled(downloads),
+    index: () => runPhotoFacesIndexPass({
+      config: deps.config, downloads, faceEngine, fs: deps.fs, globalCatalog, media: deps.media, photos: deps.photos,
+    }, { root }, progress),
+  }, root, progress);
+};
+
+const runChainedPhotoPetsPass = async (
+  deps: PhotosDeps,
+  root: string,
+  skipRequested: boolean,
+  progress: JobExecutionContext | undefined,
+): Promise<void> => {
+  const skip = (reason: string, error?: AppError | undefined): Promise<void> =>
+    reportPhotoPassSkipped(progress, 'photo-pets-skipped', root, reason, error);
+  const enabled = await petsEnabled(deps, root);
+  if (!enabled.ok) return skip('failed', enabled.error);
+  if (!enabled.value) return;
+  if (skipRequested) return skip('flag');
+  if (photoPassCancelled(progress)) return skip('cancelled');
+  const { downloads, petEngine, globalCatalog } = deps;
+  if (downloads === undefined || petEngine === undefined || globalCatalog === undefined) return skip('unavailable');
+  return runChainedPhotoPass(deps, {
+    skippedStep: 'photo-pets-skipped',
+    installed: () => petArtifactsInstalled(downloads),
+    index: () => runPhotoPetsIndexPass({
+      downloads, fs: deps.fs, globalCatalog, jobs: deps.jobs, media: deps.media, petEngine, photos: deps.photos,
+    }, { root }, progress),
+  }, root, progress);
 };
 
 const runPhotoProcessForRoot = async (
@@ -1913,7 +1937,7 @@ const runPhotoProcessForRoot = async (
 
 export const runPhotoProcess = async (
   deps: PhotosDeps,
-  input: { root: string | null; force: boolean; batchSize: number | null; fingerprints?: readonly string[] | null },
+  input: { root: string | null; force: boolean; batchSize: number | null; fingerprints?: readonly string[] | null; skipPets?: boolean | undefined },
   progress?: JobExecutionContext,
 ): Promise<Result<PhotoProcessSummary, AppError>> => {
   const resolvedRoot = input.root === null ? null : deps.fs.resolve(input.root);
@@ -1954,6 +1978,7 @@ export const runPhotoProcess = async (
     lastBatchSize = perRoot.value.batchSize;
     rootsProcessed += 1;
     await runChainedPhotoFacesPass(deps, root, progress);
+    await runChainedPhotoPetsPass(deps, root, input.skipPets === true, progress);
   }
 
   const summaryReported = await report(progress, 'photo-process-summary', {
