@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, CircularProgress, Typography } from '@mui/material';
 
 import { actions } from '../../api.js';
+import { SubjectChips } from '../../components/ui/SubjectChips.js';
 import type { Dictionary } from '../../i18n/dictionary.js';
-import { personLabel } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatCapturedAt } from '../../lib/format.js';
 import { mediaUrl } from '../../lib/media-url.js';
@@ -134,7 +134,12 @@ export const LibraryPhotoStage = ({ item }: { item: LibraryPhotoItem }) => {
   );
 };
 
-export const LibraryPhotoDetails = ({ item }: { item: LibraryPhotoItem }) => {
+interface LibraryPhotoDetailsProps {
+  item: LibraryPhotoItem;
+  onOpenPet?: (personId: string, label: string) => void;
+}
+
+export const LibraryPhotoDetails = ({ item, onOpenPet }: LibraryPhotoDetailsProps) => {
   const dictionary = useDictionary();
   const detail = useQuery(actions.photosDetail({ fingerprint: item.fingerprint }));
   const analysis = detail.data?.analysis ?? null;
@@ -142,16 +147,7 @@ export const LibraryPhotoDetails = ({ item }: { item: LibraryPhotoItem }) => {
 
   if (detail.isLoading) return <CircularProgress size={20} />;
 
-  const peopleRow = people.length === 0 ? null : (
-    <Box data-testid="library-media-viewer-people">
-      <Typography variant="caption" color="text.secondary">{dictionary.people.title}</Typography>
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
-        {people.map((person) => (
-          <Chip key={person.personId} label={personLabel(dictionary, person)} size="small" />
-        ))}
-      </Box>
-    </Box>
-  );
+  const peopleRow = <SubjectChips people={people} testIdPrefix="library-media-viewer" onOpenPet={onOpenPet} />;
 
   if (analysis === null) {
     return (

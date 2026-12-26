@@ -11,6 +11,7 @@ const labels: LibraryFilterChipLabels = {
   hasGps: 'with GPS',
   noGps: 'without GPS',
   person: (displayName) => `Person: ${displayName}`,
+  pet: (displayName) => `Pet: ${displayName}`,
   folder: (displayName) => `Folder: ${displayName}`,
   dateRange: (from, to) => `${from} – ${to}`,
   dateFrom: (from) => `from ${from}`,
@@ -20,7 +21,7 @@ const labels: LibraryFilterChipLabels = {
 
 describe('videoOnlyFilterChips', () => {
   it('no longer reports a person filter as video-only', () => {
-    const withPerson = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada' });
+    const withPerson = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada', kind: 'face' });
     expect(videoOnlyFilterChips(withPerson, labels)).toEqual([]);
   });
 

@@ -2,8 +2,8 @@ import { Box, Chip, Dialog, DialogContent, DialogTitle, Link, Typography } from 
 import { useQuery } from '@tanstack/react-query';
 
 import { actions } from '../../api.js';
+import { SubjectChips } from '../../components/ui/SubjectChips.js';
 import { useSubtitlesTrackUrl } from '../../components/ui/use-subtitles-track-url.js';
-import { personLabel } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatCapturedAt, formatCoordinates } from '../../lib/format.js';
 import { mediaUrl } from '../../lib/media-url.js';
@@ -17,6 +17,7 @@ interface BrowsePreviewProps {
   item: PreviewMedia | null;
   onClose: () => void;
   onOpenInAnalysis: (folderPath: string, videoPath: string) => void;
+  onOpenPet: (personId: string, label: string) => void;
 }
 
 const Row = ({ label, value, testId }: { label: string; value: string | null; testId?: string }) => {
@@ -29,7 +30,7 @@ const Row = ({ label, value, testId }: { label: string; value: string | null; te
   );
 };
 
-export const BrowsePreview = ({ item, onClose, onOpenInAnalysis }: BrowsePreviewProps) => {
+export const BrowsePreview = ({ item, onClose, onOpenInAnalysis, onOpenPet }: BrowsePreviewProps) => {
   const dictionary = useDictionary();
   const detail = useQuery({
     ...actions.libraryPreview({ fingerprint: item?.fingerprint ?? '' }),
@@ -132,21 +133,14 @@ export const BrowsePreview = ({ item, onClose, onOpenInAnalysis }: BrowsePreview
               />
             )}
             <Row label={dictionary.photos.detailCaptured} value={formatCapturedAt(item.capturedAt, dictionary.locale)} />
-            {people.length === 0 ? null : (
-              <Box>
-                <Typography variant="caption" color="text.secondary">{dictionary.people.title}</Typography>
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
-                  {people.map((person) => (
-                    <Chip
-                      key={person.personId}
-                      label={personLabel(dictionary, person)}
-                      size="small"
-                      data-testid="preview-person-chip"
-                    />
-                  ))}
-                </Box>
-              </Box>
-            )}
+            <SubjectChips
+              people={people}
+              testIdPrefix="preview"
+              onOpenPet={(personId, label) => {
+                onClose();
+                onOpenPet(personId, label);
+              }}
+            />
             {detail.data === undefined || detail.data.transcript === null || detail.data.transcript.length === 0 ? null : (
               <Box>
                 <Typography variant="caption" color="text.secondary">{dictionary.details.transcript}</Typography>

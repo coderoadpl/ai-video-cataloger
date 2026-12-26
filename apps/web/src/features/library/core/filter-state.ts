@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { SubjectKind } from '@core/domain/index.js';
+
 const isoDate = z.iso.date();
 
 export const formatPolishFilterDate = (value: string | null): string => {
@@ -20,6 +22,7 @@ export interface LibraryFilterState {
   tags: string[];
   personIds: string[];
   personLabels: Record<string, string>;
+  personKinds: Record<string, SubjectKind>;
   place: string | null;
   from: string | null;
   to: string | null;
@@ -32,6 +35,7 @@ export const EMPTY_LIBRARY_FILTERS: LibraryFilterState = {
   tags: [],
   personIds: [],
   personLabels: {},
+  personKinds: {},
   place: null,
   from: null,
   to: null,
@@ -43,14 +47,17 @@ export const EMPTY_LIBRARY_FILTERS: LibraryFilterState = {
 export type LibraryFilterAction =
   | { type: 'addTag'; tag: string }
   | { type: 'removeTag'; tag: string }
-  | { type: 'addPerson'; personId: string; displayName: string }
+  | { type: 'addPerson'; personId: string; displayName: string; kind: SubjectKind }
   | { type: 'removePerson'; personId: string }
   | { type: 'setPlace'; place: string | null }
   | { type: 'setDateRange'; from: string | null; to: string | null }
   | { type: 'setHasGps'; hasGps: boolean | null }
   | { type: 'setFolder'; folderId: string | null; displayName: string | null }
-  | { type: 'openPerson'; personId: string; displayName: string }
+  | { type: 'openPerson'; personId: string; displayName: string; kind: SubjectKind }
   | { type: 'clearAll' };
+
+const withoutKey = <T>(record: Record<string, T>, key: string): Record<string, T> =>
+  Object.fromEntries(Object.entries(record).filter(([entry]) => entry !== key));
 
 export const libraryFilterReducer = (state: LibraryFilterState, action: LibraryFilterAction): LibraryFilterState => {
   switch (action.type) {
@@ -65,13 +72,15 @@ export const libraryFilterReducer = (state: LibraryFilterState, action: LibraryF
           ? state.personIds
           : [...state.personIds, action.personId],
         personLabels: { ...state.personLabels, [action.personId]: action.displayName },
+        personKinds: { ...state.personKinds, [action.personId]: action.kind },
       };
-    case 'removePerson': {
-      const personLabels = Object.fromEntries(
-        Object.entries(state.personLabels).filter(([personId]) => personId !== action.personId),
-      );
-      return { ...state, personIds: state.personIds.filter((personId) => personId !== action.personId), personLabels };
-    }
+    case 'removePerson':
+      return {
+        ...state,
+        personIds: state.personIds.filter((personId) => personId !== action.personId),
+        personLabels: withoutKey(state.personLabels, action.personId),
+        personKinds: withoutKey(state.personKinds, action.personId),
+      };
     case 'setPlace':
       return { ...state, place: action.place };
     case 'setDateRange':
@@ -85,6 +94,7 @@ export const libraryFilterReducer = (state: LibraryFilterState, action: LibraryF
         ...EMPTY_LIBRARY_FILTERS,
         personIds: [action.personId],
         personLabels: { [action.personId]: action.displayName },
+        personKinds: { [action.personId]: action.kind },
       };
     case 'clearAll':
       return EMPTY_LIBRARY_FILTERS;
@@ -103,6 +113,7 @@ export interface LibraryFilterChipLabels {
   hasGps: string;
   noGps: string;
   person: (displayName: string) => string;
+  pet: (displayName: string) => string;
   folder: (displayName: string) => string;
   dateRange: (from: string, to: string) => string;
   dateFrom: (from: string) => string;
@@ -126,7 +137,7 @@ export const libraryFilterChips = (state: LibraryFilterState, labels: LibraryFil
     const current = labels.personDisplayName?.(personId) ?? null;
     chips.push({
       id: `person:${personId}`,
-      label: labels.person(current ?? state.personLabels[personId] ?? personId),
+      label: labels[state.personKinds[personId] === 'pet' ? 'pet' : 'person'](current ?? state.personLabels[personId] ?? personId),
       remove: { type: 'removePerson', personId },
     });
   }

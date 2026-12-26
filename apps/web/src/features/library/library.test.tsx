@@ -1,6 +1,7 @@
 import { type ReactElement } from 'react';
 import { hexToRgb, ThemeProvider } from '@mui/material/styles';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -217,7 +218,7 @@ const stubPhotoRoots = (roots: { root: string; photos: number; missing: number; 
   server.use(http.get('/api/photos/tree', () => HttpResponse.json({ ok: true, data: { media: 'photo', roots } })));
 };
 
-const stubPhotoDetail = (fingerprint: string) => {
+const stubPhotoDetail = (fingerprint: string, people: readonly Record<string, unknown>[] = []) => {
   server.use(http.get('/api/photos/detail', () => HttpResponse.json({
     ok: true,
     data: {
@@ -254,6 +255,7 @@ const stubPhotoDetail = (fingerprint: string) => {
       proxyPath: `/photo-artifacts/proxies/${fingerprint}.jpg`,
       thumbPath: `/photo-artifacts/thumbs/${fingerprint}.jpg`,
       gridThumbPath: null,
+      people,
       analysis: {
         configId: 'cfg_0123456789ab',
         label: 'local · gemma3:4b · auto',
@@ -327,7 +329,7 @@ const stubLibraryPreview = (
   overrides: {
     transcript?: string | null;
     analysis?: { label: string; createdAt: string } | null;
-    people?: { personId: string; displayName: string | null }[];
+    people?: { personId: string; displayName: string | null; fallbackIndex?: number; kind?: 'face' | 'pet' }[];
   } = {},
 ) => {
   server.use(http.get('/api/library/preview', ({ request }) => {
@@ -1404,7 +1406,7 @@ describe('LibraryView', () => {
         onOpenResult={vi.fn()}
        
         onGoToVideos={vi.fn()}
-        seed={{ kind: 'person', personId: 'person-abc123', label: 'Alex', media: 'all' }}
+        seed={{ kind: 'person', personId: 'person-abc123', label: 'Alex', media: 'all', subject: 'face' }}
         onSeedConsumed={vi.fn()}
       />,
     );
@@ -1731,12 +1733,14 @@ describe('LibraryView', () => {
 
     renderThemed(
       <PersonMediaPanel
+        kind="face"
         personId="person-abc123"
         label="Anna"
         media="photo"
         onClose={vi.fn()}
         onOpenResult={vi.fn()}
         onOpenPhotoInAnalysis={vi.fn()}
+        onOpenPet={vi.fn()}
       />,
     );
 
@@ -1781,12 +1785,14 @@ describe('LibraryView', () => {
 
     renderThemed(
       <PersonMediaPanel
+        kind="face"
         personId="person-abc123"
         label="Anna"
         media="photo"
         onClose={vi.fn()}
         onOpenResult={vi.fn()}
         onOpenPhotoInAnalysis={vi.fn()}
+        onOpenPet={vi.fn()}
       />,
     );
 
@@ -1820,12 +1826,14 @@ describe('LibraryView', () => {
 
     renderThemed(
       <PersonMediaPanel
+        kind="face"
         personId="person-abc123"
         label="Anna"
         media="photo"
         onClose={vi.fn()}
         onOpenResult={vi.fn()}
         onOpenPhotoInAnalysis={vi.fn()}
+        onOpenPet={vi.fn()}
       />,
     );
 
@@ -1868,12 +1876,14 @@ describe('LibraryView', () => {
 
     renderThemed(
       <PersonMediaPanel
+        kind="face"
         personId="person-abc123"
         label="Anna"
         media="photo"
         onClose={vi.fn()}
         onOpenResult={vi.fn()}
         onOpenPhotoInAnalysis={vi.fn()}
+        onOpenPet={vi.fn()}
       />,
     );
 
@@ -1905,6 +1915,7 @@ describe('LibraryView', () => {
 
     renderThemed(
       <PersonMediaPanel
+        kind="face"
         personId="person-abc123"
         label="Person"
         media="all"
@@ -1913,6 +1924,7 @@ describe('LibraryView', () => {
         onClose={vi.fn()}
         onOpenResult={vi.fn()}
         onOpenPhotoInAnalysis={vi.fn()}
+        onOpenPet={vi.fn()}
       />,
     );
 
@@ -2456,5 +2468,78 @@ describe('LibraryView', () => {
       expect(viewer.getAttribute('data-fingerprint')).toBe(seededFingerprint);
       expect(viewer.getAttribute('data-media')).toBe('photo');
     });
+  });
+});
+
+describe('pets in the Collection', () => {
+  beforeEach(() => {
+    collectionRequests.length = 0;
+    window.localStorage.clear();
+    stubFacets();
+    stubPhotoRoots();
+  });
+
+  const PERSON = { personId: 'person-ada', kind: 'face', displayName: 'Ada', count: 5, fallbackIndex: 0 } as const;
+  const PET = { personId: 'pet-1', kind: 'pet', displayName: null, count: 3, fallbackIndex: 1 } as const;
+  const optionsOf = async (name: string) =>
+    within(await screen.findByRole('listbox', { name })).getAllByRole('option').map((option) => option.textContent);
+  const lastPeople = () => collectionRequests[collectionRequests.length - 1]?.get('people');
+
+  it('keeps the filter bar as it was while no pet is stored', async () => {
+    stubFacets({ people: [PERSON] });
+    stubCollection([videoItem({ fingerprint: 'fp-1' })]);
+    renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    await screen.findAllByTestId('library-tile');
+    expect(screen.getByRole('combobox', { name: 'People' })).toBeDefined();
+    expect(screen.queryByRole('combobox', { name: 'Pets' })).toBeNull();
+  });
+
+  it('offers pets in their own field and filters photos and videos by the picked pet', async () => {
+    const user = userEvent.setup();
+    stubFacets({ people: [PERSON, PET] });
+    stubCollection([videoItem({ fingerprint: 'fp-1' })]);
+    renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    await screen.findAllByTestId('library-tile');
+
+    await user.click(screen.getByRole('combobox', { name: 'People' }));
+    expect(await optionsOf('People')).toEqual(['Ada (5)']);
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('combobox', { name: 'Pets' }));
+    expect(await optionsOf('Pets')).toEqual(['Pet 2 (3)']);
+    await user.keyboard('{ArrowDown}{Enter}');
+
+    expect(await screen.findByText('Pet: Pet 2')).toBeDefined();
+    await waitFor(() => expect(lastPeople()).toBe('pet-1'));
+  });
+
+  it('filters by a pet clicked in the photo details and closes the viewer', async () => {
+    const fingerprint = 'ph_0000000000000001';
+    stubFacets({ people: [PERSON, PET] });
+    stubCollection([photoItem({ fingerprint })]);
+    stubPhotoDetail(fingerprint, [{ personId: 'person-ada', displayName: 'Ada', kind: 'face' }, { personId: 'pet-1', displayName: null, fallbackIndex: 1, kind: 'pet' }]);
+    renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId('library-tile'));
+    const viewer = await screen.findByTestId('library-media-viewer');
+    fireEvent.click(await within(viewer).findByRole('button', { name: 'Pet 2' }));
+    expect(await screen.findByText('Pet: Pet 2')).toBeDefined();
+    await waitFor(() => expect(lastPeople()).toBe('pet-1'));
+    await waitFor(() => expect(screen.queryByTestId('library-media-viewer')).toBeNull());
+  });
+
+  it('speaks about the pet when its media list is empty', async () => {
+    stubCollection([]);
+    renderThemed(
+      <PersonMediaPanel
+        kind="pet"
+        personId="pet-1"
+        label="Rex"
+        media="all"
+        onClose={vi.fn()}
+        onOpenResult={vi.fn()}
+        onOpenPhotoInAnalysis={vi.fn()}
+        onOpenPet={vi.fn()}
+      />,
+    );
+    expect((await screen.findByTestId('person-media-empty')).textContent).toContain('No photos or videos of this pet yet.');
   });
 });

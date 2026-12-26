@@ -13,6 +13,7 @@ interface LibraryMediaViewerProps {
   onPrevious: (() => void) | null;
   onNext: (() => void) | null;
   onOpenInAnalysis: () => void;
+  onOpenPet: (personId: string, label: string) => void;
 }
 
 export const LibraryMediaViewer = ({
@@ -21,6 +22,7 @@ export const LibraryMediaViewer = ({
   onPrevious,
   onNext,
   onOpenInAnalysis,
+  onOpenPet,
 }: LibraryMediaViewerProps) => {
   const dictionary = useDictionary();
   const capturedAt = formatCapturedAt(item.capturedAt, dictionary.locale);
@@ -69,7 +71,9 @@ export const LibraryMediaViewer = ({
             gap: 2,
           }}
         >
-          {item.media === 'video' ? <LibraryVideoDetails item={item} /> : <LibraryPhotoDetails item={item} />}
+          {item.media === 'video'
+            ? <LibraryVideoDetails item={item} onOpenPet={onOpenPet} />
+            : <LibraryPhotoDetails item={item} onOpenPet={onOpenPet} />}
         </Box>
       )}
     />

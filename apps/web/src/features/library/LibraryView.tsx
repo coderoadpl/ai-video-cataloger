@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Autocomplete, Box, Button, Checkbox, CircularProgress, FormControlLabel, IconButton, InputAdornment, LinearProgress, Snackbar, TextField, Tooltip, Typography } from '@mui/material';
 import { ApiError, isTerminalJobStatus, invalidateLibraryVisibilityConsumers } from '@core/client/index.js';
 import { libraryTrashSummaryOfDetails } from '@core/contract/index.js';
+import type { SubjectKind } from '@core/domain/index.js';
 import { z } from 'zod';
 
 import { actions } from '../../api.js';
@@ -62,7 +63,7 @@ import { useThumbnailsBackfillTrigger } from './use-thumbnails-backfill.js';
 
 export type LibrarySeed =
   | { kind: 'tag'; tag: string }
-  | { kind: 'person'; personId: string; label: string; media: LibraryMedia }
+  | { kind: 'person'; personId: string; label: string; media: LibraryMedia; subject: SubjectKind }
   | { kind: 'media'; media: LibraryMedia }
   | { kind: 'photo'; fingerprint: string };
 
@@ -185,7 +186,7 @@ export const LibraryView = ({
   useEffect(() => {
     if (seed === null) return;
     if (seed.kind === 'person') {
-      dispatch({ type: 'openPerson', personId: seed.personId, displayName: seed.label });
+      dispatch({ type: 'openPerson', personId: seed.personId, displayName: seed.label, kind: seed.subject });
       setMedia(seed.media);
       setHiddenActive(false);
       setHideUnavailable(false);
@@ -203,6 +204,13 @@ export const LibraryView = ({
     onSeedConsumed?.();
   }, [seed, onSeedConsumed, setMedia, setHideUnavailable]);
 
+  const openPet = (personId: string, displayName: string): void => {
+    setViewerFingerprint(null);
+    setPendingPhotoSeed(null);
+    dispatch({ type: 'openPerson', personId, displayName, kind: 'pet' });
+    setMedia('all');
+  };
+
   const hidden: 'only' | 'exclude' = hiddenActive ? 'only' : 'exclude';
   const library = useLibrary({ active, filters, sort, media, hideUnavailable, hidden, broadSearch });
   const facetsState = useLibraryFacets({ active });
@@ -214,6 +222,7 @@ export const LibraryView = ({
     hasGps: dictionary.library.chipHasGps,
     noGps: dictionary.library.chipNoGps,
     person: dictionary.library.chipPerson,
+    pet: dictionary.pets.chip,
     folder: dictionary.library.chipFolder,
     dateRange: dictionary.library.chipDateRange,
     dateFrom: dictionary.library.chipDateFrom,
@@ -791,6 +800,7 @@ export const LibraryView = ({
             setPendingPhotoSeed(null);
           }}
           onOpenInAnalysis={() => openInAnalysis(viewerItem)}
+          onOpenPet={openPet}
           onPrevious={
             adjacentFingerprint(viewerOrder, viewerItem.fingerprint, -1) === null
               ? null

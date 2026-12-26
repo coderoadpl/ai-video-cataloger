@@ -20,7 +20,7 @@ import { useCatalogLocations, type CatalogLocation } from './features/map/use-ca
 import { ModelManagerModal } from './features/models/ModelManagerModal.js';
 import { ModelPack } from './features/models/ModelPack.js';
 import { FacesIndexAction } from './features/people/FacesIndexAction.js';
-import { PeopleView } from './features/people/PeopleView.js';
+import { PeopleView, type PeopleViewProps } from './features/people/PeopleView.js';
 import { PhotosAnalysisSidebar } from './features/photos/PhotosAnalysisSidebar.js';
 import { PhotosWorkspace } from './features/photos/PhotosWorkspace.js';
 import { usePhotosWorkspace } from './features/photos/use-photos-workspace.js';
@@ -103,6 +103,12 @@ export const AppLayoutWorkspace = () => {
     const media = previewFromLocation(location);
     if (media !== null) setPreview(media);
   }, []);
+  const openInCollection: PeopleViewProps['onOpenInCollection'] = (personId, label, media, subject) => {
+    setLibrarySeed({ kind: 'person', personId, label, media, subject });
+    setMode('library');
+    setLibrarySurface('collection');
+  };
+  const openPetInCollection = (personId: string, label: string): void => openInCollection(personId, label, 'all', 'pet');
   const videoSidebar = (
     <CatalogSidebar
       folder={shell.currentFolder}
@@ -222,13 +228,10 @@ export const AppLayoutWorkspace = () => {
           folder={shell.currentFolder}
           addLine={terminal.addLine}
           onOpenSettings={() => setModalRequest('settings')}
-          onOpenInCollection={(personId, label, media) => {
-            setLibrarySeed({ kind: 'person', personId, label, media });
-            setMode('library');
-            setLibrarySurface('collection');
-          }}
+          onOpenInCollection={openInCollection}
           renderPersonMedia={(request) => (
             <PersonMediaPanel
+              kind={request.kind}
               personId={request.personId}
               label={request.label}
               media={request.media}
@@ -237,6 +240,7 @@ export const AppLayoutWorkspace = () => {
               onClose={request.onClose}
               onOpenResult={openInAnalysis}
               onOpenPhotoInAnalysis={openPhotoInAnalysis}
+              onOpenPet={openPetInCollection}
             />
           )}
           lockReason={catalogLock.disabledReason}
@@ -293,7 +297,7 @@ export const AppLayoutWorkspace = () => {
         onClose={photosAnalysis.closeCancelConfirmation}
         onConfirm={photosAnalysis.confirmCancelAnalysis}
       />
-      <BrowsePreview item={preview} onClose={() => setPreview(null)} onOpenInAnalysis={openInAnalysis} />
+      <BrowsePreview item={preview} onClose={() => setPreview(null)} onOpenInAnalysis={openInAnalysis} onOpenPet={openPetInCollection} />
     </>
   );
 
