@@ -76,9 +76,9 @@ export const ModelPack = ({ kind, addLine, framed = false, quietWhenMissing = fa
               <Typography variant="subtitle2">{title}</Typography>
               <Typography variant="caption" id={detailId}>
                 <Unbroken>{isDownloading ? dictionary.models.downloading : copy.states[state]}</Unbroken>
-                {' · '}
+                {'\u00a0· '}
                 <Unbroken>{copy.size(sizeMib)}</Unbroken>
-                {' · '}
+                {'\u00a0· '}
                 <Unbroken>{modelPackLicenses(pack.status.artifacts)}</Unbroken>
               </Typography>
             </Box>
