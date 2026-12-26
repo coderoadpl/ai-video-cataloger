@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { REAL_JPEG_BLUE_LARGE, REAL_JPEG_RED_LARGE } from '../fixtures/real-jpegs.js';
 import { E2E_ANALYZER, E2E_LOCAL_MODEL } from './analyzer-mode.js';
-import { desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, runCli, stubOpenDialog } from './helpers.js';
+import { awaitPhotosScanned, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, runCli, stubOpenDialog } from './helpers.js';
 import { systemOllamaModelMissingReason } from './matrix-support.js';
 
 interface Session {
@@ -72,7 +72,7 @@ test.describe('Current-folder photos analysis', () => {
       await photosToggle.click();
       await expect(photosToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 5_000 });
 
-      await expect(session.page.getByTestId('photos-sidebar-unscanned')).toBeHidden({ timeout: 120_000 });
+      await awaitPhotosScanned(session.page, 120_000);
 
       const rows = session.page.getByTestId('photos-sidebar-row');
       await expect(rows.first()).toBeVisible({ timeout: 30_000 });
