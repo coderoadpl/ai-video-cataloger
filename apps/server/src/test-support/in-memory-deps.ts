@@ -127,6 +127,8 @@ import type {
   MediaPort,
   MediaProbe,
   ModelDownloadPort,
+  PetDetection,
+  PetEnginePort,
   PlacesPort,
   ProvidersPort,
   ProviderTestResult,
@@ -210,6 +212,7 @@ export const createInMemoryDeps = (config: InMemoryDepsConfig = {}) => {
     localAi: new InMemoryLocalAiRuntimePort(),
     downloads: new InMemoryModelDownloadPort(),
     faceEngine: new InMemoryFaceEnginePort(),
+    petEngine: new InMemoryPetEnginePort(),
     places: new InMemoryPlacesPort(),
     jobs,
     backupDestination: () => Promise.resolve(ok(backupDestination)),
@@ -2198,6 +2201,32 @@ class InMemoryFaceEnginePort implements FaceEnginePort {
 
   dependency(): Promise<Result<DependencyStatus, AppError>> {
     return Promise.resolve(ok(dependency('faces', false)));
+  }
+}
+
+class InMemoryPetEnginePort implements PetEnginePort {
+  load(): Promise<Result<void, AppError>> {
+    return Promise.resolve(ok(undefined));
+  }
+
+  detect(): Promise<Result<PetDetection[], AppError>> {
+    return Promise.resolve(ok([]));
+  }
+
+  embed(): Promise<Result<Float32Array, AppError>> {
+    return Promise.resolve(ok(new Float32Array(384)));
+  }
+
+  writeCrop(): Promise<Result<void, AppError>> {
+    return Promise.resolve(ok(undefined));
+  }
+
+  dispose(): Promise<Result<void, AppError>> {
+    return Promise.resolve(ok(undefined));
+  }
+
+  dependency(): Promise<Result<DependencyStatus, AppError>> {
+    return Promise.resolve(ok(dependency('pets', false)));
   }
 }
 

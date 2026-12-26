@@ -111,6 +111,12 @@ export type LibraryHideInput = z.input<typeof API_ROUTES.libraryHide.input>;
 export type LibraryUnhideInput = z.input<typeof API_ROUTES.libraryUnhide.input>;
 export type LibraryTrashInput = z.input<typeof API_ROUTES.libraryTrash.input>;
 export type InstallFaceArtifactsInput = z.input<typeof API_ROUTES.faceArtifactsInstall.input>;
+export type InstallPetArtifactsInput = z.input<typeof API_ROUTES.petArtifactsInstall.input>;
+export type RemovePetArtifactsInput = z.input<typeof API_ROUTES.petArtifactsRemove.input>;
+export type PetsIndexInput = z.input<typeof API_ROUTES.petsIndex.input>;
+export type PetsReclusterInput = z.input<typeof API_ROUTES.petsRecluster.input>;
+export type PetsPurgeInput = z.input<typeof API_ROUTES.petsPurge.input>;
+export type FacesPeopleInput = z.input<typeof API_ROUTES.facesPeople.input>;
 export type FacesIndexInput = z.input<typeof API_ROUTES.facesIndex.input>;
 export type FacesNameInput = z.input<typeof API_ROUTES.facesName.input>;
 export type FacesMergeInput = z.input<typeof API_ROUTES.facesMerge.input>;
@@ -327,6 +333,20 @@ export const invalidatePeopleMergeConsumers = async (
   ]);
 };
 
+export const invalidatePetConsumers = async (
+  client: { invalidateQueries: (filters: { queryKey: QueryKey }) => Promise<void> },
+): Promise<void> => {
+  await invalidateQueryKeys(client, [
+    petsScopes.all(),
+    facesScopes.all(),
+    collectionScopes.all(),
+    searchScopes.all(),
+    libraryFacetsScopes.all(),
+    libraryPreviewScopes.all(),
+    photosScopes.all(),
+  ]);
+};
+
 export const tagsScopes = {
   all: () => ['tags'] as const,
 };
@@ -360,11 +380,20 @@ export const faceArtifactsScopes = {
   all: () => ['models', 'faces'] as const,
 };
 
+export const petArtifactsScopes = {
+  all: () => ['models', 'pets'] as const,
+};
+
+export const petsScopes = {
+  all: () => ['pets'] as const,
+  status: () => ['pets', 'status'] as const,
+};
+
 export const facesScopes = {
   all: () => ['faces'] as const,
   status: () => ['faces', 'status'] as const,
-  people: () => ['faces', 'people'] as const,
-  pairs: (limit: number) => ['faces', 'pairs', limit] as const,
+  people: (kind: z.output<typeof API_ROUTES.facesPeople.input>['kind']) => ['faces', 'people', kind] as const,
+  pairs: (input: z.output<typeof API_ROUTES.facesPairs.input>) => ['faces', 'pairs', input.kind, input.limit] as const,
 };
 
 export const indexScopes = {
@@ -421,6 +450,11 @@ export const mutationScopes = {
   testProvider: () => ['testProvider'] as const,
   catalogLockRetry: () => ['catalogLockRetry'] as const,
   installFaceArtifacts: () => ['installFaceArtifacts'] as const,
+  installPetArtifacts: () => ['installPetArtifacts'] as const,
+  removePetArtifacts: () => ['removePetArtifacts'] as const,
+  petsIndex: () => ['petsIndex'] as const,
+  petsRecluster: () => ['petsRecluster'] as const,
+  petsPurge: () => ['petsPurge'] as const,
   facesIndex: () => ['facesIndex'] as const,
   facesName: () => ['facesName'] as const,
   facesMerge: () => ['facesMerge'] as const,
@@ -799,6 +833,19 @@ export const faceArtifactsQuery = (api: ApiClient) =>
     call: ({ signal }) => api.faceArtifactsStatus(signal),
   });
 
+export const petArtifactsQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: petArtifactsScopes.all(),
+    call: ({ signal }) => api.petArtifactsStatus(signal),
+  });
+
+export const petsStatusQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: petsScopes.status(),
+    staleTime: 0,
+    call: ({ signal }) => api.petsStatus(signal),
+  });
+
 export const facesStatusQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: facesScopes.status(),
@@ -857,17 +904,19 @@ export const photosVariantsQuery = (api: ApiClient, input: PhotosVariantsListInp
     call: ({ signal }) => api.photosVariantsList(input, signal),
   });
 
-export const facesPeopleQuery = (api: ApiClient) =>
-  defineQuery({
-    queryKey: facesScopes.people(),
+export const facesPeopleQuery = (api: ApiClient, input: FacesPeopleInput) => {
+  const parsed = API_ROUTES.facesPeople.input.parse(input);
+  return defineQuery({
+    queryKey: facesScopes.people(parsed.kind),
     staleTime: 0,
-    call: ({ signal }) => api.facesPeople(signal),
+    call: ({ signal }) => api.facesPeople(parsed, signal),
   });
+};
 
 export const facesPairsQuery = (api: ApiClient, input: FacesPairsInput = {}) => {
   const parsed = API_ROUTES.facesPairs.input.parse(input);
   return defineQuery({
-    queryKey: facesScopes.pairs(parsed.limit),
+    queryKey: facesScopes.pairs(parsed),
     staleTime: 0,
     call: ({ signal }) => api.facesPairs(parsed, signal),
   });
@@ -1091,6 +1140,39 @@ export const installFaceArtifactsMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: mutationScopes.installFaceArtifacts(),
     call: (variables: InstallFaceArtifactsInput) => api.installFaceArtifacts(variables),
+  });
+
+export const installPetArtifactsMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: mutationScopes.installPetArtifacts(),
+    call: (variables: InstallPetArtifactsInput) => api.installPetArtifacts(variables),
+  });
+
+export const removePetArtifactsMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: mutationScopes.removePetArtifacts(),
+    call: (variables: RemovePetArtifactsInput) => api.removePetArtifacts(variables),
+    onSuccess: (_data, _variables, _onMutateResult, context) =>
+      invalidateQueryKeys(context.client, [petArtifactsScopes.all(), petsScopes.all(), doctorScopes.all()]),
+  });
+
+export const petsIndexMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: mutationScopes.petsIndex(),
+    call: (variables: PetsIndexInput) => api.petsIndex(variables),
+  });
+
+export const petsReclusterMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: mutationScopes.petsRecluster(),
+    call: (variables: PetsReclusterInput) => api.petsRecluster(variables),
+  });
+
+export const petsPurgeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: mutationScopes.petsPurge(),
+    call: (variables: PetsPurgeInput) => api.petsPurge(variables),
+    onSettled: (_data, _error, _variables, _onMutateResult, context) => invalidatePetConsumers(context.client),
   });
 
 export const facesIndexMutation = (api: ApiClient) =>

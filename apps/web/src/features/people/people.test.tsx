@@ -471,6 +471,23 @@ describe('PeopleView', () => {
     expect(crop.getAttribute('src')).toContain('media://local/');
   });
 
+  it('asks for people only, so stored pets never join the grid', async () => {
+    const alex = person({ personId: 'p1', displayName: 'Alex', observationCount: 1 });
+    stubPeople({ facesEnabled: true, artifactsReady: true, observations: 1, people: [alex] });
+    const kinds: (string | null)[] = [];
+    server.use(http.get('/api/faces/people', ({ request }) => {
+      kinds.push(new URL(request.url).searchParams.get('kind'));
+      return HttpResponse.json({ ok: true, data: { people: [alex] } });
+    }));
+
+    renderThemed(
+      <PeopleView active folder={FOLDER} addLine={vi.fn()} onOpenSettings={vi.fn()} onOpenInCollection={vi.fn()} intervalMs={0} />,
+    );
+
+    await screen.findByText('Alex');
+    expect([...new Set(kinds)]).toEqual(['face']);
+  });
+
   it('picks up people from a faces index job started outside the view', async () => {
     let indexedPeople: FacePerson[] = [];
     let jobStatus = 'running';
