@@ -561,7 +561,7 @@ describe('PeopleView', () => {
     fireEvent.click(screen.getByLabelText('More actions for Alex'));
     const menuItem = await screen.findByTestId('people-search-library');
     fireEvent.click(menuItem);
-    expect(onOpenInCollection).toHaveBeenCalledWith('p1', 'Alex', 'all');
+    expect(onOpenInCollection).toHaveBeenCalledWith('p1', 'Alex', 'all', 'face');
   });
 
   it('adds person-card hide and trash shortcuts below the library search action', async () => {
@@ -1268,7 +1268,7 @@ describe('PeopleView media chips', () => {
     expect(photoOnlyCard.tagName).toBe('BUTTON');
     fireEvent.click(photoOnlyCard);
 
-    expect(onOpenInCollection).toHaveBeenCalledWith('p-photo', 'PhotoOnly', 'photo');
+    expect(onOpenInCollection).toHaveBeenCalledWith('p-photo', 'PhotoOnly', 'photo', 'face');
     expect(screen.queryByTestId('people-person-media')).toBeNull();
   });
 

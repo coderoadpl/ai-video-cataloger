@@ -4,6 +4,67 @@ import type { AnalyzerErrorMessages } from '../lib/analyzer-error-message.js';
 
 export type Locale = 'en' | 'pl';
 
+export type PetCopyKey =
+  | 'title'
+  | 'subtitle'
+  | 'indexFaces'
+  | 'indexFacesNoIndexableMedia'
+  | 'indexFacesFacesOff'
+  | 'modelsMissingTitle'
+  | 'modelsMissingBody'
+  | 'modelsMissingBanner'
+  | 'noFaceGroupingsTitle'
+  | 'runIndexingInAnalysis'
+  | 'recluster'
+  | 'minObservationThreshold'
+  | 'minObservationHint'
+  | 'otherPeopleTile'
+  | 'otherPeopleOpen'
+  | 'otherPeopleScope'
+  | 'backToMainPeople'
+  | 'renameGrouping'
+  | 'displayName'
+  | 'mergeGroupings'
+  | 'mergeBody'
+  | 'mergeNameChoice'
+  | 'mergeSelectHint'
+  | 'pairReviewOpen'
+  | 'pairReviewQuestion'
+  | 'pairReviewDifferentCaption'
+  | 'pairReviewConfirmTitle'
+  | 'pairReviewConfirmBody'
+  | 'pairReviewEmptyBody'
+  | 'pairReviewCrop'
+  | 'pairReviewScope'
+  | 'mediaEmptyTitle'
+  | 'mediaEmptyBody'
+  | 'loadFailedTitle'
+  | 'deleteFaceGrouping'
+  | 'deleteFaceGroupingBody'
+  | 'loadingPeople'
+  | 'rename'
+  | 'hidePersonFiles'
+  | 'trashPersonFiles'
+  | 'personSelectionSummary'
+  | 'skipSharedWithOtherPeople'
+  | 'hiddenPersonFilesLog'
+  | 'hidePersonFilesFailedLog'
+  | 'trashPersonFilesLog'
+  | 'trashPersonFilesFailedLog'
+  | 'personMediaEmpty'
+  | 'indexingFacesLog'
+  | 'indexUpdatedLog'
+  | 'indexFacesFailedLog'
+  | 'renamedGroupingLog'
+  | 'renameGroupingFailedLog'
+  | 'mergedGroupingsLog'
+  | 'mergeGroupingsFailedLog'
+  | 'deletedGroupingLog'
+  | 'deleteGroupingFailedLog'
+  | 'reclusterLog'
+  | 'reclusteredLog'
+  | 'reclusterFailedLog';
+
 export interface Dictionary {
   locale: Locale;
   common: {
@@ -638,6 +699,23 @@ export interface Dictionary {
     reclusteredLog: string;
     reclusterFailedLog: string;
     reclusterReportUnavailable: string;
+  };
+  pets: Pick<Dictionary['people'], PetCopyKey> & {
+    switchLabel: string;
+    petName: (index: number) => string;
+    species: { dog: string; cat: string };
+    groupsHint: string;
+    nothingFoundTitle: string;
+    nothingFoundBody: string;
+    indexOpenFolder: string;
+    indexNoFolder: string;
+    indexNoPack: string;
+    offBanner: string;
+    fileProgress: (current: number, total: number) => string;
+    regroupTitle: string;
+    regroupBody: string;
+    mediaLoadFailed: string;
+    chip: (displayName: string) => string;
   };
   map: {
     title: string;
@@ -1678,6 +1756,19 @@ export const en: Dictionary = {
       'photo-faces-file-failed': 'Photo face indexing failed',
       'photo-faces-summary': 'Photo face indexing complete',
       'photo-faces-skipped': 'Photo faces not indexed',
+      pets_scanning: 'Indexing pets',
+      pets_extracting_frames: 'Extracting frames for pets',
+      pets_detecting: 'Looking for pets',
+      pets_file_failed: 'Pet indexing failed for a file',
+      pets_clustering: 'Grouping pets',
+      pets_done: 'Pet indexing complete',
+      pets_pass_skipped: 'Pets not indexed',
+      pets_waiting: 'Waiting for the pet models',
+      'photo-pets-scanning': 'Finding photos for pet indexing',
+      'photo-pets-detecting': 'Looking for pets in photos',
+      'photo-pets-file-failed': 'Photo pet indexing failed',
+      'photo-pets-summary': 'Photo pet indexing complete',
+      'photo-pets-skipped': 'Photo pets not indexed',
     },
   },
   people: {
@@ -1829,6 +1920,86 @@ export const en: Dictionary = {
     reclusterFailedLog: 'Failed to recluster people',
     reclusterReportUnavailable: 'dry-run report was unavailable',
   },
+  pets: {
+    switchLabel: 'People or pets',
+    petName: (index) => `Pet ${String(index + 1)}`,
+    species: { dog: 'Dog', cat: 'Cat' },
+    groupsHint: 'One pet often lands in several groups. Start by naming and merging the two or three largest.',
+    nothingFoundTitle: 'No pets found',
+    nothingFoundBody: 'No dog or cat was recognized at least twice in the indexed videos and photos.',
+    indexOpenFolder: 'Choose Index pets to look for dogs and cats in the open folder.',
+    indexNoFolder: 'Open a folder in Analysis first',
+    indexNoPack: 'Install the pet recognition models in Settings',
+    offBanner: 'Pet recognition is off. You can still browse, name and merge the pets already found.',
+    fileProgress: (current, total) => `${String(current)} of ${String(total)}`,
+    regroupTitle: 'Regroup all pets?',
+    regroupBody: 'Every group is built again from scratch. Names can disappear, and groups you merged by hand can split. Your photos and videos do not change.',
+    mediaLoadFailed: 'Could not load this pet\u2019s media.',
+    chip: (displayName) => `Pet: ${displayName}`,
+    title: 'Pets',
+    subtitle: 'Dogs and cats from the videos and photos in the catalog.',
+    indexFaces: 'Index pets',
+    indexFacesNoIndexableMedia: 'Analyze at least one video or generate one photo proxy in this folder before indexing pets.',
+    indexFacesFacesOff: 'Turn on pet recognition in Settings',
+    modelsMissingTitle: 'Pet recognition models are not installed',
+    modelsMissingBody: 'Download them in Settings, then index your pets.',
+    modelsMissingBanner: 'Pet recognition models are not installed. Indexing and regrouping need them; you can still browse, name and merge pets.',
+    noFaceGroupingsTitle: 'Pets are not indexed yet',
+    runIndexingInAnalysis: 'Open a folder in Analysis, then choose Index pets here.',
+    recluster: 'Regroup',
+    minObservationThreshold: (count) => `Show pets with at least ${String(count)} ${count === 1 ? 'observation' : 'observations'}`,
+    minObservationHint: 'Pets seen fewer times are folded into the Other tile.',
+    otherPeopleTile: (pets, observations) =>
+      `Other — ${String(pets)} ${pets === 1 ? 'pet' : 'pets'} · ${String(observations)} ${observations === 1 ? 'observation' : 'observations'}`,
+    otherPeopleOpen: 'Show folded pets',
+    otherPeopleScope: 'Other pets',
+    backToMainPeople: 'Back to main pets',
+    renameGrouping: 'Rename pet',
+    displayName: 'Name',
+    mergeGroupings: 'Merge pets',
+    mergeBody: (count, target) => `Merge ${String(count)} pets into "${target}"? The other groups disappear. This cannot be undone.`,
+    mergeNameChoice: 'Which name should be kept?',
+    mergeSelectHint: 'Select at least two pets.',
+    pairReviewOpen: (count, more) => `Review similar pets (${String(count)}${more ? '+' : ''})`,
+    pairReviewQuestion: 'Same pet?',
+    pairReviewDifferentCaption: 'We will remember these are different pets',
+    pairReviewConfirmTitle: 'Merge these two pets',
+    pairReviewConfirmBody: (first, second) =>
+      `“${first}” and “${second}” become one pet, and only one of the names stays. This cannot be undone.`,
+    pairReviewEmptyBody: 'Come back after the next indexing. New similar pets land here on their own.',
+    pairReviewCrop: (name) => `Photo of ${name}`,
+    pairReviewScope: 'Reviewing similar pets',
+    mediaEmptyTitle: 'No pets for this medium',
+    mediaEmptyBody: 'None of the grouped pets appear in files of the selected medium.',
+    loadFailedTitle: 'Could not load pets',
+    deleteFaceGrouping: 'Delete pet',
+    deleteFaceGroupingBody: 'This permanently deletes this pet with its name, everything recognized about it and its image crops. Your photos and videos stay. It cannot be undone.',
+    loadingPeople: 'Loading pets…',
+    rename: 'Rename',
+    hidePersonFiles: 'Hide this pet’s files',
+    trashPersonFiles: 'Move this pet’s files to Trash',
+    personSelectionSummary: (total, shared) => shared === 0
+      ? `${String(total)} ${total === 1 ? 'file' : 'files'}`
+      : `${String(total)} ${total === 1 ? 'file' : 'files'}, including ${String(shared)} that also ${shared === 1 ? 'shows' : 'show'} other people or pets`,
+    skipSharedWithOtherPeople: 'Skip files with other people or pets',
+    hiddenPersonFilesLog: (name) => `Hid files for ${name}`,
+    hidePersonFilesFailedLog: 'Failed to hide files for this pet',
+    trashPersonFilesLog: (name) => `Moved files for ${name} to Trash`,
+    trashPersonFilesFailedLog: 'Failed to move files for this pet to Trash',
+    personMediaEmpty: 'No photos or videos of this pet yet.',
+    indexingFacesLog: 'Indexing pets…',
+    indexUpdatedLog: 'The pet index is updated',
+    indexFacesFailedLog: 'Failed to index pets',
+    renamedGroupingLog: (name) => `Renamed pet to ${name}`,
+    renameGroupingFailedLog: 'Failed to rename the pet',
+    mergedGroupingsLog: 'Merged pets',
+    mergeGroupingsFailedLog: 'Failed to merge pets',
+    deletedGroupingLog: 'Deleted pet',
+    deleteGroupingFailedLog: 'Failed to delete the pet',
+    reclusterLog: 'Regrouping pets…',
+    reclusteredLog: 'Pets were regrouped',
+    reclusterFailedLog: 'Failed to regroup pets',
+  },
   map: {
     title: 'Map',
     subtitle: 'Where your catalogued videos and photos were captured — offline, no map tiles are ever downloaded.',
@@ -1899,7 +2070,7 @@ export const en: Dictionary = {
     apiCostRateEstimate: (cost, max) => `About ${cost} per video at the maximum of ${max} ${max === 1 ? 'frame' : 'frames'} (rough estimate).`,
     facesEnableLabel: 'Enable local face grouping',
     facesHelper: 'Everything stays on this Mac; face grouping is opt-in; you can delete all face data anytime.',
-    facesDisableHelper: 'Turning this off pauses face indexing and hides the People tab. It keeps every person already grouped and every answer you gave; turning it back on restores them.',
+    facesDisableHelper: 'Turning this off pauses face indexing and hides the people on the People tab. It keeps every person already grouped and every answer you gave; turning it back on restores them.',
     facesPairScopeLabel: 'How eagerly to propose people to compare',
     facesPairScopeHelper: 'A wider scope also asks about people that look less alike. The questions appear on the People tab.',
     facesPairScopeCareful: 'Careful',
@@ -1907,7 +2078,7 @@ export const en: Dictionary = {
     facesPairScopeWide: 'Wide',
     petsSectionTitle: 'Pet recognition',
     petsEnableLabel: 'Enable pet recognition',
-    petsHelper: 'Recognizes dogs and cats in photos and videos. Works only on this computer and needs a separate model pack.',
+    petsHelper: 'Recognizes dogs and cats in photos and videos. Works only on this computer and needs a separate model pack. The pets appear on the People tab.',
     petsDisableHelper: 'Turning this off pauses recognition and deletes nothing: the pets already found and their names stay.',
     petsPurge: 'Delete all pet data',
     petsPurgeBody: 'This permanently deletes every recognized pet with its name, image crops and your answers about it. People are not affected. It cannot be undone.',
@@ -2937,6 +3108,19 @@ export const pl: Dictionary = {
       'photo-faces-file-failed': 'Indeksowanie twarzy na zdjęciu nie powiodło się',
       'photo-faces-summary': 'Indeksowanie twarzy na zdjęciach zakończone',
       'photo-faces-skipped': 'Twarze na zdjęciach nie zostały zindeksowane',
+      pets_scanning: 'Indeksowanie zwierząt',
+      pets_extracting_frames: 'Wyodrębnianie klatek dla zwierząt',
+      pets_detecting: 'Szukanie zwierząt',
+      pets_file_failed: 'Nie udało się zindeksować zwierząt w pliku',
+      pets_clustering: 'Grupowanie zwierząt',
+      pets_done: 'Indeksowanie zwierząt zakończone',
+      pets_pass_skipped: 'Zwierzęta nie zostały zindeksowane',
+      pets_waiting: 'Oczekiwanie na modele zwierząt',
+      'photo-pets-scanning': 'Wyszukiwanie zdjęć do indeksowania zwierząt',
+      'photo-pets-detecting': 'Szukanie zwierząt na zdjęciach',
+      'photo-pets-file-failed': 'Indeksowanie zwierząt na zdjęciu nie powiodło się',
+      'photo-pets-summary': 'Indeksowanie zwierząt na zdjęciach zakończone',
+      'photo-pets-skipped': 'Zwierzęta na zdjęciach nie zostały zindeksowane',
     },
   },
   people: {
@@ -3088,6 +3272,86 @@ export const pl: Dictionary = {
     reclusterFailedLog: 'Nie udało się przebudować osób',
     reclusterReportUnavailable: 'raport próby bez zapisu jest niedostępny',
   },
+  pets: {
+    switchLabel: 'Osoby lub zwierzęta',
+    petName: (index) => `Zwierzak ${String(index + 1)}`,
+    species: { dog: 'Pies', cat: 'Kot' },
+    groupsHint: 'Jedno zwierzę często trafia do kilku grup. Zacznij od nazwania i scalenia dwóch lub trzech największych.',
+    nothingFoundTitle: 'Nie znaleziono zwierząt',
+    nothingFoundBody: 'W zindeksowanych filmach i zdjęciach żaden pies ani kot nie został rozpoznany co najmniej dwa razy.',
+    indexOpenFolder: 'Wybierz „Indeksuj zwierzęta”, aby poszukać psów i kotów w otwartym folderze.',
+    indexNoFolder: 'Najpierw otwórz folder w Analizie',
+    indexNoPack: 'Zainstaluj modele rozpoznawania zwierząt w Ustawieniach',
+    offBanner: 'Rozpoznawanie zwierząt jest wyłączone. Znalezione zwierzęta nadal możesz przeglądać, nazywać i scalać.',
+    fileProgress: (current, total) => `${String(current)} z ${String(total)}`,
+    regroupTitle: 'Przegrupować wszystkie zwierzęta?',
+    regroupBody: 'Wszystkie grupy powstaną od nowa. Imiona mogą zniknąć, a ręcznie scalone grupy mogą się rozdzielić. Zdjęcia i filmy pozostaną bez zmian.',
+    mediaLoadFailed: 'Nie udało się wczytać mediów tego zwierzaka.',
+    chip: (displayName) => `Zwierzę: ${displayName}`,
+    title: 'Zwierzęta',
+    subtitle: 'Psy i koty z filmów i zdjęć w katalogu.',
+    indexFaces: 'Indeksuj zwierzęta',
+    indexFacesNoIndexableMedia: 'Przeanalizuj co najmniej jeden film lub wygeneruj jeden plik proxy zdjęcia w tym folderze przed indeksowaniem zwierząt.',
+    indexFacesFacesOff: 'Włącz rozpoznawanie zwierząt w Ustawieniach',
+    modelsMissingTitle: 'Modele rozpoznawania zwierząt nie są zainstalowane',
+    modelsMissingBody: 'Pobierz je w Ustawieniach, a potem zindeksuj zwierzęta.',
+    modelsMissingBanner: 'Modele rozpoznawania zwierząt nie są zainstalowane. Są potrzebne do indeksowania i przegrupowania; zwierzęta nadal możesz przeglądać, nazywać i scalać.',
+    noFaceGroupingsTitle: 'Zwierzęta nie są jeszcze zindeksowane',
+    runIndexingInAnalysis: 'Otwórz folder w Analizie, a potem wybierz tutaj „Indeksuj zwierzęta”.',
+    recluster: 'Przegrupuj',
+    minObservationThreshold: (count) => `Pokaż zwierzęta z co najmniej ${String(count)} ${plPlural(count, 'wystąpieniem', 'wystąpieniami', 'wystąpieniami')}`,
+    minObservationHint: 'Zwierzęta widziane rzadziej chowamy w kafelku Inne.',
+    otherPeopleTile: (pets, observations) =>
+      `Inne — ${String(pets)} ${plPlural(pets, 'zwierzę', 'zwierzęta', 'zwierząt')} · ${String(observations)} ${plPlural(observations, 'wystąpienie', 'wystąpienia', 'wystąpień')}`,
+    otherPeopleOpen: 'Pokaż zwinięte zwierzęta',
+    otherPeopleScope: 'Inne zwierzęta',
+    backToMainPeople: 'Wróć do głównych',
+    renameGrouping: 'Zmień imię zwierzaka',
+    displayName: 'Imię',
+    mergeGroupings: 'Scal zwierzęta',
+    mergeBody: (count, target) => `Scalić ${String(count)} ${plPlural(count, 'zwierzę', 'zwierzęta', 'zwierząt')} w „${target}”? Pozostałe grupy znikną. Tego nie można cofnąć.`,
+    mergeNameChoice: 'Które imię zachować?',
+    mergeSelectHint: 'Zaznacz co najmniej dwa zwierzaki.',
+    pairReviewOpen: (count, more) => `Sprawdź podobne zwierzęta (${String(count)}${more ? '+' : ''})`,
+    pairReviewQuestion: 'Ten sam zwierzak?',
+    pairReviewDifferentCaption: 'Zapamiętamy, że to różne zwierzęta',
+    pairReviewConfirmTitle: 'Scal te dwa zwierzaki',
+    pairReviewConfirmBody: (first, second) =>
+      `„${first}” i „${second}” staną się jednym zwierzakiem, a zostanie tylko jedno z imion. Tego nie można cofnąć.`,
+    pairReviewEmptyBody: 'Wróć tu po kolejnym indeksowaniu. Nowe podobne zwierzęta pojawią się same.',
+    pairReviewCrop: (name) => `Zdjęcie: ${name}`,
+    pairReviewScope: 'Sprawdzanie podobnych zwierząt',
+    mediaEmptyTitle: 'Brak zwierząt dla tego rodzaju mediów',
+    mediaEmptyBody: 'Żadne z pogrupowanych zwierząt nie występuje w plikach wybranego rodzaju mediów.',
+    loadFailedTitle: 'Nie udało się wczytać zwierząt',
+    deleteFaceGrouping: 'Usuń zwierzaka',
+    deleteFaceGroupingBody: 'To trwale usuwa tego zwierzaka, jego imię, wszystkie rozpoznania i wycinki obrazów. Twoje zdjęcia i filmy zostaną. Tego nie można cofnąć.',
+    loadingPeople: 'Ładowanie zwierząt…',
+    rename: 'Zmień imię',
+    hidePersonFiles: 'Ukryj pliki tego zwierzaka',
+    trashPersonFiles: 'Przenieś do Kosza pliki tego zwierzaka',
+    personSelectionSummary: (total, shared) => shared === 0
+      ? `${String(total)} ${plPlural(total, 'plik', 'pliki', 'plików')}`
+      : `${String(total)} ${plPlural(total, 'plik', 'pliki', 'plików')}, w tym ${String(shared)} z innymi osobami lub zwierzętami`,
+    skipSharedWithOtherPeople: 'Pomiń pliki z innymi osobami lub zwierzętami',
+    hiddenPersonFilesLog: (name) => `Ukryto pliki zwierzaka ${name}`,
+    hidePersonFilesFailedLog: 'Nie udało się ukryć plików tego zwierzaka',
+    trashPersonFilesLog: (name) => `Przeniesiono do Kosza pliki zwierzaka ${name}`,
+    trashPersonFilesFailedLog: 'Nie udało się przenieść plików tego zwierzaka do Kosza',
+    personMediaEmpty: 'Brak zdjęć i filmów tego zwierzaka.',
+    indexingFacesLog: 'Indeksowanie zwierząt…',
+    indexUpdatedLog: 'Zaktualizowano indeks zwierząt',
+    indexFacesFailedLog: 'Nie udało się zindeksować zwierząt',
+    renamedGroupingLog: (name) => `Zmieniono imię zwierzaka na ${name}`,
+    renameGroupingFailedLog: 'Nie udało się zmienić imienia zwierzaka',
+    mergedGroupingsLog: 'Scalono zwierzęta',
+    mergeGroupingsFailedLog: 'Nie udało się scalić zwierząt',
+    deletedGroupingLog: 'Usunięto zwierzaka',
+    deleteGroupingFailedLog: 'Nie udało się usunąć zwierzaka',
+    reclusterLog: 'Przegrupowywanie zwierząt…',
+    reclusteredLog: 'Przegrupowano zwierzęta',
+    reclusterFailedLog: 'Nie udało się przegrupować zwierząt',
+  },
   map: {
     title: 'Mapa',
     subtitle: 'Gdzie powstały skatalogowane nagrania i zdjęcia — offline, bez pobierania kafelków mapy.',
@@ -3158,7 +3422,7 @@ export const pl: Dictionary = {
     apiCostRateEstimate: (cost, max) => `Około ${cost} za film przy maksymalnie ${max} ${max === 1 ? 'klatce' : 'klatkach'} (szacunek orientacyjny).`,
     facesEnableLabel: 'Włącz lokalne grupowanie twarzy',
     facesHelper: 'Wszystko pozostaje na tym Macu; grupowanie twarzy jest opcjonalne; w każdej chwili możesz usunąć wszystkie dane twarzy.',
-    facesDisableHelper: 'Wyłączenie wstrzymuje indeksowanie twarzy i ukrywa zakładkę Osoby, ale nie usuwa żadnej rozpoznanej osoby ani Twoich odpowiedzi — po ponownym włączeniu wszystko wraca.',
+    facesDisableHelper: 'Wyłączenie wstrzymuje indeksowanie twarzy i ukrywa osoby na karcie Osoby, ale nie usuwa żadnej rozpoznanej osoby ani Twoich odpowiedzi — po ponownym włączeniu wszystko wraca.',
     facesPairScopeLabel: 'Jak chętnie proponować osoby do porównania',
     facesPairScopeHelper: 'Szerszy zakres pyta też o osoby mniej do siebie podobne. Pytania pojawiają się na karcie Osoby.',
     facesPairScopeCareful: 'Ostrożnie',
@@ -3166,7 +3430,7 @@ export const pl: Dictionary = {
     facesPairScopeWide: 'Szeroko',
     petsSectionTitle: 'Rozpoznawanie zwierząt',
     petsEnableLabel: 'Włącz rozpoznawanie zwierząt',
-    petsHelper: 'Rozpoznaje psy i koty na zdjęciach i filmach. Działa tylko na tym komputerze i wymaga osobnego pakietu modeli.',
+    petsHelper: 'Rozpoznaje psy i koty na zdjęciach i filmach. Działa tylko na tym komputerze i wymaga osobnego pakietu modeli. Zwierzęta znajdziesz na karcie Osoby.',
     petsDisableHelper: 'Wyłączenie wstrzymuje rozpoznawanie i niczego nie usuwa: znalezione zwierzęta i ich imiona zostają.',
     petsPurge: 'Usuń wszystkie dane o zwierzętach',
     petsPurgeBody: 'To trwale usuwa wszystkie rozpoznane zwierzęta, ich imiona, wycinki obrazów i Twoje odpowiedzi na ich temat. Dane osób pozostaną bez zmian. Tego nie można cofnąć.',
