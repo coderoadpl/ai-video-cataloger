@@ -107,7 +107,7 @@ it('accepts all mandatory legs only when every expected project records an execu
     writeFileSync(file, JSON.stringify({ suites: [{ specs: [{ title: 'executed', tests: projects.map((projectName) => ({ projectName, status: 'expected', results: [{ status: 'passed' }] })) }] }] }));
     return 0;
   })).toBe(0);
-  expect(legs).toHaveLength(13);
+  expect(legs).toHaveLength(14);
 });
 
 it('G10 captures renderer traces around manually launched pair-review sessions', () => {
