@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -23,6 +24,7 @@ import {
 
 import { SliderField } from '../../components/ui/SliderField.js';
 import { FrameSamplingSettings } from './FrameSamplingSettings.js';
+import { PetsSettings } from './PetsSettings.js';
 import { SettingsBackupSection } from './SettingsBackupSection.js';
 import { SettingsAnalyzerSection } from './SettingsAnalyzerSection.js';
 import {
@@ -44,9 +46,10 @@ interface SettingsModalProps {
   onClose: () => void;
   onSaved?: (() => void) | undefined;
   onRunWizard?: (() => void) | undefined;
+  renderPetModelPack?: ((petsEnabled: boolean) => ReactNode) | undefined;
 }
 
-export const SettingsModal = ({ open, folder, onClose, onSaved, onRunWizard }: SettingsModalProps) => {
+export const SettingsModal = ({ open, folder, onClose, onSaved, onRunWizard, renderPetModelPack }: SettingsModalProps) => {
   const settings = useSettings({
     open,
     folder,
@@ -328,7 +331,7 @@ export const SettingsModal = ({ open, folder, onClose, onSaved, onRunWizard }: S
               </FormControl>
             </Box>
 
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }} data-testid="settings-faces">
               <Typography variant="subtitle2">{dictionary.settingsModal.facesSectionTitle}</Typography>
               <FormControlLabel
                 control={
@@ -374,6 +377,10 @@ export const SettingsModal = ({ open, folder, onClose, onSaved, onRunWizard }: S
                 {dictionary.settingsModal.facesPairScopeHelper}
               </Typography>
             </Box>
+
+            <PetsSettings enabled={draft.pets_enabled} onChange={(enabled) => patch({ pets_enabled: enabled })}>
+              {renderPetModelPack?.(draft.pets_enabled)}
+            </PetsSettings>
 
             {nativeAnalyzer ? (
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>

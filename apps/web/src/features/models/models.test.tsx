@@ -1,6 +1,6 @@
 import { type ReactElement } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +12,7 @@ import type {
   whisperModelListEntrySchema,
 } from '@core/contract/index.js';
 
+import { en } from '../../i18n/dictionary.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { createAppTheme } from '../../theme.js';
@@ -72,6 +73,12 @@ const terminalJob = (jobId: string, kind: string) => ({
   updatedAt: '2026-01-01T00:00:00.000Z',
 });
 
+const emptyPackHandlers = [
+  http.get('/api/models/faces', () => HttpResponse.json({ ok: true, data: { artifacts: [], ready: true } })),
+  http.get('/api/models/pets', () => HttpResponse.json({ ok: true, data: { artifacts: [], ready: false } })),
+  http.get('/api/jobs', () => HttpResponse.json({ ok: true, data: { jobs: [] } })),
+];
+
 const stubList = () => {
   server.use(
     http.get('/api/models/whisper', () => HttpResponse.json({ ok: true, data: { models: whisperModels } })),
@@ -81,6 +88,7 @@ const stubList = () => {
       const jobId = new URL(request.url).searchParams.get('jobId') ?? '';
       return HttpResponse.json({ ok: true, data: terminalJob(jobId, 'whisper_download') });
     }),
+    ...emptyPackHandlers,
   );
 };
 
@@ -95,6 +103,16 @@ describe('model manager', () => {
     expect(screen.getAllByTestId('local-ai-tier-row')).toHaveLength(2);
   });
 
+  it('lists the face and pet packs between the transcription and the local AI models', async () => {
+    stubList();
+    renderThemed(<ModelManagerModal open onClose={vi.fn()} addLine={vi.fn()} intervalMs={0} />);
+
+    const section = await screen.findByRole('region', { name: en.models.pack.sectionTitle });
+    expect(await within(section).findByTestId('model-pack-face')).toBeDefined();
+    expect(await within(section).findByTestId('model-pack-pet')).toBeDefined();
+    expect(section.compareDocumentPosition(screen.getByTestId('local-ai-section'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it('claims no active managed model while the system whisper runtime is in use', async () => {
     server.use(
       http.get('/api/models/whisper', () => HttpResponse.json({
@@ -106,6 +124,7 @@ describe('model manager', () => {
         data: { ...managedRuntime, source: 'system', path: '/opt/homebrew/bin/whisper-cli' },
       })),
       http.get('/api/models/local-ai/requirements', () => HttpResponse.json({ ok: true, data: requirements })),
+      ...emptyPackHandlers,
     );
     renderThemed(<ModelManagerModal open onClose={vi.fn()} addLine={vi.fn()} intervalMs={0} />);
 

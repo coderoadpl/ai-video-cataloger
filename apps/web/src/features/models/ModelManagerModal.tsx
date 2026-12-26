@@ -21,6 +21,7 @@ import { formatAnalyzerError } from '../../lib/analyzer-error-message.js';
 import { DeleteModelDialog } from './DeleteModelDialog.js';
 import { LocalAiSection } from './LocalAiSection.js';
 import { whisperRowsForRuntime } from './models-model.js';
+import { ModelPack } from './ModelPack.js';
 import { WhisperModelRow } from './WhisperModelRow.js';
 import { useLocalAi } from './use-local-ai.js';
 import { useWhisperModels } from './use-whisper-models.js';
@@ -122,6 +123,20 @@ export const ModelManagerModal = ({ open, onClose, addLine, intervalMs }: ModelM
                   </Box>
                 </>
               )}
+            </Box>
+
+            <Divider />
+
+            <Box
+              component="section"
+              aria-labelledby="recognition-models-title"
+              sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}
+            >
+              <Typography variant="h2" id="recognition-models-title">{dictionary.models.pack.sectionTitle}</Typography>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <ModelPack kind="face" framed addLine={addLine} intervalMs={intervalMs} />
+                <ModelPack kind="pet" framed addLine={addLine} intervalMs={intervalMs} />
+              </Box>
             </Box>
 
             <Divider />
