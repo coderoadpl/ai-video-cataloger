@@ -574,7 +574,11 @@ Mechanics:
   (faces index legs — video and photo — and `faces_recluster`) declares the
   same `resourceKey: 'faces-write'` so the `JobsPort` serializes them; a
   recluster can never rebuild people while a photo faces pass inserts
-  observations (challenge C6).
+  observations (challenge C6). The pet passes and `pets_recluster` share it.
+- `photos process` chains a pet pass after the faces pass under the same rules
+  when `pets_enabled` is on, with its own completion state
+  (`photo_pet_index_state`) and `photo-pets-*` steps
+  ([ADR-0024](decisions/0024-local-pet-recognition.md)).
 - No AI naming. The People feature stays the only naming surface.
 
 ### 5a. Unified people — correction and design (2026-09-02, ADR-0018)
@@ -694,7 +698,8 @@ geometry-only and needs no change beyond a marker kind.
   `GET /api/photos/status|search|tree|detail|locations`;
   `POST /api/photos/forget`; variants:
   `GET /api/photos/variants`, `POST /api/photos/variants/select|delete|folder-default`.
-  Faces routes stay `/api/faces/*` (shared identity, shared surface).
+  Faces routes stay `/api/faces/*` (shared identity, shared surface); pets add
+  `/api/pets/*` for their lifecycle and share the people and pair routes by `kind`.
   `GET /api/library/collection` (`docs/architecture.md`, "Library collection
   feed") is the one video+photo merge route; it reads photos through a new
   `PhotosStore.collectionPage` port method, not through `photosSearch` or a

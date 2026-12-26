@@ -1441,9 +1441,11 @@ file paths in lexical order, then `faces-write`. A use case takes the subset it
 needs in that order, including resources held by its enclosing job, and must
 never wait for a root or processing resource while holding `faces-write`.
 Trash follows the full order. Photo processing and drive processing hold their
-processing/root resource before the chained face pass claims `faces-write`.
+processing/root resource before the chained face and pet passes claim `faces-write`.
 Backup snapshots claim only `catalog-write`; standalone face jobs, face
-mutations and catalog forget claim only `faces-write`.
+mutations and catalog forget claim only `faces-write`. A pet pass claims
+`pet-artifacts` after `faces-write`; the pack download and its removal claim only
+`pet-artifacts`.
 
 A hidden file must survive rescans, and structurally rather than by convention:
 every rescan and analysis path reaches the row through `upsertFile` /
@@ -1567,7 +1569,7 @@ decisions in one pass — the CLI parses the file and posts the parsed pairs, so
 the server never opens a caller-supplied path and the contract stays the only
 bridge.
 
-The composition owns a single cached queue keyed by a people-revision token
+The composition owns one cached queue per subject kind, keyed by a people-revision token
 covering the loaded people, observation projections, exemplar vectors, active
 decisions, scope and limit. Reads still load current evidence before comparing
 the token, so visibility changes and the exact skip-expiry boundary invalidate
@@ -1829,6 +1831,24 @@ observations themselves: two detections on one photo are two animals, and a dog 
 cat. Index progress lives in `pet_index_state` (`catalog.db`, since **V20**) and
 `photo_pet_index_state` (`photos.db`, since **v8**), apart from the face state.
 [ADR-0024](decisions/0024-local-pet-recognition.md).
+
+Pets have their own lifecycle routes and share the identity routes. `GET /api/pets/status`
+always answers; `POST /api/pets/index` and `POST /api/pets/recluster` start the `pets_index`
+and `pets_recluster` jobs on `faces-write` and need `pets_enabled`; `POST /api/pets/purge`
+needs `force`. The model pack has `GET /api/models/pets`, `POST /api/models/pets/install`
+(job `pet_artifact_download`) and `DELETE /api/models/pets`, which needs `force` and answers
+`conflict` while the pack is read or downloaded. `GET /api/faces/people?kind=face|pet|all`
+defaults to `all` and returns pets with their `species`; a surface that means people asks for
+`kind=face`, which is also what keeps its `faces_disabled` answer. `GET /api/faces/pairs`,
+`/pairs/decide` and `/pairs/undo` take one `kind`, `face` by default. The server caches the
+people response per kind, keyed by both store revisions and both switches, and one pair queue
+per kind.
+
+After the faces pass, a drive run and a photos run chain the same kind of pass for pets,
+with the same best-effort rule. A drive run reports `pets_scanning`, `pets_file_failed`,
+`pets_done` and `pets_pass_skipped` as typed events plus a `pets` block in the run summary,
+a photos run reports the `photo-pets-*` steps, and the `skipPets` input of both routes turns
+the pass off for one run. With `pets_enabled` off neither reports anything.
 
 People payloads keep observation counts because grouping quality is about detected face
 frames, but the Osoby card and person-media panel also need distinct file counts per
