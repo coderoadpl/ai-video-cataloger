@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ReadStream } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { appError, ok, type AppError, type FileArtifact, type Result, type WhisperModelName } from '@core/domain/index.js';
+import { FILE_ARTIFACTS, appError, ok, type AppError, type FileArtifact, type Result, type WhisperModelName } from '@core/domain/index.js';
 import type { WhisperRuntimePort, WhisperRuntimeStatus } from '@core/server/index.js';
 
 import {
@@ -788,6 +788,37 @@ describe('HuggingFaceWhisperModelDownloader', () => {
     } finally {
       await fake.close();
     }
+  });
+
+  it('deletes an artifact, forgets its cached checksum and accepts a file that is already gone', async () => {
+    const home = await tempRoot();
+    const body = Buffer.from('dfine-onnx-bytes');
+    const checksum = createHash('sha256').update(body).digest('hex');
+    const downloader = new HuggingFaceWhisperModelDownloader({ homeDirectory: home });
+    const artifact: FileArtifact = { ...FILE_ARTIFACTS['pet-detector/dfine-s-coco'], bytes: body.length, sha256: checksum };
+    const artifactPath = downloader.fileArtifactPath(artifact);
+    await mkdir(path.dirname(artifactPath), { recursive: true });
+    await writeFile(artifactPath, body);
+    expect(await downloader.fileArtifactStatus(artifact)).toMatchObject({ ok: true, value: { valid: true } });
+
+    expect(await downloader.deleteFileArtifact(artifact)).toEqual({ ok: true, value: { deleted: true } });
+    expect(existsSync(artifactPath)).toBe(false);
+    expect(await downloader.deleteFileArtifact(artifact)).toEqual({ ok: true, value: { deleted: false } });
+  });
+
+  it('points a missing or damaged pet model at the pets installer', async () => {
+    const home = await tempRoot();
+    const downloader = new HuggingFaceWhisperModelDownloader({ homeDirectory: home });
+    const artifact: FileArtifact = { ...FILE_ARTIFACTS['pet-embedder/dinov2-small'], bytes: null };
+    const remedy = 'Run: ai-video-cataloger models pets install --force';
+    expect(await downloader.fileArtifactStatus(artifact)).toMatchObject({ ok: true, value: { downloaded: false, remedy } });
+
+    await mkdir(path.dirname(downloader.fileArtifactPath(artifact)), { recursive: true });
+    await writeFile(downloader.fileArtifactPath(artifact), 'damaged');
+    expect(await downloader.fileArtifactStatus(artifact)).toMatchObject({
+      ok: true,
+      value: { valid: false, reason: 'SHA-256 checksum does not match the pet model manifest.', remedy },
+    });
   });
 
   it('detects primary, direct, and legacy model locations in temp homes', async () => {

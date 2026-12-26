@@ -1,6 +1,7 @@
 import {
   FACE_ARTIFACTS,
   LOCAL_AI_HARDWARE_TIERS,
+  PET_ARTIFACTS,
   WHISPER_MODELS,
   appError,
   getLocalAiSupportLevel,
@@ -15,10 +16,11 @@ import {
   type WhisperModelName,
 } from '@core/domain/index.js';
 
-import { JOB_CANCELLED_ERROR_MESSAGE } from '../ports.js';
+import { JOB_CANCELLED_ERROR_MESSAGE, PET_ARTIFACTS_RESOURCE } from '../ports.js';
 import type {
   ConfigStore,
   FileArtifactStatus,
+  JobKind,
   JobsPort,
   LocalAiRuntimePort,
   ModelDownloadPort,
@@ -156,9 +158,22 @@ export const listWhisperModels = async (deps: ModelsDeps): Promise<Result<Whispe
   return ok({ models });
 };
 
-export const faceArtifactsStatus = async (deps: ModelsDeps): Promise<Result<FaceArtifactsStatusOutput, AppError>> => {
+interface ArtifactPack {
+  jobKind: Extract<JobKind, 'face_artifact_download' | 'pet_artifact_download'>;
+  resourceKey: string;
+  artifacts: readonly FileArtifact[];
+}
+
+const FACE_PACK: ArtifactPack = { jobKind: 'face_artifact_download', resourceKey: 'face-artifacts', artifacts: FACE_ARTIFACTS };
+
+const PET_PACK: ArtifactPack = { jobKind: 'pet_artifact_download', resourceKey: PET_ARTIFACTS_RESOURCE, artifacts: PET_ARTIFACTS };
+
+const artifactsStatus = async (
+  deps: Pick<ModelsDeps, 'downloads'>,
+  pack: ArtifactPack,
+): Promise<Result<FaceArtifactsStatusOutput, AppError>> => {
   const artifacts: FaceArtifactListEntry[] = [];
-  for (const artifact of FACE_ARTIFACTS) {
+  for (const artifact of pack.artifacts) {
     const status = await deps.downloads.fileArtifactStatus(artifact);
     if (!status.ok) return status;
     artifacts.push(faceArtifactEntry(deps, artifact, status.value));
@@ -169,19 +184,20 @@ export const faceArtifactsStatus = async (deps: ModelsDeps): Promise<Result<Face
   });
 };
 
-export const installFaceArtifacts = async (
+const installArtifacts = (
   deps: ModelsDeps,
+  pack: ArtifactPack,
   input: { force: boolean },
 ): Promise<Result<JobAcceptedOutput, AppError>> =>
   deps.jobs.enqueue({
-    kind: 'face_artifact_download',
+    kind: pack.jobKind,
     payload: { force: input.force },
-    resourceKey: 'face-artifacts',
+    resourceKey: pack.resourceKey,
     run: async (context) => {
       const started = await context.reportProgress({ step: 'downloading', percentage: 0 });
       if (!started.ok) return started;
       let index = 0;
-      for (const artifact of FACE_ARTIFACTS) {
+      for (const artifact of pack.artifacts) {
         index += 1;
         const downloaded = await deps.downloads.downloadFileArtifact(artifact, {
           force: input.force,
@@ -191,7 +207,7 @@ export const installFaceArtifacts = async (
               step: 'downloading',
               ...(progress.percentage === null ? {} : { percentage: progress.percentage }),
               current: index,
-              total: FACE_ARTIFACTS.length,
+              total: pack.artifacts.length,
               data: {
                 artifactId: progress.artifactId,
                 downloadedBytes: progress.downloadedBytes,
@@ -204,13 +220,55 @@ export const installFaceArtifacts = async (
         if (context.signal.aborted) return { ok: false, error: appError('processing_error', JOB_CANCELLED_ERROR_MESSAGE) };
         if (!downloaded.ok) return downloaded;
       }
-      const status = await faceArtifactsStatus(deps);
+      const status = await artifactsStatus(deps, pack);
       if (!status.ok) return status;
       const completed = await context.reportProgress({ step: 'downloading', percentage: 100 });
       if (!completed.ok) return completed;
       return ok(status.value);
     },
   });
+
+export const faceArtifactsStatus = (deps: ModelsDeps): Promise<Result<FaceArtifactsStatusOutput, AppError>> =>
+  artifactsStatus(deps, FACE_PACK);
+
+export const installFaceArtifacts = (
+  deps: ModelsDeps,
+  input: { force: boolean },
+): Promise<Result<JobAcceptedOutput, AppError>> => installArtifacts(deps, FACE_PACK, input);
+
+export const petArtifactsStatus = (deps: ModelsDeps): Promise<Result<FaceArtifactsStatusOutput, AppError>> =>
+  artifactsStatus(deps, PET_PACK);
+
+export const installPetArtifacts = (
+  deps: ModelsDeps,
+  input: { force: boolean },
+): Promise<Result<JobAcceptedOutput, AppError>> => installArtifacts(deps, PET_PACK, input);
+
+export const removePetArtifacts = async (
+  deps: Pick<ModelsDeps, 'downloads' | 'jobs'>,
+  input: { force: boolean },
+): Promise<Result<{ removed: FileArtifactId[] }, AppError>> => {
+  if (!input.force) return { ok: false, error: appError('confirmation_required', 'Removal requires --force flag') };
+  const inUse = appError('conflict', 'The pet models are in use. Try again when the pet indexing or download finishes.');
+  const jobs = await deps.jobs.list();
+  if (!jobs.ok) return jobs;
+  if (jobs.value.some((job) => job.kind === 'pets_index' && (job.status === 'queued' || job.status === 'running'))) {
+    return { ok: false, error: inUse };
+  }
+  const claim = await deps.jobs.acquireResource(PET_ARTIFACTS_RESOURCE, undefined, () => Promise.resolve({ ok: false, error: inUse }));
+  if (!claim.ok) return claim;
+  try {
+    const removed: FileArtifactId[] = [];
+    for (const artifact of PET_ARTIFACTS) {
+      const deleted = await deps.downloads.deleteFileArtifact(artifact);
+      if (!deleted.ok) return deleted;
+      if (deleted.value.deleted) removed.push(artifact.id);
+    }
+    return ok({ removed });
+  } finally {
+    claim.value();
+  }
+};
 
 export const downloadWhisperModel = async (
   deps: ModelsDeps,

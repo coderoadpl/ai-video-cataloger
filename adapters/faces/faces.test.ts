@@ -154,6 +154,10 @@ class StubDownloads implements ModelDownloadPort {
     }));
   }
 
+  deleteFileArtifact(): Promise<Result<{ deleted: boolean }, AppError>> {
+    return Promise.resolve(ok({ deleted: false }));
+  }
+
   downloadFileArtifact(
     artifact: FileArtifact,
   ): Promise<Result<{ artifactId: FileArtifact['id']; path: string; downloaded: boolean; skipped: boolean }, AppError>> {

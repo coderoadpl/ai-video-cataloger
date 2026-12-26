@@ -23,6 +23,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - The native macOS prototype plays videos and shows photo originals in its window, combines folder, tag, year, place, person and rating filters as removable chips with counts, works from the keyboard, and answers folder, tag, person and facet queries on a 65,000-file library faster than before; it still only reads the catalog.
 - The native macOS prototype speaks English and Polish, reopens with the last view, filters and window frame, shows hidden files, lists the files of a map cluster that cannot be split further, and selects several files at once with a summary and a combined Reveal in Finder; it still only reads the catalog.
 - Groundwork for local pet recognition ([ADR-0024](docs/decisions/0024-local-pet-recognition.md)): a home-scoped `pets_enabled` config key (off by default; it starts no work yet) and a `kind` field (`face` or `pet`) on the people in Collection facets and file details.
+- The pet model pack (about 124 MiB, Apache-2.0) has its own install job (`pet_artifact_download`), status and removal in the server core; removal is refused with `conflict` while the pack is being downloaded or used. No command or button exposes it yet.
 
 ### Changed
 
@@ -33,6 +34,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Fixed
 
+- `drive` reports `faces_waiting` when its faces pass waits for another faces job; the event was lost before it reached the caller.
 - A face indexing pass keeps only the most recent decoded frame in memory instead of every frame it has read, so long passes no longer grow without bound.
 - The native macOS prototype keeps browsing while another process writes to the catalog: new snapshots are copied and checked in the background and bursts of changes are merged, a failed refresh keeps the last version with a notice and a Try Again button, an unreadable `photos.db` leaves the videos available, and ⌘R refreshes without losing the current view. A catalog in an unsupported version, or one that two copies in a row show as damaged, is not copied again until it changes, and the benchmark tool refuses to write to any catalog that is not synthetic.
 - Large photo libraries respond faster: filtering the Collection by folder or tag, listing folder facets and opening the photo folder list no longer re-check every photo per folder, tag or scan root; results are unchanged.

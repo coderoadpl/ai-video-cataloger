@@ -25,6 +25,8 @@ import {
   compareUtf8Bytes,
   rebasePath,
   rebasePathByPrefixes,
+  fileArtifactChecksumReason,
+  fileArtifactRemedy,
   ok,
   type AnalysisLanguageResolution,
   type BackupPhase,
@@ -507,8 +509,8 @@ class InvalidatingJobsPort implements JobsPort {
     this.jobs.onSettled(jobId, callback);
   }
 
-  acquireResource(key: string, signal?: AbortSignal | undefined): Promise<Result<() => void, AppError>> {
-    return this.jobs.acquireResource(key, signal);
+  acquireResource(...claim: Parameters<JobsPort['acquireResource']>): ReturnType<JobsPort['acquireResource']> {
+    return this.jobs.acquireResource(...claim);
   }
 }
 
@@ -2111,7 +2113,7 @@ class InMemoryModelDownloadPort implements ModelDownloadPort {
         sizeBytes: null,
         sha256: null,
         reason: 'File is missing.',
-        remedy: 'Run: ai-video-cataloger models faces install --force',
+        remedy: fileArtifactRemedy(artifact),
       }));
     }
     const sizeBytes = this.fileArtifactSizes.get(artifact.id) ?? artifact.bytes;
@@ -2122,7 +2124,7 @@ class InMemoryModelDownloadPort implements ModelDownloadPort {
         sizeBytes,
         sha256: null,
         reason: `Expected ${String(artifact.bytes)} bytes but found ${String(sizeBytes)}.`,
-        remedy: 'Run: ai-video-cataloger models faces install --force',
+        remedy: fileArtifactRemedy(artifact),
       }));
     }
     const sha256 = this.fileArtifactHashes.get(artifact.id) ?? artifact.sha256;
@@ -2132,8 +2134,8 @@ class InMemoryModelDownloadPort implements ModelDownloadPort {
         valid: false,
         sizeBytes,
         sha256,
-        reason: 'SHA-256 checksum does not match the face model manifest.',
-        remedy: 'Run: ai-video-cataloger models faces install --force',
+        reason: fileArtifactChecksumReason(artifact),
+        remedy: fileArtifactRemedy(artifact),
       }));
     }
     return Promise.resolve(ok({
@@ -2144,6 +2146,10 @@ class InMemoryModelDownloadPort implements ModelDownloadPort {
       reason: null,
       remedy: null,
     }));
+  }
+
+  deleteFileArtifact(artifact: FileArtifact): Promise<Result<{ deleted: boolean }, AppError>> {
+    return Promise.resolve(ok({ deleted: this.fileArtifacts.delete(artifact.id) }));
   }
 
   downloadFileArtifact(

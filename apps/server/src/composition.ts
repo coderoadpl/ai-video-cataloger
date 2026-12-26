@@ -432,8 +432,8 @@ class InvalidatingJobsPort implements JobsPort {
     this.jobs.onSettled(jobId, callback);
   }
 
-  acquireResource(key: string, signal?: AbortSignal | undefined): Promise<Result<() => void, AppError>> {
-    return this.jobs.acquireResource(key, signal);
+  acquireResource(...claim: Parameters<JobsPort['acquireResource']>): ReturnType<JobsPort['acquireResource']> {
+    return this.jobs.acquireResource(...claim);
   }
 }
 

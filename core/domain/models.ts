@@ -88,6 +88,16 @@ export const FILE_ARTIFACTS: Record<FileArtifactId, FileArtifact> = {
 
 export const FACE_ARTIFACTS: readonly FileArtifact[] = FACE_ARTIFACT_IDS.map((id) => FILE_ARTIFACTS[id]);
 
+export const PET_ARTIFACTS: readonly FileArtifact[] = PET_ARTIFACT_IDS.map((id) => FILE_ARTIFACTS[id]);
+
+const isPetArtifact = (artifact: Pick<FileArtifact, 'id'>): boolean => PET_ARTIFACT_IDS.some((id) => id === artifact.id);
+
+export const fileArtifactRemedy = (artifact: Pick<FileArtifact, 'id'>): string =>
+  `Run: ai-video-cataloger models ${isPetArtifact(artifact) ? 'pets' : 'faces'} install --force`;
+
+export const fileArtifactChecksumReason = (artifact: Pick<FileArtifact, 'id'>): string =>
+  `SHA-256 checksum does not match the ${isPetArtifact(artifact) ? 'pet' : 'face'} model manifest.`;
+
 export const LOCAL_AI_MODEL_TAGS = ['gemma3:4b', 'gemma3:12b', 'gemma3:27b', 'qwen2.5vl:7b'] as const;
 export const localAiModelTagSchema = z.enum(LOCAL_AI_MODEL_TAGS);
 export type LocalAiModelTag = z.output<typeof localAiModelTagSchema>;

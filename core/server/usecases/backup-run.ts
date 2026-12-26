@@ -48,6 +48,8 @@ export const BACKUP_CONFLICTING_JOB_KINDS: ReadonlySet<JobKind> = new Set([
   'faces_index',
   'faces_recluster',
   'faces_exemplars',
+  'pets_index',
+  'pets_recluster',
   'materialize',
   'thumbnails',
   'gps_backfill',
