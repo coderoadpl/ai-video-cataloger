@@ -98,7 +98,7 @@ const faceSighting = (fingerprint: string, index: number, personId: string | nul
   embedding: unit('face', index),
   quality: 0.9,
   personId,
-  cropPath: `/home/faces/obs/${fingerprint}/0-${String(index)}.jpg`,
+  cropPath: `/catalog/faces/obs/${fingerprint}/0-${String(index)}.jpg`,
   media: 'video',
 });
 
@@ -114,7 +114,7 @@ const petSighting = (
   species,
   bbox: { x: 0.1, y: 0.2, width: 0.3, height: 0.4 },
   embedding: unit('pet', index),
-  cropPath: `/home/pets/obs/${fingerprint}/0-${String(index)}.jpg`,
+  cropPath: `/catalog/pets/obs/${fingerprint}/0-${String(index)}.jpg`,
 });
 
 const seedBothKinds = async (store: SqliteGlobalCatalogStore): Promise<void> => {
@@ -385,7 +385,7 @@ describe('subject kinds in the catalog', () => {
   it('re-indexes one kind of a file and trashes both', async () => {
     const store = openCatalog(await tempHome());
     await seedBothKinds(store);
-    expect(valueOf(await store.deleteFaceObservationsForFile('fp-one', 'pet')).cropPaths).toEqual(['/home/pets/obs/fp-one/0-0.jpg']);
+    expect(valueOf(await store.deleteFaceObservationsForFile('fp-one', 'pet')).cropPaths).toEqual(['/catalog/pets/obs/fp-one/0-0.jpg']);
     expect(valueOf(await store.listFaceObservations({ kind: 'face', fingerprint: 'fp-one' }))).toHaveLength(1);
     expect(valueOf(await store.deleteFaceObservationsForFile('fp-two', 'all')).cropPaths).toHaveLength(3);
     expect(valueOf(await store.listFaceObservations({ kind: 'all', fingerprint: 'fp-two' }))).toEqual([]);
