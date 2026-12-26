@@ -69,6 +69,18 @@ describe('kind on the shared people routes', () => {
     }
   });
 
+  it('takes an optional kind on name, merge and forget and leaves it out when it was not sent', () => {
+    const name = { personId: 'a', displayName: 'Rex' };
+    const merge = { fromPersonId: 'a', toPersonId: 'b' };
+    expect(API_ROUTES.facesName.input.parse({ ...name, kind: 'pet' })).toMatchObject({ kind: 'pet' });
+    expect(API_ROUTES.facesMerge.input.parse({ ...merge, kind: 'face' })).toMatchObject({ kind: 'face' });
+    expect(API_ROUTES.facesForget.input.parse({ personId: 'a', kind: 'pet' })).toMatchObject({ kind: 'pet' });
+    expect(API_ROUTES.facesName.input.parse(name)).not.toHaveProperty('kind');
+    expect(API_ROUTES.facesMerge.input.parse(merge)).not.toHaveProperty('kind');
+    expect(API_ROUTES.facesForget.input.parse({ personId: 'a' })).not.toHaveProperty('kind');
+    expect(API_ROUTES.facesForget.input.safeParse({ personId: 'a', kind: 'all' }).success).toBe(false);
+  });
+
   it('ties the centroid length to the kind', () => {
     expect(facePersonSchema.safeParse(subject('face', 128)).success).toBe(true);
     expect(facePersonSchema.safeParse(subject('pet', 384)).success).toBe(true);

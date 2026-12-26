@@ -141,3 +141,34 @@ describe('naming, merging and forgetting by kind', () => {
     expect(outcomeCode(await facesName(deps, { personId: 'missing', displayName: 'Rex' }))).toBe('not_found');
   });
 });
+
+describe('requests that name the kind of their target', () => {
+  it('refuses a target of the other kind and leaves it untouched', async () => {
+    await enable('face', 'pet');
+    expect(outcomeCode(await facesName(deps, { personId: 'person-1', displayName: 'Rex', kind: 'pet' }))).toBe('validation');
+    expect(outcomeCode(await facesName(deps, { personId: 'pet-1', displayName: 'Alice', kind: 'face' }))).toBe('validation');
+    expect(outcomeCode(await facesMerge(deps, { fromPersonId: 'pet-2', toPersonId: 'pet-1', kind: 'face' }))).toBe('validation');
+    expect(outcomeCode(await facesMerge(deps, { fromPersonId: 'pet-2', toPersonId: 'person-1', kind: 'pet' }))).toBe('validation');
+    expect(outcomeCode(await facesForget(deps, { personId: 'person-1', force: true, kind: 'pet' }))).toBe('validation');
+    expect(outcomeCode(await facesForget(deps, { personId: 'pet-1', force: true, kind: 'face' }))).toBe('validation');
+    expect((await people('all')).map(({ personId, displayName }) => ({ personId, displayName }))).toEqual([
+      { personId: 'person-1', displayName: null }, { personId: 'pet-1', displayName: null }, { personId: 'pet-2', displayName: null },
+    ]);
+  });
+
+  it('names the mismatch before the switch and the confirmation', async () => {
+    await enable();
+    expect(await facesForget(deps, { personId: 'person-1', force: false, kind: 'pet' }))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'person-1 is a person, not a pet' } });
+    expect(await facesForget(deps, { personId: 'pet-1', force: false, kind: 'face' }))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'pet-1 is a pet, not a person' } });
+  });
+
+  it('acts on a matching target and gates an unknown one on the named kind', async () => {
+    await enable('pet');
+    expect(outcomeCode(await facesName(deps, { personId: 'pet-1', displayName: 'Rex', kind: 'pet' }))).toBe('ok');
+    expect(outcomeCode(await facesMerge(deps, { fromPersonId: 'pet-2', toPersonId: 'pet-1', kind: 'pet' }))).toBe('ok');
+    expect(outcomeCode(await facesName(deps, { personId: 'missing', displayName: 'Rex', kind: 'pet' }))).toBe('not_found');
+    expect(outcomeCode(await facesName(deps, { personId: 'missing', displayName: 'Alice', kind: 'face' }))).toBe('faces_disabled');
+  });
+});

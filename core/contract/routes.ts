@@ -2534,6 +2534,7 @@ export const facesPairsOutputSchema = z.object({
 export const facesNameInputSchema = z.object({
   personId: z.string().min(1),
   displayName: z.string().trim().min(1),
+  kind: subjectKindSchema.optional(),
 });
 
 export const facesNameOutputSchema = z.object({
@@ -2545,6 +2546,7 @@ export const facesNameOutputSchema = z.object({
 export const facesMergeInputSchema = z.object({
   fromPersonId: z.string().min(1),
   toPersonId: z.string().min(1),
+  kind: subjectKindSchema.optional(),
 });
 
 export const facesMergeOutputSchema = z.object({
@@ -2599,6 +2601,7 @@ export const facesPairsImportOutputSchema = z.object({
 
 export const facesForgetInputSchema = z.object({
   personId: z.string().min(1),
+  kind: subjectKindSchema.optional(),
   force: z.boolean().default(false),
 });
 

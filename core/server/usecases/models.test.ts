@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   deleteWhisperModel,
@@ -15,12 +15,13 @@ import {
   stopLocalAiDaemon,
   useWhisperModel,
 } from './models.js';
-import { InMemoryConfig, InMemoryDownloads, InMemoryJobs, InMemoryLocalAi } from '../../../test/server/usecases/test-fakes.js';
-import { FACE_ARTIFACT_IDS, FILE_ARTIFACT_IDS, PET_ARTIFACT_IDS, ok } from '@core/domain/index.js';
+import { InMemoryConfig, InMemoryDownloads, InMemoryGlobalCatalogStore, InMemoryJobs, InMemoryLocalAi } from '../../../test/server/usecases/test-fakes.js';
+import { FACE_ARTIFACT_IDS, FILE_ARTIFACT_IDS, PET_ARTIFACT_IDS, appError, err, ok } from '@core/domain/index.js';
 
 const modelDeps = () => ({
   config: new InMemoryConfig(),
   downloads: new InMemoryDownloads(),
+  globalCatalog: new InMemoryGlobalCatalogStore(),
   jobs: new InMemoryJobs(),
   localAi: new InMemoryLocalAi(),
 });
@@ -137,6 +138,25 @@ describe('model use-cases', () => {
 
     deps.jobs.addJob({ ...job, status: 'completed' });
     expect(await removePetArtifacts(deps, { force: true })).toMatchObject({ ok: true });
+  });
+
+  it('answers conflict while another process holds the catalog, and releases its own lease afterwards', async () => {
+    const deps = modelDeps();
+    for (const id of PET_ARTIFACT_IDS) deps.downloads.downloadedArtifacts.add(id);
+    const acquireLease = vi.spyOn(deps.globalCatalog, 'acquireLease').mockResolvedValueOnce(err(appError('catalog_locked', 'Catalog is in use by gui')));
+
+    expect(await removePetArtifacts(deps, { force: true })).toMatchObject({
+      ok: false, error: { code: 'conflict', message: expect.stringContaining('Catalog is in use by gui') },
+    });
+    expect(deps.downloads.downloadedArtifacts.size).toBe(PET_ARTIFACT_IDS.length);
+
+    acquireLease.mockResolvedValueOnce(err(appError('read_error', 'disk failed')));
+    expect(await removePetArtifacts(deps, { force: true })).toMatchObject({ ok: false, error: { code: 'read_error' } });
+
+    const releaseLease = vi.spyOn(deps.globalCatalog, 'releaseLease');
+    expect(await removePetArtifacts(deps, { force: true })).toMatchObject({ ok: true });
+    expect(releaseLease).toHaveBeenCalledOnce();
+    expect(await deps.jobs.acquireResource('pet-artifacts')).toMatchObject({ ok: true });
   });
 
   it('uses jobs for long-running downloads and local model pulls', async () => {

@@ -50,6 +50,8 @@ const NO_LOCK_REASON: Record<string, string> = {
   localAiDaemonStop: 'controls the local AI daemon, performs no catalog write',
   jobCancel: 'cancels an in-flight job; it does not write the catalog',
   faceArtifactsInstall: 'installs face model artifacts, not a global-catalog write',
+  petArtifactsInstall: 'installs pet model artifacts, not a global-catalog write',
+  petArtifactsRemove: 'deletes pet model artifacts under the catalog lease it takes itself, not a global-catalog write',
   backupRun: 'enqueues the backup job, which claims the catalog-write resource itself for its snapshot phase',
   backupConnect: 'stores destination settings and keychain items, not the global catalog',
   backupTest: 'read-only destination probe, performs no write',

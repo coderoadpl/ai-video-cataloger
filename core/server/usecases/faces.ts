@@ -272,14 +272,24 @@ const requestedKinds = async (deps: StoredSubjectGateDeps, kind: SubjectKindFilt
   return reachable.ok ? ok([single]) : reachable;
 };
 
-const ensureTargetsReachable = async (deps: FacesDeps, personIds: readonly string[]): Promise<Result<void, AppError>> => {
+const KIND_NOUN: Record<SubjectKind, string> = { face: 'person', pet: 'pet' };
+
+const ensureTargetsReachable = async (
+  deps: FacesDeps,
+  personIds: readonly string[],
+  requestedKind?: SubjectKind | undefined,
+): Promise<Result<void, AppError>> => {
   const kinds = new Set<SubjectKind>();
   for (const personId of personIds) {
     const person = await deps.globalCatalog.getPerson(personId);
     if (!person.ok) return person;
-    if (person.value !== null) kinds.add(person.value.kind);
+    if (person.value === null) continue;
+    if (requestedKind !== undefined && person.value.kind !== requestedKind) {
+      return { ok: false, error: appError('validation', `${personId} is a ${KIND_NOUN[person.value.kind]}, not a ${KIND_NOUN[requestedKind]}`) };
+    }
+    kinds.add(person.value.kind);
   }
-  const [kind] = kinds;
+  const [kind = requestedKind] = kinds;
   // WHY: an unknown target and a cross-kind pair have no kind to gate on; the store answers them.
   const allowed = await requestedKinds(deps, kind === undefined || kinds.size > 1 ? 'all' : kind);
   return allowed.ok ? ok(undefined) : allowed;
@@ -343,9 +353,9 @@ export const withFaceMutation = async <T>(jobs: JobsPort, operation: () => Promi
 
 export const facesName = async (
   deps: FacesDeps,
-  input: { personId: string; displayName: string },
+  input: { personId: string; displayName: string; kind?: SubjectKind | undefined },
 ): Promise<Result<{ personId: string; displayName: string; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureTargetsReachable(deps, [input.personId]);
+  const enabled = await ensureTargetsReachable(deps, [input.personId], input.kind);
   if (!enabled.ok) return enabled;
   const named = await deps.globalCatalog.setPersonName(input.personId, input.displayName.trim());
   if (!named.ok) return named;
@@ -356,14 +366,14 @@ export const facesName = async (
 
 export const facesMerge = async (
   deps: FacesDeps,
-  input: { fromPersonId: string; toPersonId: string },
+  input: { fromPersonId: string; toPersonId: string; kind?: SubjectKind | undefined },
 ): Promise<Result<{ fromPersonId: string; toPersonId: string; movedObservations: number; decisionsInvalidated: number; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureTargetsReachable(deps, [input.fromPersonId, input.toPersonId]);
+  const enabled = await ensureTargetsReachable(deps, [input.fromPersonId, input.toPersonId], input.kind);
   if (!enabled.ok) return enabled;
   if (input.fromPersonId === input.toPersonId) {
     return { ok: false, error: appError('validation', 'Cannot merge a person into itself') };
   }
-  const merged = await deps.globalCatalog.mergePeople(input);
+  const merged = await deps.globalCatalog.mergePeople({ fromPersonId: input.fromPersonId, toPersonId: input.toPersonId });
   if (!merged.ok) return merged;
   const flushed = await deps.globalCatalog.flush();
   if (!flushed.ok) return appliedFailure(flushed.error, 'durability');
@@ -372,9 +382,9 @@ export const facesMerge = async (
 
 export const facesForget = async (
   deps: FacesDeps,
-  input: { personId: string; force: boolean },
+  input: { personId: string; force: boolean; kind?: SubjectKind | undefined },
 ): Promise<Result<{ personId: string; deleted: boolean; cropPathsDeleted: number; affectedFingerprints: string[] }, AppError>> => withFaceMutation(deps.jobs, async () => {
-  const enabled = await ensureTargetsReachable(deps, [input.personId]);
+  const enabled = await ensureTargetsReachable(deps, [input.personId], input.kind);
   if (!enabled.ok) return enabled;
   if (!input.force) return { ok: false, error: appError('confirmation_required', 'Forget requires --force flag') };
   const forgotten = await deps.globalCatalog.forgetPerson(input.personId);

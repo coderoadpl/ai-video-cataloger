@@ -72,12 +72,14 @@ Three facts shape the design:
 - **The model pack is locked while it is read.** A pet pass claims `faces-write` first and
   the pet pack second, so removing the pack during a pass or a download is a `conflict`
   instead of deleting files under a loaded session, and a pass started during a download
-  waits for it (`pets_waiting`).
+  waits for it (`pets_waiting`). A pass in another process is seen through the catalog lease
+  it holds: the removal takes that lease too and answers `conflict` when it cannot.
 - **Stored pets outlive the switch.** `pets_enabled` gates indexing and regrouping. Listing,
   naming, merging, forgetting, purging and pair review also work while any pet data is
   stored, so switching recognition off never strands it. People keep the `faces_enabled` gate.
 - **People operations gate on the target.** Naming, merging and forgetting check the switch
-  of the kind the target belongs to, so pets work with faces off. The species of a pet is
+  of the kind the target belongs to, so pets work with faces off. A caller that means one kind,
+  such as a CLI command group, names it, and a target of the other kind is a `validation` error. The species of a pet is
   the most frequent one among its observations, so a cat merged by hand into a dog, which
   repairs a detector mistake, keeps one species. The merge is allowed, but the next regroup
   separates the two again by the rule above.

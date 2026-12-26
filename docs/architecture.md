@@ -1837,7 +1837,11 @@ always answers; `POST /api/pets/index` and `POST /api/pets/recluster` start the 
 and `pets_recluster` jobs on `faces-write` and need `pets_enabled`; `POST /api/pets/purge`
 needs `force`. The model pack has `GET /api/models/pets`, `POST /api/models/pets/install`
 (job `pet_artifact_download`) and `DELETE /api/models/pets`, which needs `force` and answers
-`conflict` while the pack is read or downloaded. `GET /api/faces/people?kind=face|pet|all`
+`conflict` while the pack is read or downloaded. Jobs are visible only inside their own
+process, so the removal also takes the catalog lease, which every pet pass holds, and a
+lease held by another process is the same `conflict`. The name, merge and forget routes take
+an optional `kind`: with it, a target of the other kind is a `validation` error before any
+gate or write; without it they act on either kind. `GET /api/faces/people?kind=face|pet|all`
 defaults to `all` and returns pets with their `species`; a surface that means people asks for
 `kind=face`, which is also what keeps its `faces_disabled` answer. `GET /api/faces/pairs`,
 `/pairs/decide` and `/pairs/undo` take one `kind`, `face` by default. The server caches the

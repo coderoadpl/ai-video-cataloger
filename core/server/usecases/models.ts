@@ -20,6 +20,7 @@ import { JOB_CANCELLED_ERROR_MESSAGE, PET_ARTIFACTS_RESOURCE } from '../ports.js
 import type {
   ConfigStore,
   FileArtifactStatus,
+  GlobalCatalogStore,
   JobKind,
   JobsPort,
   LocalAiRuntimePort,
@@ -244,8 +245,18 @@ export const installPetArtifacts = (
   input: { force: boolean },
 ): Promise<Result<JobAcceptedOutput, AppError>> => installArtifacts(deps, PET_PACK, input);
 
+const deletePetArtifacts = async (downloads: ModelDownloadPort): Promise<Result<{ removed: FileArtifactId[] }, AppError>> => {
+  const removed: FileArtifactId[] = [];
+  for (const artifact of PET_ARTIFACTS) {
+    const deleted = await downloads.deleteFileArtifact(artifact);
+    if (!deleted.ok) return deleted;
+    if (deleted.value.deleted) removed.push(artifact.id);
+  }
+  return ok({ removed });
+};
+
 export const removePetArtifacts = async (
-  deps: Pick<ModelsDeps, 'downloads' | 'jobs'>,
+  deps: Pick<ModelsDeps, 'downloads' | 'jobs'> & { globalCatalog: Pick<GlobalCatalogStore, 'acquireLease' | 'releaseLease'> },
   input: { force: boolean },
 ): Promise<Result<{ removed: FileArtifactId[] }, AppError>> => {
   if (!input.force) return { ok: false, error: appError('confirmation_required', 'Removal requires --force flag') };
@@ -258,13 +269,18 @@ export const removePetArtifacts = async (
   const claim = await deps.jobs.acquireResource(PET_ARTIFACTS_RESOURCE, undefined, () => Promise.resolve({ ok: false, error: inUse }));
   if (!claim.ok) return claim;
   try {
-    const removed: FileArtifactId[] = [];
-    for (const artifact of PET_ARTIFACTS) {
-      const deleted = await deps.downloads.deleteFileArtifact(artifact);
-      if (!deleted.ok) return deleted;
-      if (deleted.value.deleted) removed.push(artifact.id);
+    // WHY: jobs are visible only inside one process; a pet pass in another one shows up as its catalog lease.
+    const lease = await deps.globalCatalog.acquireLease();
+    if (!lease.ok) {
+      return lease.error.code === 'catalog_locked'
+        ? { ok: false, error: appError('conflict', `The pet models may be in use. ${lease.error.message}`, lease.error.details) }
+        : lease;
     }
-    return ok({ removed });
+    try {
+      return await deletePetArtifacts(deps.downloads);
+    } finally {
+      await deps.globalCatalog.releaseLease();
+    }
   } finally {
     claim.value();
   }
