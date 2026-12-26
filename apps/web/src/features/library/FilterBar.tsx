@@ -14,9 +14,11 @@ import {
 } from '@mui/material';
 
 import type { LibraryFacetsOutput } from '@core/client/index.js';
+import type { SubjectKind } from '@core/domain/index.js';
 
 import { MediaFilterToggle } from '../../components/ui/MediaFilterToggle.js';
 import { useAutocompleteText } from '../../components/ui/use-autocomplete-text.js';
+import { personLabel } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { labelWithCount } from '../../lib/format.js';
 import { LibraryDateField } from './LibraryDateField.js';
@@ -61,6 +63,66 @@ interface FilterBarProps {
   hiddenCount: number;
   onHiddenChange: (value: boolean) => void;
 }
+
+interface SubjectFilterFieldProps {
+  kind: SubjectKind;
+  label: string;
+  testId: string;
+  state: LibraryFilterState;
+  dispatch: (action: LibraryFilterAction) => void;
+  people: LibraryFacetsOutput['people'];
+}
+
+const SubjectFilterField = ({ kind, label, testId, state, dispatch, people }: SubjectFilterFieldProps) => {
+  const dictionary = useDictionary();
+  const autocompleteText = useAutocompleteText();
+  const members = useMemo(() => people.filter((person) => person.kind === kind), [kind, people]);
+  const options = useMemo(() => members.map((person) => person.personId), [members]);
+  const membersById = useMemo(() => new Map(members.map((person) => [person.personId, person])), [members]);
+  const selected = state.personIds.filter((personId) => state.personKinds[personId] === kind);
+  const labelOf = (personId: string): string => {
+    const person = membersById.get(personId);
+    return person === undefined ? state.personLabels[personId] ?? personId : personLabel(dictionary, person);
+  };
+
+  return (
+    <Autocomplete
+      multiple
+      size="small"
+      sx={{ minWidth: 200 }}
+      options={options}
+      filterOptions={limitedOptions}
+      {...autocompleteText}
+      getOptionLabel={labelOf}
+      renderOption={(props, personId) => {
+        const { key, ...optionProps } = props;
+        return (
+          <li key={key} {...optionProps}>
+            {labelWithCount(labelOf(personId), membersById.get(personId)?.count ?? 0)}
+          </li>
+        );
+      }}
+      value={selected}
+      onChange={(_event, next) => {
+        for (const personId of next) {
+          if (!selected.includes(personId)) {
+            dispatch({ type: 'addPerson', personId, displayName: labelOf(personId), kind });
+          }
+        }
+        for (const personId of selected) if (!next.includes(personId)) dispatch({ type: 'removePerson', personId });
+      }}
+      renderInput={(params) => (
+        <TextField
+          {...params}
+          label={label}
+          placeholder={label}
+          slotProps={{ ...params.slotProps, inputLabel: { shrink: true } }}
+          data-testid={testId}
+        />
+      )}
+    />
+  );
+};
 
 const FilterBarView = ({
   state,
@@ -114,11 +176,8 @@ const FilterBarView = ({
 
   const tagOptions = useMemo(() => facets.tags.map((tag) => tag.name), [facets.tags]);
   const tagCounts = useMemo(() => new Map(facets.tags.map((tag) => [tag.name, tag.count])), [facets.tags]);
-  const personOptions = useMemo(() => facets.people.map((person) => person.personId), [facets.people]);
-  const peopleById = useMemo(
-    () => new Map(facets.people.map((person) => [person.personId, person])),
-    [facets.people],
-  );
+  const hasPets = facets.people.some((person) => person.kind === 'pet')
+    || state.personIds.some((personId) => state.personKinds[personId] === 'pet');
   const placeOptions = useMemo(() => facets.places.map((place) => place.name), [facets.places]);
   const placeCounts = useMemo(() => new Map(facets.places.map((place) => [place.name, place.count])), [facets.places]);
   const folderOptions = useMemo(() => {
@@ -139,11 +198,6 @@ const FilterBarView = ({
     () => new Map(facets.folders.map((folder) => [folder.folderId, folder])),
     [facets.folders],
   );
-  const personLabel = (personId: string): string => {
-    const person = peopleById.get(personId);
-    return person?.displayName ?? dictionary.people.personName(person?.fallbackIndex ?? 0);
-  };
-
   const activePreset = state.from === null && state.to === null
     ? ''
     : presets.find((entry) => state.from === `${entry.value}-01-01` && state.to === `${entry.value}-12-31`)?.value
@@ -189,41 +243,24 @@ const FilterBarView = ({
             />
           )}
         />
-        <Autocomplete
-          multiple
-          size="small"
-          sx={{ minWidth: 200 }}
-          options={personOptions}
-          filterOptions={limitedOptions}
-          {...autocompleteText}
-          getOptionLabel={personLabel}
-          renderOption={(props, personId) => {
-            const { key, ...optionProps } = props;
-            return (
-              <li key={key} {...optionProps}>
-                {labelWithCount(personLabel(personId), peopleById.get(personId)?.count ?? 0)}
-              </li>
-            );
-          }}
-          value={state.personIds}
-          onChange={(_event, next) => {
-            for (const personId of next) {
-              if (!state.personIds.includes(personId)) {
-                dispatch({ type: 'addPerson', personId, displayName: personLabel(personId) });
-              }
-            }
-            for (const personId of state.personIds) if (!next.includes(personId)) dispatch({ type: 'removePerson', personId });
-          }}
-          renderInput={(params) => (
-            <TextField
-              {...params}
-              label={dictionary.library.filterPeople}
-              placeholder={dictionary.library.filterPeople}
-              slotProps={{ ...params.slotProps, inputLabel: { shrink: true } }}
-              data-testid="library-filter-people"
-            />
-          )}
+        <SubjectFilterField
+          kind="face"
+          label={dictionary.library.filterPeople}
+          testId="library-filter-people"
+          state={state}
+          dispatch={dispatch}
+          people={facets.people}
         />
+        {hasPets ? (
+          <SubjectFilterField
+            kind="pet"
+            label={dictionary.pets.title}
+            testId="library-filter-pets"
+            state={state}
+            dispatch={dispatch}
+            people={facets.people}
+          />
+        ) : null}
         <Autocomplete
           freeSolo
           size="small"

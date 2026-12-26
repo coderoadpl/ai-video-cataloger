@@ -162,7 +162,7 @@ opened through the fullscreen media viewer.
 | FACE-12 | P1 | Faces on, models installed, unanalyzed folder tree | 1. Run a folder-tree analysis (GUI or `process-drive`). | Groupings appear in People **without** clicking *Index faces*; run summary reports `faces: indexed …`. |
 | FACE-13 | P1 | Faces on, models **missing** | 1. Run `process-drive <root> --json`. | Run exits 0; a `faces_pass_skipped` event with `reason: "artifacts_missing"`; `run-summary` carries `faces.ran: false`; the human line names `models faces install`. |
 
-### 3.5a PETS — opt-in, model pack, purge
+### 3.5a PETS — opt-in, model pack, browsing, purge
 
 | ID | Pri | Preconditions | Steps | Expected |
 |---|---|---|---|---|
@@ -172,6 +172,15 @@ opened through the fullscreen media viewer.
 | PET-04 | P1 | Pack installed, app open | 1. Models → **Remove models (Usuń modele)**. 2. Cancel, then repeat and confirm. | Cancel changes nothing; confirming removes the pack from disk, pets already found stay. |
 | PET-05 | P2 | `pets index` running from the command line | 1. Remove the models in the app. | The dialog stays open and says the models are in use; nothing is deleted. |
 | PET-06 | P1 | Pet data stored, switch off | 1. Settings → **Delete all pet data (Usuń wszystkie dane o zwierzętach)**, confirm. | The dialog says people are not affected. **Verify**: `pets status --json` returns `petCount:0, observationCount:0`; `faces status --json` is unchanged; the button disappears. |
+| PET-07 | P1 | Fresh install, pets off, none stored | 1. Open People. | No **People \| Pets (Osoby \| Zwierzęta)** switch; the page is the same as without pet recognition. |
+| PET-08 | P1 | Pets on, faces off | 1. Open People. 2. Switch to **People (Osoby)** and back. 3. Leave the tab and return. | The tab opens on **Pets (Zwierzęta)**; the People side says face grouping is off and leads to Settings; the chosen side is remembered. |
+| PET-09 | P1 | Pets on, pack installed, folder with dogs or cats open | 1. **Index pets (Indeksuj zwierzęta)**. | The notice shows progress and the page says it is looking for dogs and cats; both header buttons are disabled; groups appear without a reload, with species and file counts. |
+| PET-10 | P2 | Pets on, pack missing / folder without animals indexed | 1. Open Pets. | Missing pack: the page says so and leads to Settings. Nothing found: **No pets found (Nie znaleziono zwierząt)**. |
+| PET-11 | P1 | ≥3 pets | 1. Rename one from the card menu. 2. Select two others, **Merge selected (Scal wybrane)**. 3. Select one and switch to People. | The name stays after a restart; the merge leaves one group; switching clears the selection. |
+| PET-12 | P1 | Similar pets stored | 1. **Review similar pets (Sprawdź podobne zwierzęta)**. 2. Answer with `1`, `2`, `3`. 3. `Backspace`. | The question is **Same pet? (Ten sam zwierzak?)**; `1` merges after a confirmation; `Backspace` takes back the last no or skip; no pair mixes a cat with a dog or a pet with a person. |
+| PET-13 | P1 | A named pet | 1. **Regroup (Przegrupuj)**, cancel, repeat and confirm. | The dialog warns that names can disappear; cancel changes nothing; photos, videos and people are unchanged. |
+| PET-14 | P1 | A pet seen in a video and in analyzed photos | 1. Click its card. 2. Open a photo and a video. 3. Click another pet in the details. | The Collection is filtered by the pet with photos and videos together; details list pets under **Pets (Zwierzęta)**, apart from people; clicking a pet there filters by it. |
+| PET-15 | P2 | Pets stored, switch off | 1. Open People → Pets. | The pets stay browsable, renamable and mergeable; a banner says recognition is off; indexing and regrouping are disabled. |
 
 ### 3.6 SETTINGS + WIZARD — languages, models, readiness
 

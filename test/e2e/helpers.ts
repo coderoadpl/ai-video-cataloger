@@ -676,6 +676,11 @@ function legacyJpeg(): Buffer {
   );
 }
 
+export async function awaitPhotosScanned(page: Page, timeoutMs: number): Promise<void> {
+  await page.getByTestId('photos-sidebar-row').first().waitFor({ state: 'visible', timeout: timeoutMs });
+  await page.getByTestId('photos-analyze-status-label').waitFor({ state: 'hidden', timeout: timeoutMs });
+}
+
 export async function awaitPeopleGridUnfolded(page: Page, timeoutMs: number): Promise<void> {
   const card = page.getByTestId('people-card');
   const otherTile = page.getByTestId('people-other-tile');

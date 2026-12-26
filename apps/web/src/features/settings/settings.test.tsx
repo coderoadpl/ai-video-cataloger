@@ -249,6 +249,7 @@ const petsStatus = (overrides: Partial<z.output<typeof petsStatusOutputSchema>>)
   enabled: false,
   artifactsInstalled: false,
   videosIndexed: 0,
+  videosProcessed: 0,
   photosWithPets: 0,
   photosProcessed: 0,
   staleVideoFiles: 0,
@@ -1099,7 +1100,10 @@ describe('settings modal', () => {
     const user = userEvent.setup();
     renderThemed(<><SettingsModal open folder={FOLDER} onClose={onClose} /><SavedSnackbar /></>);
 
-    await user.click(await screen.findByRole('button', { name: en.settingsModal.petsPurge }));
+    const section = await screen.findByTestId('settings-pets');
+    const purge = await within(section).findByTestId('pets-purge');
+    expect(purge.textContent).toBe(en.settingsModal.petsPurge);
+    await user.click(purge);
     const dialog = await screen.findByTestId('pets-purge-confirm-dialog');
     expect(dialog.textContent).toContain(en.settingsModal.petsPurgeBody);
     expect(en.settingsModal.petsPurgeBody).toContain('People are not affected');
@@ -1108,10 +1112,10 @@ describe('settings modal', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(purges).toEqual([]);
 
-    await user.click(screen.getByRole('button', { name: en.settingsModal.petsPurge }));
+    await user.click(screen.getByTestId('pets-purge'));
     await user.click(await screen.findByTestId('pets-purge-confirm'));
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: en.settingsModal.petsPurge })).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('pets-purge')).toBeNull());
     expect(purges).toEqual([{ force: true }]);
     expect(await screen.findByText(en.settingsModal.petsPurged)).toBeDefined();
     expect(screen.getByTestId('settings-modal')).toBeDefined();
@@ -1129,7 +1133,10 @@ describe('settings modal', () => {
     const user = userEvent.setup();
     renderThemed(<SettingsModal open folder={FOLDER} onClose={vi.fn()} />);
 
-    await user.click(await screen.findByRole('button', { name: en.settingsModal.petsPurge }));
+    const section = await screen.findByTestId('settings-pets');
+    const purge = await within(section).findByTestId('pets-purge');
+    expect(purge.textContent).toBe(en.settingsModal.petsPurge);
+    await user.click(purge);
     await user.click(await screen.findByTestId('pets-purge-confirm'));
 
     expect((await screen.findByTestId('pets-purge-confirm-error')).textContent).toBe(`${en.settingsModal.petsPurgeFailed}: disk full`);

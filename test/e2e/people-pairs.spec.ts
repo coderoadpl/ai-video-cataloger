@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { openReadOnlyDatabase } from '../../adapters/db/sqlite-client.js';
 
 import { ensureE2eFaceModels } from './face-models.js';
-import { awaitPeopleGridUnfolded, copyPhotoFixtures, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, stubOpenDialog } from './helpers.js';
+import { awaitPeopleGridUnfolded, awaitPhotosScanned, copyPhotoFixtures, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, stubOpenDialog } from './helpers.js';
 
 interface Session {
   app: ElectronApplication;
@@ -150,7 +150,7 @@ const runPhotosAnalysis = async (session: Session, folder: string): Promise<void
   const photosToggle = session.page.getByTestId('analysis-media-photos');
   await photosToggle.click();
   await expect(photosToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 5_000 });
-  await expect(session.page.getByTestId('photos-sidebar-unscanned')).toBeHidden({ timeout: 300_000 });
+  await awaitPhotosScanned(session.page, 300_000);
 };
 
 const enableFacesAtWideScope = async (page: Page): Promise<void> => {

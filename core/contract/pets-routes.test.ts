@@ -43,7 +43,7 @@ describe('pet lifecycle routes', () => {
 
   it('round-trips a status and a purge result', () => {
     const status = {
-      enabled: true, artifactsInstalled: true, videosIndexed: 1, photosWithPets: 2, photosProcessed: 3,
+      enabled: true, artifactsInstalled: true, videosIndexed: 1, videosProcessed: 5, photosWithPets: 2, photosProcessed: 3,
       staleVideoFiles: 0, stalePhotoFiles: 0, petCount: 1, observationCount: 4,
     };
     const purge = { petsDeleted: 1, observationsDeleted: 4, cropPathsDeleted: 4 };

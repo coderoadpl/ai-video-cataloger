@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { SqliteGlobalCatalogStore } from '../../adapters/db/index.js';
 import { type AppError, type Result } from '../../core/domain/index.js';
 import { ensureE2eFaceModels } from './face-models.js';
-import { awaitPeopleGridUnfolded, copyPhotoFixtures, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, stubOpenDialog } from './helpers.js';
+import { awaitPeopleGridUnfolded, awaitPhotosScanned, copyPhotoFixtures, desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, stubOpenDialog } from './helpers.js';
 
 interface Session {
   app: ElectronApplication;
@@ -90,7 +90,7 @@ test.describe('People: enable faces, index, and rename a real grouping', () => {
       await photosToggle.click();
       await expect(photosToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 5_000 });
 
-      await expect(session.page.getByTestId('photos-sidebar-unscanned')).toBeHidden({ timeout: 120_000 });
+      await awaitPhotosScanned(session.page, 120_000);
 
       await session.page.getByTestId('open-settings-button').click();
       const modal = session.page.getByTestId('settings-modal');

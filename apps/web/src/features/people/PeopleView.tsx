@@ -1,12 +1,9 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Box,
   Button,
-  ButtonBase,
-  Card,
-  CardContent,
   Checkbox,
   Dialog,
   DialogActions,
@@ -17,9 +14,6 @@ import {
   FormControl,
   FormControlLabel,
   FormLabel,
-  IconButton,
-  Menu,
-  MenuItem,
   Radio,
   RadioGroup,
   Snackbar,
@@ -29,36 +23,36 @@ import {
 
 import { ApiError, invalidateLibraryVisibilityConsumers, isTerminalJobStatus } from '@core/client/index.js';
 import { libraryTrashSummaryOfDetails } from '@core/contract/index.js';
+import type { SubjectKind } from '@core/domain/index.js';
 
 import { actions } from '../../api.js';
 import { CardGridSkeleton } from '../../components/ui/CardGridSkeleton.js';
 import { ConfirmDialog } from '../../components/ui/dialogs/ConfirmDialog.js';
 import { EmptyState } from '../../components/ui/EmptyState.js';
-import { MoreVertIcon } from '../../components/ui/icons.js';
 import { MediaFilterToggle } from '../../components/ui/MediaFilterToggle.js';
 import { NoticePanel } from '../../components/ui/NoticePanel.js';
 import { PageHeader } from '../../components/ui/PageHeader.js';
-import { PlaceholderTile } from '../../components/ui/PlaceholderTile.js';
 import { TrashConfirmationDialog, type TrashConfirmationCounts, type TrashConfirmationRoot } from '../../components/ui/dialogs/TrashConfirmationDialog.js';
 import type { AddLogLine } from '../../components/ui/use-terminal-log.js';
 import { type Dictionary } from '../../i18n/dictionary.js';
-import { personLabel } from '../../i18n/person-label.js';
+import { personLabel, subjectCopy } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatAnalyzerError } from '../../lib/analyzer-error-message.js';
-import { mediaUrl } from '../../lib/media-url.js';
 import { pollJobUntilTerminal, sleep } from '../../lib/poll-job.js';
 import { useGuardedCallback, useMountGuard } from '../../components/ui/use-mount-guard.js';
 import { readStorageItem, writeStorageItem } from '../../lib/persistent-storage.js';
 import {
-  PEOPLE_MIN_OBSERVATIONS_DEFAULT,
+  MIN_OBSERVATIONS_DEFAULT,
   defaultMergeTarget,
   isPeopleMinObservations,
   mergeNameChoices,
   mergePlanFor,
+  parseSubjectKindChoice,
   peopleForMedium,
   peopleMediaCounts,
   personCountForMedium,
   personFileCountLabel,
+  resolveSubjectKind,
   sortPeople,
   type PeopleMedia,
   type PeopleMinObservations,
@@ -67,10 +61,15 @@ import {
 import { PairReview } from './PairReview.js';
 import { PeopleHeaderActions } from './PeopleHeaderActions.js';
 import { PeopleGrid } from './PeopleGrid.js';
+import { PetIndexActions } from './PetIndexActions.js';
+import { PersonCard } from './PersonCard.js';
+import { SubjectToolbar, type SubjectCounts } from './SubjectToolbar.js';
 import { type FacePerson, type FacesReclusterReport, usePeople } from './use-people.js';
 import { usePeoplePairs } from './use-people-pairs.js';
+import { useSubjectEnabled } from './use-subject-index.js';
 
 export interface PersonMediaRequest {
+  kind: SubjectKind;
   personId: string;
   label: string;
   media: PeopleMedia;
@@ -84,7 +83,7 @@ export interface PeopleViewProps {
   folder: string | null;
   addLine: AddLogLine;
   onOpenSettings: () => void;
-  onOpenInCollection: (personId: string, label: string, media: PeopleMedia) => void;
+  onOpenInCollection: (personId: string, label: string, media: PeopleMedia, kind: SubjectKind) => void;
   renderPersonMedia?: ((request: PersonMediaRequest) => ReactNode) | undefined;
   lockReason?: string | undefined;
   intervalMs?: number;
@@ -108,25 +107,76 @@ const messageOf = (error: unknown): string => {
   return String(error);
 };
 
-const PEOPLE_SORT_KEY = 'avc.people.sort';
-const PEOPLE_MIN_OBSERVATIONS_KEY = 'avc.people.minObservations';
+const SUBJECT_KIND_KEY = 'avc.people.kind';
+const SORT_KEYS: Record<SubjectKind, string> = { face: 'avc.people.sort', pet: 'avc.pets.sort' };
+const MIN_OBSERVATIONS_KEYS: Record<SubjectKind, string> = {
+  face: 'avc.people.minObservations',
+  pet: 'avc.pets.minObservations',
+};
 
 const isPeopleSort = (value: string | null): value is PeopleSort => value === 'frequent' || value === 'order';
 
-const readPeopleSort = (): PeopleSort => {
-  const raw = readStorageItem('local', PEOPLE_SORT_KEY);
+const readSort = (kind: SubjectKind): PeopleSort => {
+  const raw = readStorageItem('local', SORT_KEYS[kind]);
   return isPeopleSort(raw) ? raw : 'frequent';
 };
 
-const readPeopleMinObservations = (): PeopleMinObservations => {
-  const parsed = Number(readStorageItem('local', PEOPLE_MIN_OBSERVATIONS_KEY));
-  return Number.isInteger(parsed) && isPeopleMinObservations(parsed) ? parsed : PEOPLE_MIN_OBSERVATIONS_DEFAULT;
+const readMinObservations = (kind: SubjectKind): PeopleMinObservations => {
+  const parsed = Number(readStorageItem('local', MIN_OBSERVATIONS_KEYS[kind]));
+  return Number.isInteger(parsed) && isPeopleMinObservations(parsed) ? parsed : MIN_OBSERVATIONS_DEFAULT[kind];
 };
 
 const peopleObservationTotal = (people: readonly FacePerson[]): number =>
   people.reduce((total, person) => total + person.observationCount, 0);
 
-export const PeopleView = ({
+export const PeopleView = ({ active, ...props }: PeopleViewProps) => {
+  const [choice, setChoice] = useState(() => parseSubjectKindChoice(readStorageItem('local', SUBJECT_KIND_KEY)));
+  const facesEnabled = useSubjectEnabled({ kind: 'face', active });
+  const petsStatus = useQuery({ ...actions.petsStatus, enabled: active });
+  const petsAvailable = petsStatus.data !== undefined && (petsStatus.data.enabled || petsStatus.data.petCount > 0);
+  const kind = resolveSubjectKind({ choice, facesEnabled: facesEnabled !== false, petsAvailable });
+  const people = useQuery({ ...actions.facesPeople, enabled: active && petsAvailable && facesEnabled === true });
+  const pets = useQuery({ ...actions.petsPeople, enabled: active && petsAvailable });
+  const switcher: SubjectSwitcher | null = petsAvailable
+    ? {
+        counts: {
+          face: facesEnabled === true ? people.data?.people.length ?? null : null,
+          pet: pets.data?.people.length ?? null,
+        },
+        onChange: (next) => {
+          const nextChoice = { kind: next, facesEnabled: facesEnabled === true };
+          setChoice(nextChoice);
+          writeStorageItem('local', SUBJECT_KIND_KEY, JSON.stringify(nextChoice));
+        },
+      }
+    : null;
+  const undecided = petsStatus.isLoading && (facesEnabled === false || choice?.kind === 'pet');
+
+  return (
+    <>
+      <SubjectView {...props} kind="face" active={active && kind === 'face'} undecided={undecided} switcher={switcher} />
+      {petsAvailable
+        ? <SubjectView {...props} kind="pet" active={active && kind === 'pet'} undecided={false} switcher={switcher} />
+        : null}
+    </>
+  );
+};
+
+interface SubjectSwitcher {
+  counts: SubjectCounts;
+  onChange: (kind: SubjectKind) => void;
+}
+
+interface SubjectViewProps extends PeopleViewProps {
+  kind: SubjectKind;
+  undecided: boolean;
+  switcher: SubjectSwitcher | null;
+}
+
+const SubjectView = ({
+  kind,
+  undecided,
+  switcher,
   active,
   folder,
   addLine,
@@ -135,14 +185,16 @@ export const PeopleView = ({
   renderPersonMedia,
   lockReason,
   intervalMs,
-}: PeopleViewProps) => {
+}: SubjectViewProps) => {
   const dictionary = useDictionary();
+  const copy = useMemo(() => subjectCopy(dictionary, kind), [dictionary, kind]);
+  const sharedCopy = switcher === null ? copy : dictionary.pets;
   const focusOnMount = useCallback((node: HTMLInputElement | null) => node?.focus(), []);
   const queryClient = useQueryClient();
   const guard = useMountGuard();
   const log = useGuardedCallback(guard, addLine);
-  const people = usePeople({ active, folder, addLine, ...(intervalMs === undefined ? {} : { intervalMs }) });
-  const pairs = usePeoplePairs({ enabled: active && people.facesEnabled === true });
+  const people = usePeople({ kind, active, folder, addLine, ...(intervalMs === undefined ? {} : { intervalMs }) });
+  const pairs = usePeoplePairs({ kind, enabled: active && (kind === 'pet' || people.enabled === true) });
   const mutationsBlocked = lockReason !== undefined;
   const [rename, setRename] = useState<RenameState | null>(null);
   const [forgetTarget, setForgetTarget] = useState<FacePerson | null>(null);
@@ -150,9 +202,10 @@ export const PeopleView = ({
   const [chosenNamePersonId, setChosenNamePersonId] = useState<string | null>(null);
   const [purgeOpen, setPurgeOpen] = useState(false);
   const [reclusterOpen, setReclusterOpen] = useState(false);
+  const [regroupOpen, setRegroupOpen] = useState(false);
   const [media, setMedia] = useState<PeopleMedia>('all');
-  const [sort, setSortState] = useState<PeopleSort>(() => readPeopleSort());
-  const [minObservations, setMinObservationsState] = useState<PeopleMinObservations>(() => readPeopleMinObservations());
+  const [sort, setSortState] = useState<PeopleSort>(() => readSort(kind));
+  const [minObservations, setMinObservationsState] = useState<PeopleMinObservations>(() => readMinObservations(kind));
   const [foldedOpen, setFoldedOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [openPerson, setOpenPerson] = useState<{ personId: string; label: string } | null>(null);
@@ -163,12 +216,12 @@ export const PeopleView = ({
   const trashMutation = useMutation(actions.libraryTrash);
   const setSort = (next: PeopleSort) => {
     setSortState(next);
-    writeStorageItem('local', PEOPLE_SORT_KEY, next);
+    writeStorageItem('local', SORT_KEYS[kind], next);
   };
   const setMinObservations = (next: PeopleMinObservations) => {
     setMinObservationsState(next);
     setFoldedOpen(false);
-    writeStorageItem('local', PEOPLE_MIN_OBSERVATIONS_KEY, String(next));
+    writeStorageItem('local', MIN_OBSERVATIONS_KEYS[kind], String(next));
   };
 
   const selectedIds: ReadonlySet<string> = useMemo(() => new Set(people.selectedPersonIds), [people.selectedPersonIds]);
@@ -176,8 +229,8 @@ export const PeopleView = ({
     setRename({ person, value: personLabel(dictionary, person) });
   }, [dictionary]);
   const openPersonCollection = useCallback((person: FacePerson) => {
-    onOpenInCollection(person.personId, personLabel(dictionary, person), media);
-  }, [dictionary, media, onOpenInCollection]);
+    onOpenInCollection(person.personId, personLabel(dictionary, person), media, kind);
+  }, [dictionary, kind, media, onOpenInCollection]);
   const previewPerson = useCallback((person: FacePerson) => {
     setOpenPerson({ personId: person.personId, label: personLabel(dictionary, person) });
   }, [dictionary]);
@@ -207,8 +260,8 @@ export const PeopleView = ({
   const foldedObservationCount = peopleObservationTotal(foldedPeople);
   const openPersonEntry = openPerson === null ? null : peopleById.get(openPerson.personId) ?? null;
   const reclusterConfirmLabel = people.reclusterDryRunReport !== null && people.reclusterDryRunReport.namesDropped.length > 0
-    ? dictionary.people.reclusterConfirmWithNames(people.reclusterDryRunReport.namesDropped.length)
-    : dictionary.people.reclusterConfirm;
+    ? copy.reclusterConfirmWithNames(people.reclusterDryRunReport.namesDropped.length)
+    : copy.reclusterConfirm;
   const selected = people.selectedPersonIds
     .map((personId) => peopleById.get(personId))
     .filter((person): person is FacePerson => person !== undefined);
@@ -247,15 +300,15 @@ export const PeopleView = ({
     || libraryActionSharedPreview.isLoading || libraryActionSharedPreview.isFetching;
   const personSummary = libraryAction === null || libraryActionSharedPreview.data === undefined
     ? ''
-    : dictionary.people.personSelectionSummary(
+    : sharedCopy.personSelectionSummary(
       libraryActionSharedPreview.data.total,
       libraryActionSharedPreview.data.sharedWithOtherPeople,
     );
   const personActionSummary = libraryAction === null || libraryActionPreview.data === undefined
     ? ''
     : libraryAction.kind === 'trash'
-      ? dictionary.people.personTrashActionSummary(libraryActionPreview.data.total)
-      : dictionary.people.personHideActionSummary(libraryActionPreview.data.total);
+      ? copy.personTrashActionSummary(libraryActionPreview.data.total)
+      : copy.personHideActionSummary(libraryActionPreview.data.total);
   const closeLibraryAction = (): void => {
     setLibraryAction(null);
     setTrashChecked(false);
@@ -273,7 +326,7 @@ export const PeopleView = ({
           })}
         />
       )}
-      label={dictionary.people.skipSharedWithOtherPeople}
+      label={sharedCopy.skipSharedWithOtherPeople}
     />
   );
   const runPersonHide = (): void => {
@@ -282,11 +335,11 @@ export const PeopleView = ({
       try {
         await hideMutation.mutateAsync({ scope: libraryActionScope });
         if (!guard.isMounted()) return;
-        log(dictionary.people.hiddenPersonFilesLog(libraryAction.name), 'success');
+        log(copy.hiddenPersonFilesLog(libraryAction.name), 'success');
         await invalidateLibraryVisibilityConsumers(queryClient);
         closeLibraryAction();
       } catch (error) {
-        if (guard.isMounted()) setLibraryActionError(`${dictionary.people.hidePersonFilesFailedLog}: ${messageOf(error)}`);
+        if (guard.isMounted()) setLibraryActionError(`${copy.hidePersonFilesFailedLog}: ${messageOf(error)}`);
       }
     })();
   };
@@ -305,18 +358,18 @@ export const PeopleView = ({
             signal: guard.signal(),
           });
           if (final.status !== 'completed') {
-            throw new ApiError(final.error ?? { code: 'internal', message: dictionary.people.trashPersonFilesFailedLog });
+            throw new ApiError(final.error ?? { code: 'internal', message: copy.trashPersonFilesFailedLog });
           }
         }
         if (!guard.isMounted()) return;
-        log(dictionary.people.trashPersonFilesLog(libraryAction.name), 'success');
+        log(copy.trashPersonFilesLog(libraryAction.name), 'success');
         closeLibraryAction();
       } catch (error) {
         if (!guard.isMounted()) return;
         const summary = error instanceof ApiError ? libraryTrashSummaryOfDetails(error.appError.details) : null;
         setLibraryActionError(summary === null
-          ? `${dictionary.people.trashPersonFilesFailedLog}: ${messageOf(error)}`
-          : `${dictionary.people.trashPersonFilesFailedLog}: ${dictionary.library.trashIncompleteCounts(summary.filesTrashed, summary.filesFailed, summary.filesNotAttempted)}`);
+          ? `${copy.trashPersonFilesFailedLog}: ${messageOf(error)}`
+          : `${copy.trashPersonFilesFailedLog}: ${dictionary.library.trashIncompleteCounts(summary.filesTrashed, summary.filesFailed, summary.filesNotAttempted)}`);
       } finally {
         if (guard.isMounted()) await invalidateLibraryVisibilityConsumers(queryClient);
       }
@@ -327,6 +380,7 @@ export const PeopleView = ({
     (person) => gridPeople.some((visible) => visible.personId === person.personId),
   ).length;
   const hiddenSelectedCount = selected.length - visibleSelectedCount;
+  const snackbarError = people.mutationError ?? people.indexError;
   const hasCachedPeople = people.people.length > 0;
   const initialError = people.error !== null && !hasCachedPeople
     ? formatAnalyzerError(people.error, dictionary.errors)
@@ -338,6 +392,7 @@ export const PeopleView = ({
 
   const headerActions = (
     <PeopleHeaderActions
+      kind={kind}
       minObservations={minObservations}
       onMinObservationsChange={setMinObservations}
       sort={sort}
@@ -362,10 +417,104 @@ export const PeopleView = ({
   );
 
   const headerScope = reviewOpen
-    ? dictionary.people.pairReviewScope
+    ? copy.pairReviewScope
     : foldedOpen
-      ? dictionary.people.otherPeopleScope
-      : dictionary.people.subtitle;
+      ? copy.otherPeopleScope
+      : copy.subtitle;
+
+  const petReason = lockReason
+    ?? (people.enabled === false ? dictionary.pets.indexFacesFacesOff : undefined)
+    ?? (people.artifactsReady === false ? dictionary.pets.indexNoPack : undefined);
+  const petActionsDisabled = people.enabled !== true
+    || people.artifactsReady !== true
+    || mutationsBlocked
+    || people.isBusy
+    || people.jobRunning;
+  const regroupCanDropNames = people.people.some((person) => person.displayName !== null)
+    || people.storedPeople > people.people.length;
+  const gridActionsAvailable = kind === 'pet' ? hasCachedPeople : people.enabled === true;
+  const openSettingsButton = (
+    <Button variant="contained" onClick={onOpenSettings}>{dictionary.common.openSettings}</Button>
+  );
+  const switcherRow = switcher === null || reviewOpen ? null : (
+    <SubjectToolbar
+      value={kind}
+      counts={switcher.counts}
+      onChange={(next) => {
+        people.clearSelected();
+        setFoldedOpen(false);
+        switcher.onChange(next);
+      }}
+      actions={kind === 'face' ? null : (
+        <PetIndexActions
+          indexDisabled={petActionsDisabled || folder === null}
+          regroupDisabled={petActionsDisabled || people.observations === 0}
+          indexReason={petReason ?? (folder === null ? dictionary.pets.indexNoFolder : undefined)}
+          regroupReason={petReason}
+          onIndex={people.index}
+          onRegroup={() => {
+            if (regroupCanDropNames) setRegroupOpen(true);
+            else people.confirmRecluster();
+          }}
+        />
+      )}
+    />
+  );
+  const nothingStored = people.observations === 0 && people.people.length === 0;
+  const modelsBanner = people.artifactsReady !== false ? null : (
+    <Alert
+      severity="info"
+      data-testid="people-models-banner"
+      action={kind === 'pet' ? (
+        <Button size="small" color="inherit" onClick={onOpenSettings}>{dictionary.common.openSettings}</Button>
+      ) : (
+        <Button
+          size="small"
+          color="inherit"
+          onClick={people.installArtifacts}
+          disabled={people.isBusy}
+          data-testid="people-install-models"
+        >
+          {copy.installModels}
+        </Button>
+      )}
+    >
+      {copy.modelsMissingBanner}
+    </Alert>
+  );
+  const offBanner = kind === 'face' || people.enabled !== false ? null : (
+    <Alert
+      severity="info"
+      data-testid="people-off-banner"
+      action={<Button size="small" color="inherit" onClick={onOpenSettings}>{dictionary.common.openSettings}</Button>}
+    >
+      {dictionary.pets.offBanner}
+    </Alert>
+  );
+
+  const selectionBar = selected.length === 0 || reviewOpen ? null : (
+    <Box
+      data-testid="people-selection-bar"
+      sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
+    >
+      <Typography variant="subtitle2" data-testid="people-selection-count">
+        {copy.selectionCount(selected.length)}
+      </Typography>
+      {hiddenSelectedCount === 0 ? null : (
+        <Typography variant="caption" data-testid="people-selection-hidden-count">
+          {copy.hiddenSelectionCount(hiddenSelectedCount)}
+        </Typography>
+      )}
+      <Button
+        size="small"
+        variant="outlined"
+        onClick={people.clearSelected}
+        data-testid="people-clear-selection"
+      >
+        {copy.clearSelection}
+      </Button>
+    </Box>
+  );
 
   if (!active) return null;
 
@@ -379,35 +528,18 @@ export const PeopleView = ({
     >
       <PageHeader
         testId="people-header"
-        title={dictionary.people.title}
+        title={copy.title}
         subtitle={(
           <Box component="span" data-testid={foldedOpen || reviewOpen ? 'people-scope' : undefined}>
             {headerScope}
           </Box>
         )}
-        {...(people.facesEnabled !== true || reviewOpen ? {} : { actions: headerActions })}
+        {...(!gridActionsAvailable || reviewOpen ? {} : { actions: headerActions })}
       >
-        {selected.length === 0 || reviewOpen ? null : (
-          <Box
-            data-testid="people-selection-bar"
-            sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
-          >
-            <Typography variant="subtitle2" data-testid="people-selection-count">
-              {dictionary.people.selectionCount(selected.length)}
-            </Typography>
-            {hiddenSelectedCount === 0 ? null : (
-              <Typography variant="caption" data-testid="people-selection-hidden-count">
-                {dictionary.people.hiddenSelectionCount(hiddenSelectedCount)}
-              </Typography>
-            )}
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={people.clearSelected}
-              data-testid="people-clear-selection"
-            >
-              {dictionary.people.clearSelection}
-            </Button>
+        {switcherRow === null ? selectionBar : (
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+            {switcherRow}
+            {selectionBar}
           </Box>
         )}
       </PageHeader>
@@ -417,18 +549,27 @@ export const PeopleView = ({
         <NoticePanel testId="people-refresh-error" message={refreshError} />
       )}
       {people.activeJobLabel === null ? null : (
-        <NoticePanel testId="people-active-job" message={people.activeJobLabel} />
+        <NoticePanel
+          testId="people-active-job"
+          message={people.activeJobLabel}
+          {...(kind === 'face' || people.jobProgress === null ? {} : {
+            progress: {
+              ...people.jobProgress,
+              label: dictionary.pets.fileProgress(people.jobProgress.current, people.jobProgress.total),
+            },
+          })}
+        />
       )}
       {mutationsBlocked && lockReason !== undefined ? (
         <NoticePanel testId="people-read-only" message={lockReason} />
       ) : null}
 
-      {people.isLoading ? (
-        <CardGridSkeleton testId="people-loading" label={dictionary.people.loadingPeople} />
+      {people.isLoading || undecided ? (
+        <CardGridSkeleton testId="people-loading" label={copy.loadingPeople} />
       ) : initialError !== null ? (
         <EmptyState
           testId="people-error-state"
-          title={dictionary.people.loadFailedTitle}
+          title={copy.loadFailedTitle}
           body={initialError}
           action={(
             <Button variant="outlined" onClick={people.refresh} data-testid="people-retry">
@@ -436,57 +577,54 @@ export const PeopleView = ({
             </Button>
           )}
         />
-      ) : people.facesEnabled === false ? (
+      ) : kind === 'face' && people.enabled === false ? (
         <EmptyState
-          title={dictionary.people.localFaceGroupingOffTitle}
-          body={dictionary.people.localFaceGroupingOffBody}
-          action={<Button variant="contained" onClick={onOpenSettings}>{dictionary.common.openSettings}</Button>}
+          title={copy.localFaceGroupingOffTitle}
+          body={copy.localFaceGroupingOffBody}
+          action={openSettingsButton}
           testId="people-disabled-state"
         />
-      ) : people.artifactsReady === false && people.observations === 0 && people.people.length === 0 ? (
+      ) : people.artifactsReady === false && nothingStored ? (
         <EmptyState
-          title={dictionary.people.modelsMissingTitle}
-          body={dictionary.people.modelsMissingBody}
-          action={
+          title={copy.modelsMissingTitle}
+          body={copy.modelsMissingBody}
+          action={kind === 'pet' ? openSettingsButton : (
             <Button
               variant="contained"
               onClick={people.installArtifacts}
               disabled={people.isBusy}
               data-testid="people-install-models"
             >
-              {dictionary.people.installModels}
+              {copy.installModels}
             </Button>
-          }
+          )}
           testId="people-no-models-state"
         />
-      ) : people.observations === 0 && people.people.length === 0 ? (
+      ) : kind === 'pet' && !hasCachedPeople && people.activeJobLabel !== null ? (
         <EmptyState
-          title={dictionary.people.noFaceGroupingsTitle}
-          body={dictionary.people.runIndexingInAnalysis}
+          title={dictionary.pets.lookingTitle}
+          body={dictionary.pets.lookingBody}
+          action={null}
+          testId="people-indexing-state"
+        />
+      ) : kind === 'pet' && !hasCachedPeople && people.filesProcessed > 0 ? (
+        <EmptyState
+          title={dictionary.pets.nothingFoundTitle}
+          body={dictionary.pets.nothingFoundBody}
+          action={null}
+          testId="people-nothing-found-state"
+        />
+      ) : nothingStored ? (
+        <EmptyState
+          title={copy.noFaceGroupingsTitle}
+          body={kind === 'pet' && folder !== null ? dictionary.pets.indexOpenFolder : copy.runIndexingInAnalysis}
           action={null}
           testId="people-empty-state"
         />
       ) : reviewOpen ? (
         <>
-          {people.artifactsReady === false ? (
-            <Alert
-              severity="info"
-              data-testid="people-models-banner"
-              action={(
-                <Button
-                  size="small"
-                  color="inherit"
-                  onClick={people.installArtifacts}
-                  disabled={people.isBusy}
-                  data-testid="people-install-models"
-                >
-                  {dictionary.people.installModels}
-                </Button>
-              )}
-            >
-              {dictionary.people.modelsMissingBanner}
-            </Alert>
-          ) : null}
+          {offBanner}
+          {modelsBanner}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <Button
               variant="outlined"
@@ -494,10 +632,11 @@ export const PeopleView = ({
               onClick={() => setReviewOpen(false)}
               data-testid="people-back-main"
             >
-              {dictionary.people.backToMainPeople}
+              {copy.backToMainPeople}
             </Button>
           </Box>
           <PairReview
+            kind={kind}
             state={pairs}
             disabled={people.isBusy || mutationsBlocked}
             lockReason={lockReason}
@@ -506,25 +645,8 @@ export const PeopleView = ({
         </>
       ) : (
         <>
-          {people.artifactsReady === false ? (
-            <Alert
-              severity="info"
-              data-testid="people-models-banner"
-              action={(
-                <Button
-                  size="small"
-                  color="inherit"
-                  onClick={people.installArtifacts}
-                  disabled={people.isBusy}
-                  data-testid="people-install-models"
-                >
-                  {dictionary.people.installModels}
-                </Button>
-              )}
-            >
-              {dictionary.people.modelsMissingBanner}
-            </Alert>
-          ) : null}
+          {offBanner}
+          {modelsBanner}
           {foldedOpen ? (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <Button
@@ -533,7 +655,7 @@ export const PeopleView = ({
                 onClick={() => setFoldedOpen(false)}
                 data-testid="people-back-main"
               >
-                {dictionary.people.backToMainPeople}
+                {copy.backToMainPeople}
               </Button>
             </Box>
           ) : null}
@@ -547,6 +669,9 @@ export const PeopleView = ({
             groupTestId="people-media-filter"
             optionTestIdPrefix="people-media"
           />
+          {kind === 'face' || foldedOpen || gridPeople.length < 2 || gridPeople.every((person) => person.displayName !== null) ? null : (
+            <Typography variant="caption" data-testid="people-groups-hint">{dictionary.pets.groupsHint}</Typography>
+          )}
           <PeopleGrid>
             {[...gridPeople.map((person) => {
               const name = personLabel(dictionary, person);
@@ -572,6 +697,7 @@ export const PeopleView = ({
               );
             }), foldedOpen || foldedPeople.length === 0 ? null : (
               <OtherPeopleTile
+                copy={copy}
                 key="other-people"
                 peopleCount={foldedPeople.length}
                 observationCount={foldedObservationCount}
@@ -582,47 +708,51 @@ export const PeopleView = ({
           {mediumEmpty ? (
             <EmptyState
               testId="people-media-empty"
-              title={dictionary.people.mediaEmptyTitle}
-              body={dictionary.people.mediaEmptyBody}
+              title={copy.mediaEmptyTitle}
+              body={copy.mediaEmptyBody}
               action={(
                 <Button variant="outlined" onClick={() => setMedia('all')} data-testid="people-media-empty-show-all">
-                  {dictionary.people.showAllMedia}
+                  {copy.showAllMedia}
                 </Button>
               )}
             />
           ) : null}
-          <Divider />
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }} data-testid="people-danger-area">
-            <Typography variant="subtitle2">{dictionary.people.dangerArea}</Typography>
-            <Typography variant="caption">
-              {dictionary.people.dangerBody}
-            </Typography>
-            <Box>
-              <Button
-                color="error"
-                variant="outlined"
-                size="small"
-                disabled={people.isBusy || mutationsBlocked}
-                title={lockReason}
-                onClick={() => setReclusterOpen(true)}
-                data-testid="people-recluster"
-                sx={{ mr: 1 }}
-              >
-                {dictionary.people.recluster}
-              </Button>
-              <Button
-                color="error"
-                variant="outlined"
-                size="small"
-                disabled={people.isBusy || mutationsBlocked}
-                title={lockReason}
-                onClick={() => setPurgeOpen(true)}
-                data-testid="people-purge"
-              >
-                {dictionary.people.deleteAllFaceData}
-              </Button>
-            </Box>
-          </Box>
+          {kind === 'pet' ? null : (
+            <>
+              <Divider />
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }} data-testid="people-danger-area">
+                <Typography variant="subtitle2">{copy.dangerArea}</Typography>
+                <Typography variant="caption">
+                  {copy.dangerBody}
+                </Typography>
+                <Box>
+                  <Button
+                    color="error"
+                    variant="outlined"
+                    size="small"
+                    disabled={people.isBusy || mutationsBlocked}
+                    title={lockReason}
+                    onClick={() => setReclusterOpen(true)}
+                    data-testid="people-recluster"
+                    sx={{ mr: 1 }}
+                  >
+                    {copy.recluster}
+                  </Button>
+                  <Button
+                    color="error"
+                    variant="outlined"
+                    size="small"
+                    disabled={people.isBusy || mutationsBlocked}
+                    title={lockReason}
+                    onClick={() => setPurgeOpen(true)}
+                    data-testid="people-purge"
+                  >
+                    {copy.deleteAllFaceData}
+                  </Button>
+                </Box>
+              </Box>
+            </>
+          )}
         </>
       )}
 
@@ -636,13 +766,14 @@ export const PeopleView = ({
             setRename(null);
           }}
         >
-          <DialogTitle>{dictionary.people.renameGrouping}</DialogTitle>
+          <DialogTitle>{copy.renameGrouping}</DialogTitle>
           <DialogContent>
             <TextField
               inputRef={focusOnMount}
               fullWidth
               size="small"
-              label={dictionary.people.displayName}
+              sx={{ mt: 1 }}
+              label={copy.displayName}
               value={rename?.value ?? ''}
               onChange={(event) => {
                 const current = rename;
@@ -667,15 +798,15 @@ export const PeopleView = ({
       </Dialog>
 
       <Dialog open={mergeOpen} onClose={() => setMergeOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>{dictionary.people.mergeGroupings}</DialogTitle>
+        <DialogTitle>{copy.mergeGroupings}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           {mergePlan === null ? null : (
             <>
               <DialogContentText data-testid="people-merge-body">
-                {dictionary.people.mergeBody(selected.length, personLabel(dictionary, mergePlan.target))}
+                {copy.mergeBody(selected.length, personLabel(dictionary, mergePlan.target))}
               </DialogContentText>
               <DialogContentText data-testid="people-merge-selected-names">
-                {dictionary.people.mergeSelectedNames(
+                {copy.mergeSelectedNames(
                   selected.map((person) => personLabel(dictionary, person)).join(', '),
                 )}
               </DialogContentText>
@@ -683,7 +814,7 @@ export const PeopleView = ({
           )}
           {nameChoices.length < 2 ? null : (
             <FormControl>
-              <FormLabel id="people-merge-name-label">{dictionary.people.mergeNameChoice}</FormLabel>
+              <FormLabel id="people-merge-name-label">{copy.mergeNameChoice}</FormLabel>
               <RadioGroup
                 aria-labelledby="people-merge-name-label"
                 value={mergeTargetId ?? ''}
@@ -723,16 +854,16 @@ export const PeopleView = ({
                 });
             }}
           >
-            {dictionary.people.merge}
+            {copy.merge}
           </Button>
         </DialogActions>
       </Dialog>
 
       <ConfirmDialog
         open={forgetTarget !== null}
-        title={dictionary.people.deleteFaceGrouping}
-        body={dictionary.people.deleteFaceGroupingBody}
-        confirmLabel={dictionary.people.delete}
+        title={copy.deleteFaceGrouping}
+        body={copy.deleteFaceGroupingBody}
+        confirmLabel={copy.delete}
         testId="people-forget-confirm"
         disabled={mutationsBlocked}
         busy={people.isBusy}
@@ -755,10 +886,10 @@ export const PeopleView = ({
         fullWidth
         maxWidth="sm"
       >
-        <DialogTitle>{dictionary.people.recluster}</DialogTitle>
+        <DialogTitle>{copy.recluster}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-          <DialogContentText>{dictionary.people.reclusterDryRunBody}</DialogContentText>
-          <DialogContentText>{dictionary.people.reclusterNamesBody}</DialogContentText>
+          <DialogContentText>{copy.reclusterDryRunBody}</DialogContentText>
+          <DialogContentText>{copy.reclusterNamesBody}</DialogContentText>
           {people.reclusterDryRunReport === null ? null : (
             <ReclusterReport report={people.reclusterDryRunReport} dictionary={dictionary} />
           )}
@@ -780,7 +911,7 @@ export const PeopleView = ({
             disabled={people.isBusy || mutationsBlocked}
             data-testid="people-recluster-dry-run"
           >
-            {dictionary.people.reclusterDryRun}
+            {copy.reclusterDryRun}
           </Button>
           <Button
             variant="contained"
@@ -798,10 +929,24 @@ export const PeopleView = ({
       </Dialog>
 
       <ConfirmDialog
+        open={regroupOpen}
+        title={dictionary.pets.regroupTitle}
+        body={dictionary.pets.regroupBody}
+        confirmLabel={dictionary.pets.recluster}
+        testId="people-regroup-confirm"
+        disabled={petActionsDisabled}
+        onClose={() => setRegroupOpen(false)}
+        onConfirm={() => {
+          setRegroupOpen(false);
+          people.confirmRecluster();
+        }}
+      />
+
+      <ConfirmDialog
         open={purgeOpen}
-        title={dictionary.people.deleteAllFaceData}
-        body={dictionary.people.deleteAllFaceDataBody}
-        confirmLabel={dictionary.people.deleteAll}
+        title={copy.deleteAllFaceData}
+        body={copy.deleteAllFaceDataBody}
+        confirmLabel={copy.deleteAll}
         testId="people-purge-confirm"
         disabled={mutationsBlocked}
         busy={people.isBusy}
@@ -816,7 +961,7 @@ export const PeopleView = ({
 
       <Dialog open={libraryAction?.kind === 'hide'} onClose={closeLibraryAction} fullWidth maxWidth="sm">
         <DialogTitle>
-          {libraryAction === null ? dictionary.people.hidePersonFiles : dictionary.people.personSelectionTitle(libraryAction.name)}
+          {libraryAction === null ? copy.hidePersonFiles : copy.personSelectionTitle(libraryAction.name)}
         </DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
           {libraryActionPending ? (
@@ -842,7 +987,7 @@ export const PeopleView = ({
             onClick={runPersonHide}
             data-testid="people-hide-files-confirm"
           >
-            {dictionary.people.hidePersonConfirm}
+            {copy.hidePersonConfirm}
           </Button>
         </DialogActions>
       </Dialog>
@@ -869,10 +1014,11 @@ export const PeopleView = ({
         ? null
         : renderPersonMedia({
           ...openPerson,
+          kind,
           media,
           ...(openPersonEntry === null ? {} : {
-            fileCountLabel: personFileCountLabel(dictionary.people, openPersonEntry, media),
-            observationCountLabel: dictionary.people.frameObservationCount(personCountForMedium(openPersonEntry, media)),
+            fileCountLabel: personFileCountLabel(copy, openPersonEntry, media),
+            observationCountLabel: copy.frameObservationCount(personCountForMedium(openPersonEntry, media)),
           }),
           onClose: () => setOpenPerson(null),
         })}
@@ -880,12 +1026,12 @@ export const PeopleView = ({
       </Box>
 
       <Snackbar
-        open={people.mutationError !== null}
+        open={snackbarError !== null}
         onClose={people.dismissMutationError}
         autoHideDuration={8000}
       >
         <Alert severity="error" onClose={people.dismissMutationError} data-testid="people-mutation-error">
-          {people.mutationError}
+          {snackbarError}
         </Alert>
       </Snackbar>
     </Box>
@@ -925,229 +1071,45 @@ const ReportMetric = ({ label, value }: { label: string; value: number }) => (
 );
 
 const OtherPeopleTile = ({
+  copy,
   peopleCount,
   observationCount,
   onClick,
 }: {
+  copy: Dictionary['people'];
   peopleCount: number;
   observationCount: number;
   onClick: () => void;
-}) => {
-  const dictionary = useDictionary();
-
-  return (
-    <Box
-      component="button"
-      type="button"
-      data-testid="people-other-tile"
-      onClick={onClick}
-      sx={(theme) => ({
-        minHeight: 210,
-        border: `1px dashed ${theme.palette.people.otherTileBorder}`,
-        borderRadius: `${String(theme.shape.borderRadius)}px`,
-        bgcolor: theme.palette.people.otherTileBackground,
-        color: theme.palette.people.otherTileText,
-        cursor: 'pointer',
-        p: 1.5,
-        textAlign: 'left',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'flex-end',
-        gap: 0.75,
-        font: 'inherit',
-        '&:hover': {
-          bgcolor: theme.palette.people.otherTileHoverBackground,
-        },
-      })}
-    >
-      <Typography variant="h2" color="inherit">
-        {dictionary.people.otherPeopleTile(peopleCount, observationCount)}
-      </Typography>
-      <Typography variant="caption" sx={(theme) => ({ color: theme.palette.people.otherTileText })}>
-        {dictionary.people.otherPeopleOpen}
-      </Typography>
-    </Box>
-  );
-};
-
-interface PersonCardProps {
-  person: FacePerson;
-  name: string;
-  media: PeopleMedia;
-  fallbackGlyph: string;
-  selected: boolean;
-  disabled: boolean;
-  mutationsDisabled: boolean;
-  lockReason: string | undefined;
-  onToggle: (personId: string) => void;
-  onRename: (person: FacePerson) => void;
-  onForget: (person: FacePerson) => void;
-  onOpenInCollection: (person: FacePerson) => void;
-  onPreviewFiles: (person: FacePerson) => void;
-  onHidePersonFiles: (person: FacePerson) => void;
-  onTrashPersonFiles: (person: FacePerson) => void;
-}
-
-const PersonCardView = ({
-  person,
-  name,
-  media,
-  fallbackGlyph,
-  selected,
-  disabled,
-  mutationsDisabled,
-  lockReason,
-  onToggle,
-  onRename,
-  onForget,
-  onOpenInCollection,
-  onPreviewFiles,
-  onHidePersonFiles,
-  onTrashPersonFiles,
-}: PersonCardProps) => {
-  const dictionary = useDictionary();
-  const exemplarUrl = person.exemplarCropPath === null
-    ? null
-    : mediaUrl(person.exemplarCropPath, person.exemplarCount);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
-  const cropUrl = exemplarUrl === failedUrl ? null : exemplarUrl;
-
-  return (
-  <Card
-    variant="outlined"
-    className="people-card"
-    data-testid="people-card"
-    data-person-id={person.personId}
-    sx={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+}) => (
+  <Box
+    component="button"
+    type="button"
+    data-testid="people-other-tile"
+    onClick={onClick}
+    sx={(theme) => ({
+      minHeight: 210,
+      border: `1px dashed ${theme.palette.people.otherTileBorder}`,
+      borderRadius: `${String(theme.shape.borderRadius)}px`,
+      bgcolor: theme.palette.people.otherTileBackground,
+      color: theme.palette.people.otherTileText,
+      cursor: 'pointer',
+      p: 1.5,
+      textAlign: 'left',
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'flex-end',
+      gap: 0.75,
+      font: 'inherit',
+      '&:hover': {
+        bgcolor: theme.palette.people.otherTileHoverBackground,
+      },
+    })}
   >
-    <Box
-      sx={{
-        height: 140,
-        bgcolor: 'background.default',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        position: 'relative',
-      }}
-    >
-      <ButtonBase
-        data-testid="people-card-media"
-        aria-label={dictionary.people.previewFiles}
-        onClick={() => onPreviewFiles(person)}
-        sx={{ width: '100%', height: '100%', display: 'block' }}
-      >
-        {cropUrl === null ? (
-          <PlaceholderTile
-            testId="people-card-fallback"
-            name={person.personId}
-            glyph={fallbackGlyph}
-          />
-        ) : (
-          <Box
-            component="img"
-            loading="lazy"
-            alt={name}
-            src={cropUrl}
-            onError={() => setFailedUrl(exemplarUrl)}
-            sx={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
-        )}
-      </ButtonBase>
-      <Checkbox
-        checked={selected}
-        disabled={disabled}
-        onChange={() => onToggle(person.personId)}
-        slotProps={{ input: { 'aria-label': dictionary.people.selectPerson(name) } }}
-        sx={{
-          position: 'absolute',
-          top: 4,
-          left: 4,
-          bgcolor: 'background.paper',
-          borderRadius: 1,
-          opacity: selected ? 1 : 0,
-          pointerEvents: selected ? 'auto' : 'none',
-          transition: 'opacity 120ms ease',
-          '&:hover': { bgcolor: 'background.paper' },
-          '.people-card:hover &': { opacity: 1, pointerEvents: 'auto' },
-          '.people-card:focus-within &': { opacity: 1, pointerEvents: 'auto' },
-        }}
-      />
-      <IconButton
-        size="small"
-        aria-label={dictionary.people.moreActions(name)}
-        onClick={(event) => setMenuAnchor(event.currentTarget)}
-        sx={{ position: 'absolute', top: 4, right: 4, bgcolor: 'background.paper', '&:hover': { bgcolor: 'background.paper' } }}
-      >
-        <MoreVertIcon fontSize="small" />
-      </IconButton>
-      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onRename(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-rename"
-        >
-          {dictionary.people.rename}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onForget(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-forget"
-          sx={{ color: 'error.main' }}
-        >
-          {dictionary.people.delete}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onOpenInCollection(person); }}
-          data-testid="people-search-library"
-        >
-          {dictionary.people.searchInLibrary}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onHidePersonFiles(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-hide-files"
-        >
-          {dictionary.people.hidePersonFiles}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onTrashPersonFiles(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-trash-files"
-          sx={{ color: 'error.main' }}
-        >
-          {dictionary.people.trashPersonFiles}
-        </MenuItem>
-      </Menu>
-    </Box>
-    <CardContent
-      component="button"
-      type="button"
-      sx={{
-        p: 1.25,
-        flex: 1,
-        cursor: 'pointer',
-        display: 'block',
-        width: '100%',
-        border: 0,
-        bgcolor: 'transparent',
-        color: 'inherit',
-        font: 'inherit',
-        textAlign: 'left',
-      }}
-      onClick={() => onOpenInCollection(person)}
-      data-testid="people-card-body"
-    >
-      <Typography variant="subtitle2" noWrap title={name}>{name}</Typography>
-      <Typography variant="caption">{personFileCountLabel(dictionary.people, person, media)}</Typography>
-    </CardContent>
-  </Card>
-  );
-};
-
-const PersonCard = memo(PersonCardView);
-
+    <Typography variant="h2" color="inherit">
+      {copy.otherPeopleTile(peopleCount, observationCount)}
+    </Typography>
+    <Typography variant="caption" sx={(theme) => ({ color: theme.palette.people.otherTileText })}>
+      {copy.otherPeopleOpen}
+    </Typography>
+  </Box>
+);

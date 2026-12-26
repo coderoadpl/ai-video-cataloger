@@ -1,8 +1,8 @@
 import { type ReactElement } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '../../i18n/dictionary.js';
 import { configResponse } from '../../test/config-response.js';
@@ -90,5 +90,22 @@ describe('LibraryVideoDetails', () => {
     await waitFor(() => {
       expect(screen.getByTestId('library-media-viewer-people').textContent).toContain('Ada');
     });
+  });
+
+  it('lists pets under their own heading and opens the Collection for a clicked pet', async () => {
+    stubPreview([
+      { personId: 'person-ada', displayName: 'Ada', kind: 'face' },
+      { personId: 'pet-1', displayName: null, fallbackIndex: 1, kind: 'pet' },
+    ]);
+    const onOpenPet = vi.fn();
+
+    renderThemed(<LibraryVideoDetails item={item} onOpenPet={onOpenPet} />);
+
+    const pets = await screen.findByTestId('library-media-viewer-pets');
+    expect(pets.textContent).toBe('PetsPet 2');
+    expect(screen.getByTestId('library-media-viewer-people').textContent).toBe('PeopleAda');
+    fireEvent.click(screen.getByRole('button', { name: 'Pet 2' }));
+    expect(onOpenPet).toHaveBeenCalledWith('pet-1', 'Pet 2');
+    expect(screen.queryByRole('button', { name: 'Ada' })).toBeNull();
   });
 });

@@ -3,38 +3,46 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { ApiError, isTerminalJobStatus } from '@core/client/index.js';
+import type { SubjectKind } from '@core/domain/index.js';
 import { facesReclusterOutputSchema, type facesPeopleOutputSchema } from '@core/contract/index.js';
 
 import { invalidateAffected } from '../../api-invalidation.js';
 import { actions } from '../../api.js';
 import type { AddLogLine } from '../../components/ui/use-terminal-log.js';
+import { subjectCopy } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { pollJobUntilTerminal, sleep } from '../../lib/poll-job.js';
 import { useGuardedCallback, useMountGuard } from '../../components/ui/use-mount-guard.js';
-import { useFacesIndex } from './use-faces-index.js';
+import { SUBJECT_INVALIDATION, isReclusterJobKind, isSubjectJobKind } from './core/index.js';
+import { useSubjectIndex } from './use-subject-index.js';
 
 export type FacePerson = z.output<typeof facesPeopleOutputSchema>['people'][number];
 export type FacesReclusterReport = z.output<typeof facesReclusterOutputSchema>;
 
 export interface PeopleState {
-  facesEnabled: boolean | null;
+  enabled: boolean | null;
   artifactsReady: boolean | null;
   isLoading: boolean;
   isBusy: boolean;
   error: string | null;
   mutationError: string | null;
+  indexError: string | null;
   dismissMutationError: () => void;
   mergeError: string | null;
   clearMergeError: () => void;
   people: FacePerson[];
   observations: number;
+  filesProcessed: number;
+  storedPeople: number;
   selectedPersonIds: string[];
   activeJobLabel: string | null;
+  jobRunning: boolean;
+  jobProgress: { current: number; total: number } | null;
   toggleSelected: (personId: string) => void;
   clearSelected: () => void;
   refresh: () => void;
   installArtifacts: () => void;
-  indexFaces: () => void;
+  index: () => void;
   rename: (personId: string, displayName: string) => void;
   merge: (input: { toPersonId: string; fromPersonIds: readonly string[] }) => Promise<boolean>;
   forget: (personId: string) => Promise<boolean>;
@@ -46,15 +54,12 @@ export interface PeopleState {
 }
 
 interface UsePeopleOptions {
+  kind: SubjectKind;
   active: boolean;
   folder: string | null;
   addLine: AddLogLine;
   intervalMs?: number;
 }
-
-const FACES_JOB_KINDS = ['faces_index', 'faces_recluster', 'faces_exemplars'] as const;
-
-const isFacesJobKind = (kind: string): boolean => FACES_JOB_KINDS.some((known) => known === kind);
 
 const messageOf = (error: unknown): string => {
   if (error instanceof ApiError) return error.appError.message;
@@ -63,6 +68,7 @@ const messageOf = (error: unknown): string => {
 };
 
 export const usePeople = ({
+  kind,
   active,
   folder,
   addLine,
@@ -72,34 +78,37 @@ export const usePeople = ({
   const log = useGuardedCallback(guard, addLine);
   const queryClient = useQueryClient();
   const dictionary = useDictionary();
-  const facesIndex = useFacesIndex({ active, folder, addLine, intervalMs });
-  const facesEnabled = facesIndex.facesEnabled;
-  const artifactsReady = facesIndex.artifactsReady;
+  const copy = useMemo(() => subjectCopy(dictionary, kind), [dictionary, kind]);
+  const subjectIndex = useSubjectIndex({ kind, active, folder, addLine, intervalMs });
+  const enabled = subjectIndex.enabled;
+  const artifactsReady = subjectIndex.artifactsReady;
+  const reachable = active && (kind === 'pet' || enabled === true);
   const jobs = useQuery({
     ...actions.jobs,
-    enabled: active && facesEnabled === true,
+    enabled: reachable,
     refetchInterval: intervalMs,
   });
-  const facesJobRunning = (jobs.data?.jobs ?? []).some(
-    (job) => isFacesJobKind(job.kind) && !isTerminalJobStatus(job.status),
+  const runningJob = (jobs.data?.jobs ?? []).find(
+    (job) => isSubjectJobKind(kind, job.kind) && !isTerminalJobStatus(job.status),
   );
-  const status = useQuery({
-    ...actions.facesStatus,
-    enabled: active && facesEnabled === true,
-    refetchInterval: facesJobRunning ? intervalMs : false,
-  });
-  const people = useQuery({
-    ...actions.facesPeople,
-    enabled: active && facesEnabled === true,
-    refetchInterval: facesJobRunning ? intervalMs : false,
-  });
+  const jobRunning = runningJob !== undefined;
+  const refetchInterval = jobRunning ? intervalMs : false;
+  const facesStatus = useQuery({ ...actions.facesStatus, enabled: reachable && kind === 'face', refetchInterval });
+  const petsStatus = useQuery({ ...actions.petsStatus, enabled: reachable && kind === 'pet', refetchInterval });
+  const status = kind === 'pet' ? petsStatus : facesStatus;
+  const facesPeople = useQuery({ ...actions.facesPeople, enabled: reachable && kind === 'face', refetchInterval });
+  const petsPeople = useQuery({ ...actions.petsPeople, enabled: reachable && kind === 'pet', refetchInterval });
+  const people = kind === 'pet' ? petsPeople : facesPeople;
 
   const installMutation = useMutation(actions.installFaceArtifacts);
   const renameMutation = useMutation(actions.facesName);
   const mergeMutation = useMutation(actions.facesMerge);
   const forgetMutation = useMutation(actions.facesForget);
   const purgeMutation = useMutation(actions.facesPurge);
-  const reclusterMutation = useMutation(actions.facesRecluster);
+  const reclusterFaces = useMutation(actions.facesRecluster);
+  const reclusterPets = useMutation(actions.petsRecluster);
+  const reclusterMutation = kind === 'pet' ? reclusterPets : reclusterFaces;
+  const target = useMemo(() => kind === 'pet' ? { kind } : {}, [kind]);
 
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>([]);
   const [activeJobLabel, setActiveJobLabel] = useState<string | null>(null);
@@ -107,7 +116,7 @@ export const usePeople = ({
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [reclusterDryRunReport, setReclusterDryRunReport] = useState<FacesReclusterReport | null>(null);
   const isBusy = activeJobLabel !== null
-    || facesIndex.isBusy
+    || subjectIndex.isBusy
     || renameMutation.isPending
     || mergeMutation.isPending
     || forgetMutation.isPending
@@ -115,15 +124,15 @@ export const usePeople = ({
     || reclusterMutation.isPending;
 
   const invalidate = useCallback(async () => {
-    await invalidateAffected(queryClient, 'faces');
-  }, [queryClient]);
+    await invalidateAffected(queryClient, SUBJECT_INVALIDATION[kind]);
+  }, [kind, queryClient]);
 
-  const facesJobWasRunning = useRef(false);
+  const jobWasRunning = useRef(false);
   useEffect(() => {
-    const finished = facesJobWasRunning.current && !facesJobRunning;
-    facesJobWasRunning.current = facesJobRunning;
+    const finished = jobWasRunning.current && !jobRunning;
+    jobWasRunning.current = jobRunning;
     if (finished) void invalidate();
-  }, [facesJobRunning, invalidate]);
+  }, [jobRunning, invalidate]);
 
   const runJob = useCallback(
     (accepted: Promise<{ jobId: string }>, label: string, success: string, failure: string) => {
@@ -168,11 +177,11 @@ export const usePeople = ({
   const installArtifacts = useCallback(() => {
     runJob(
       installMutation.mutateAsync({ force: false }),
-      dictionary.people.installingModelsLog,
-      dictionary.people.modelsInstalledLog,
-      dictionary.people.installModelsFailedLog,
+      copy.installingModelsLog,
+      copy.modelsInstalledLog,
+      copy.installModelsFailedLog,
     );
-  }, [dictionary, installMutation, runJob]);
+  }, [copy, installMutation, runJob]);
 
   const mutateAndRefresh = useCallback(
     async (operation: Promise<unknown>, success: string, failure: string): Promise<boolean> => {
@@ -201,12 +210,12 @@ export const usePeople = ({
   const rename = useCallback(
     (personId: string, displayName: string) => {
       void mutateAndRefresh(
-        renameMutation.mutateAsync({ personId, displayName }),
-        dictionary.people.renamedGroupingLog(displayName),
-        dictionary.people.renameGroupingFailedLog,
+        renameMutation.mutateAsync({ personId, displayName, ...target }),
+        copy.renamedGroupingLog(displayName),
+        copy.renameGroupingFailedLog,
       );
     },
-    [dictionary, mutateAndRefresh, renameMutation],
+    [copy, mutateAndRefresh, renameMutation, target],
   );
 
   const merge = useCallback(
@@ -214,10 +223,10 @@ export const usePeople = ({
       setMergeError(null);
       for (const fromPersonId of fromPersonIds) {
         try {
-          await mergeMutation.mutateAsync({ fromPersonId, toPersonId });
+          await mergeMutation.mutateAsync({ fromPersonId, toPersonId, ...target });
         } catch (error) {
           if (!guard.isMounted()) return false;
-          const message = `${dictionary.people.mergeGroupingsFailedLog}: ${messageOf(error)}`;
+          const message = `${copy.mergeGroupingsFailedLog}: ${messageOf(error)}`;
           log(message, 'error');
           setMergeError(message);
           await invalidate();
@@ -225,32 +234,32 @@ export const usePeople = ({
         }
       }
       if (!guard.isMounted()) return false;
-      log(dictionary.people.mergedGroupingsLog, 'success');
+      log(copy.mergedGroupingsLog, 'success');
       setSelectedPersonIds([]);
       await invalidate();
       return true;
     },
-    [log, dictionary, invalidate, mergeMutation, guard],
+    [log, copy, invalidate, mergeMutation, guard, target],
   );
 
   const forget = useCallback(
     (personId: string) => mutateAndRefresh(
-      forgetMutation.mutateAsync({ personId, force: true }),
-      dictionary.people.deletedGroupingLog,
-      dictionary.people.deleteGroupingFailedLog,
+      forgetMutation.mutateAsync({ personId, force: true, ...target }),
+      copy.deletedGroupingLog,
+      copy.deleteGroupingFailedLog,
     ),
-    [dictionary, forgetMutation, mutateAndRefresh],
+    [copy, forgetMutation, mutateAndRefresh, target],
   );
 
   const purge = useCallback(() => mutateAndRefresh(
     purgeMutation.mutateAsync({ force: true }),
-    dictionary.people.deletedAllFaceDataLog,
-    dictionary.people.deleteAllFaceDataFailedLog,
-  ), [dictionary, mutateAndRefresh, purgeMutation]);
+    copy.deletedAllFaceDataLog,
+    copy.deleteAllFaceDataFailedLog,
+  ), [copy, mutateAndRefresh, purgeMutation]);
 
   const startReclusterDryRun = useCallback(() => {
     if (activeJobLabel !== null) return;
-    const label = dictionary.people.reclusterDryRunLog;
+    const label = copy.reclusterDryRunLog;
     setActiveJobLabel(label);
     setMutationError(null);
     setReclusterDryRunReport(null);
@@ -268,24 +277,24 @@ export const usePeople = ({
         });
         if (!guard.isMounted()) return;
         if (final.status !== 'completed') {
-          const message = `${dictionary.people.reclusterDryRunFailedLog}: ${final.error?.message ?? 'unknown error'}`;
+          const message = `${copy.reclusterDryRunFailedLog}: ${final.error?.message ?? 'unknown error'}`;
           log(message, 'error');
           setMutationError(message);
           return;
         }
         const parsed = facesReclusterOutputSchema.safeParse(final.result);
         if (!parsed.success) {
-          const message = `${dictionary.people.reclusterDryRunFailedLog}: ${dictionary.people.reclusterReportUnavailable}`;
+          const message = `${copy.reclusterDryRunFailedLog}: ${copy.reclusterReportUnavailable}`;
           log(message, 'error');
           setMutationError(message);
           return;
         }
         setReclusterDryRunReport(parsed.data);
-        log(dictionary.people.reclusterDryRunReadyLog, 'success');
+        log(copy.reclusterDryRunReadyLog, 'success');
         await invalidate();
       } catch (error) {
         if (guard.isMounted()) {
-          const message = `${dictionary.people.reclusterDryRunFailedLog}: ${messageOf(error)}`;
+          const message = `${copy.reclusterDryRunFailedLog}: ${messageOf(error)}`;
           log(message, 'error');
           setMutationError(message);
         }
@@ -293,17 +302,17 @@ export const usePeople = ({
         if (guard.isMounted()) setActiveJobLabel(null);
       }
     })();
-  }, [activeJobLabel, log, dictionary, intervalMs, invalidate, queryClient, reclusterMutation, guard]);
+  }, [activeJobLabel, log, copy, intervalMs, invalidate, queryClient, reclusterMutation, guard]);
 
   const confirmRecluster = useCallback(() => {
     setReclusterDryRunReport(null);
     runJob(
       reclusterMutation.mutateAsync({ dryRun: false }),
-      dictionary.people.reclusterLog,
-      dictionary.people.reclusteredLog,
-      dictionary.people.reclusterFailedLog,
+      copy.reclusterLog,
+      copy.reclusteredLog,
+      copy.reclusterFailedLog,
     );
-  }, [dictionary, reclusterMutation, runJob]);
+  }, [copy, reclusterMutation, runJob]);
 
   const toggleSelected = useCallback((personId: string) => {
     setSelectedPersonIds((current) =>
@@ -313,30 +322,45 @@ export const usePeople = ({
   }, []);
 
   const error = useMemo(() => {
-    if (facesIndex.error !== null) return facesIndex.error;
+    if (subjectIndex.error !== null) return subjectIndex.error;
     for (const query of [status, people]) {
       if (query.error !== null) return messageOf(query.error);
     }
     return null;
-  }, [facesIndex.error, people, status]);
+  }, [subjectIndex.error, people, status]);
+
+  const progress = runningJob?.progress ?? null;
+  const petCounts = petsStatus.data;
 
   return {
-    facesEnabled,
+    enabled,
     artifactsReady,
     isLoading: active && (
-      facesIndex.isLoading
-      || (facesEnabled === true && (status.isLoading || people.isLoading))
+      subjectIndex.isLoading
+      || (reachable && (status.isLoading || people.isLoading))
     ),
     isBusy,
     error,
     mutationError,
-    dismissMutationError: () => setMutationError(null),
+    indexError: kind === 'pet' ? subjectIndex.actionError : null,
+    dismissMutationError: () => {
+      setMutationError(null);
+      subjectIndex.clearActionError();
+    },
     mergeError,
     clearMergeError: () => setMergeError(null),
     people: people.data?.people ?? [],
-    observations: status.data?.observations ?? 0,
+    observations: (kind === 'pet' ? petCounts?.observationCount : facesStatus.data?.observations) ?? 0,
+    filesProcessed: petCounts === undefined ? 0 : petCounts.videosProcessed + petCounts.photosProcessed,
+    storedPeople: (kind === 'pet' ? petCounts?.petCount : facesStatus.data?.people) ?? 0,
     selectedPersonIds,
-    activeJobLabel: activeJobLabel ?? (facesJobRunning ? dictionary.people.indexingFacesLog : null),
+    activeJobLabel: activeJobLabel ?? (jobRunning || (kind === 'pet' && subjectIndex.isBusy)
+      ? kind === 'pet' && isReclusterJobKind(runningJob?.kind ?? '') ? copy.reclusterLog : copy.indexingFacesLog
+      : null),
+    jobRunning,
+    jobProgress: progress?.current === undefined || progress.total === undefined
+      ? null
+      : { current: progress.current, total: progress.total },
     toggleSelected,
     clearSelected: () => setSelectedPersonIds([]),
     refresh: () => {
@@ -344,7 +368,7 @@ export const usePeople = ({
       void people.refetch();
     },
     installArtifacts,
-    indexFaces: facesIndex.indexFaces,
+    index: subjectIndex.index,
     rename,
     merge,
     forget,

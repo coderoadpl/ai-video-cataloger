@@ -2654,6 +2654,7 @@ export const petsStatusOutputSchema = z.object({
   enabled: z.boolean(),
   artifactsInstalled: z.boolean(),
   videosIndexed: z.number().int().nonnegative(),
+  videosProcessed: z.number().int().nonnegative(),
   photosWithPets: z.number().int().nonnegative(),
   photosProcessed: z.number().int().nonnegative(),
   staleVideoFiles: z.number().int().nonnegative(),

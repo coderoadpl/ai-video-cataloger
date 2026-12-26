@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { type ComponentProps, type ReactNode } from 'react';
 import { Alert, Box, Button, Chip, ListItemButton, Typography } from '@mui/material';
 
 import {
@@ -25,6 +25,10 @@ import { PhotosScopeToggle } from '../features/photos/PhotosScopeToggle.js';
 import { PhotosScopeToolbar } from '../features/photos/PhotosScopeToolbar.js';
 import { PairReview } from '../features/people/PairReview.js';
 import { PeopleHeaderActions } from '../features/people/PeopleHeaderActions.js';
+import { PeopleGrid } from '../features/people/PeopleGrid.js';
+import { PersonCard } from '../features/people/PersonCard.js';
+import { PetIndexActions } from '../features/people/PetIndexActions.js';
+import { SubjectToolbar } from '../features/people/SubjectToolbar.js';
 import type { FacesPairCandidate, PeoplePairsState } from '../features/people/use-people-pairs.js';
 import { PhotosSidebar } from '../features/photos/PhotosSidebar.js';
 import { type PhotosAnalysisState } from '../features/photos/use-photos-analysis.js';
@@ -48,6 +52,9 @@ const SURFACE_IDS = [
   'people-pair-review-alerts',
   'people-pair-review-empty',
   'people-header',
+  'pets-header',
+  'pets-grid',
+  'pets-pair-review',
 ] as const;
 
 export type SurfaceId = (typeof SURFACE_IDS)[number];
@@ -60,7 +67,10 @@ type StandaloneSurfaceId =
   | 'people-pair-review'
   | 'people-pair-review-alerts'
   | 'people-pair-review-empty'
-  | 'people-header';
+  | 'people-header'
+  | 'pets-header'
+  | 'pets-grid'
+  | 'pets-pair-review';
 type ShellSurfaceId = Exclude<SurfaceId, StandaloneSurfaceId>;
 
 const DEFAULT_SURFACE: SurfaceId = 'shell-default';
@@ -464,9 +474,9 @@ const PAIR_REVIEW_STATE_BY_SURFACE = {
   'people-pair-review-empty': PAIR_REVIEW_EMPTY_STATE,
 } as const satisfies Record<string, PeoplePairsState>;
 
-const PairReviewFixture = ({ state }: { state: PeoplePairsState }) => (
+const PairReviewFixture = ({ kind = 'face', state }: { kind?: 'face' | 'pet'; state: PeoplePairsState }) => (
   <Box sx={{ maxWidth: 880, p: 3 }}>
-    <PairReview state={state} disabled={false} lockReason={undefined} onBack={noop} />
+    <PairReview kind={kind} state={state} disabled={false} lockReason={undefined} onBack={noop} />
   </Box>
 );
 
@@ -478,6 +488,7 @@ const PeopleHeaderFixture = () => (
       subtitle={dictionary.people.subtitle}
       actions={(
         <PeopleHeaderActions
+          kind="face"
           minObservations={10}
           onMinObservationsChange={noop}
           sort="frequent"
@@ -495,6 +506,119 @@ const PeopleHeaderFixture = () => (
     />
   </Box>
 );
+
+type PersonFixture = ComponentProps<typeof PersonCard>['person'];
+
+const petFixture = (
+  fallbackIndex: number,
+  displayName: string | null,
+  species: 'dog' | 'cat',
+  fileCounts: { video: number; photo: number },
+): PersonFixture => ({
+  kind: 'pet',
+  personId: `pet_000000000000000${String(fallbackIndex)}`,
+  displayName,
+  species,
+  fallbackIndex,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  centroid: [],
+  exemplarCount: 1,
+  exemplarCropPath: null,
+  exemplarCropPaths: [],
+  fileCounts,
+  videoCount: fileCounts.video,
+  photoCount: fileCounts.photo,
+  observationCount: fileCounts.video + fileCounts.photo,
+});
+
+const PET_FIXTURES: PersonFixture[] = [
+  petFixture(0, 'Rex', 'dog', { video: 12, photo: 48 }),
+  petFixture(1, null, 'dog', { video: 7, photo: 22 }),
+  petFixture(2, 'Bartholomew the Third of Meadow Lane', 'cat', { video: 1, photo: 19 }),
+  petFixture(3, null, 'cat', { video: 0, photo: 6 }),
+  petFixture(4, null, 'dog', { video: 1, photo: 1 }),
+];
+
+const PetsHeaderFixture = () => (
+  <Box sx={{ p: 3 }}>
+    <PageHeader
+      testId="people-header"
+      title={dictionary.pets.title}
+      subtitle={dictionary.pets.subtitle}
+      actions={(
+        <PeopleHeaderActions
+          kind="pet"
+          minObservations={2}
+          onMinObservationsChange={noop}
+          sort="frequent"
+          onSortChange={noop}
+          mergeDisabled
+          mergeHintVisible={false}
+          onMerge={noop}
+          pairPending={4}
+          pairLimit={200}
+          pairDisabled={false}
+          onOpenPairReview={noop}
+          lockReason={undefined}
+        />
+      )}
+    >
+      <SubjectToolbar
+        value="pet"
+        counts={{ face: 128, pet: 5 }}
+        onChange={noop}
+        actions={(
+          <PetIndexActions
+            indexDisabled={false}
+            regroupDisabled={false}
+            indexReason={undefined}
+            regroupReason={undefined}
+            onIndex={noop}
+            onRegroup={noop}
+          />
+        )}
+      />
+    </PageHeader>
+  </Box>
+);
+
+const PetGridFixture = () => (
+  <Box sx={{ p: 3 }}>
+    <PeopleGrid>
+      {PET_FIXTURES.map((pet) => {
+        const name = pet.displayName ?? dictionary.pets.petName(pet.fallbackIndex);
+        return (
+          <PersonCard
+            key={pet.personId}
+            person={pet}
+            name={name}
+            media="all"
+            fallbackGlyph={pet.displayName === null ? String(pet.fallbackIndex + 1) : name.charAt(0)}
+            selected={pet.fallbackIndex === 1}
+            disabled={false}
+            mutationsDisabled={false}
+            lockReason={undefined}
+            onToggle={noop}
+            onRename={noop}
+            onForget={noop}
+            onOpenInCollection={noop}
+            onPreviewFiles={noop}
+            onHidePersonFiles={noop}
+            onTrashPersonFiles={noop}
+          />
+        );
+      })}
+    </PeopleGrid>
+  </Box>
+);
+
+const PET_PAIR_REVIEW_STATE: PeoplePairsState = {
+  ...PAIR_REVIEW_STATE,
+  current: {
+    ...PAIR_REVIEW_CANDIDATE,
+    a: { ...PAIR_REVIEW_CANDIDATE.a, displayName: 'Rex' },
+  },
+};
 
 const Header = () => (
   <AppHeader
@@ -639,6 +763,20 @@ export const VisualSurface = ({ id }: { id: SurfaceId }) => {
     return (
       <Box data-testid="visual-surface-people-header" sx={{ minHeight: '100vh' }}>
         <PeopleHeaderFixture />
+      </Box>
+    );
+  }
+  if (id === 'pets-header' || id === 'pets-grid') {
+    return (
+      <Box data-testid={`visual-surface-${id}`} sx={{ minHeight: '100vh' }}>
+        {id === 'pets-grid' ? <PetGridFixture /> : <PetsHeaderFixture />}
+      </Box>
+    );
+  }
+  if (id === 'pets-pair-review') {
+    return (
+      <Box data-testid="visual-surface-pets-pair-review" sx={{ minHeight: '100vh' }}>
+        <PairReviewFixture kind="pet" state={PET_PAIR_REVIEW_STATE} />
       </Box>
     );
   }

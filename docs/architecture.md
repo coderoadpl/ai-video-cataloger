@@ -1860,6 +1860,20 @@ in arguments, envelopes and exit codes, and `--skip-pets` on `process-drive` and
 `photos process` sets `skipPets`. `pets` commands send `kind=pet` and `faces` commands
 `kind=face`, so neither can change a subject of the other kind.
 
+In the app, pets are the second side of the Osoby tab, not a tab of their own. The
+`Osoby | Zwierzęta` switch exists while `pets_enabled` is on or any pet is stored; without
+it the page is the people page unchanged. The chosen side is kept in the renderer's local
+storage, and with faces off the tab opens on pets while the people side keeps its disabled
+state. Both sides are one component set parameterized by `kind`: the grid, card, menu, merge,
+`Inne` fold, file preview and pair review are shared, copy comes from the people dictionary
+overlaid with the pet one, and sort order and minimum observations are stored per kind (the
+pet default is 2). Switching sides clears the selection, so a merge never spans kinds.
+Indexing and regrouping sit in the pet header, follow the `pets_index` and `pets_recluster`
+jobs also when another surface started them, and are disabled with a reason while the switch
+is off, the pack is missing or the catalog is read-only. Regrouping asks first when a pet has
+a name or some pets are not visible in the list. In the Collection one person filter carries
+both kinds; the `Zwierzęta` field, the chips and the file details split it by `kind`.
+
 People payloads keep observation counts because grouping quality is about detected face
 frames, but the Osoby card and person-media panel also need distinct file counts per
 medium so a person seen in many frames of one clip still reads as one video. Media chips

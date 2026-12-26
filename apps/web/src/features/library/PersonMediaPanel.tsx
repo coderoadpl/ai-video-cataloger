@@ -3,9 +3,11 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { Alert, Box, Button, CircularProgress, Dialog, DialogTitle, IconButton, Typography } from '@mui/material';
 
 import { ApiError, type CollectionInput } from '@core/client/index.js';
+import type { SubjectKind } from '@core/domain/index.js';
 
 import { actions } from '../../api.js';
 import { CancelIcon } from '../../components/ui/icons.js';
+import { subjectCopy } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { labelWithCount } from '../../lib/format.js';
 import { EmptyState } from '../../components/ui/EmptyState.js';
@@ -24,6 +26,7 @@ const messageOf = (error: unknown): string => {
 };
 
 export interface PersonMediaPanelProps {
+  kind: SubjectKind;
   personId: string;
   label: string;
   media: LibraryMedia;
@@ -32,9 +35,11 @@ export interface PersonMediaPanelProps {
   onClose: () => void;
   onOpenResult: (folderPath: string, videoPath: string) => void;
   onOpenPhotoInAnalysis: (root: string, fingerprint: string) => void;
+  onOpenPet: (personId: string, label: string) => void;
 }
 
 export const PersonMediaPanel = ({
+  kind,
   personId,
   label,
   media,
@@ -43,8 +48,10 @@ export const PersonMediaPanel = ({
   onClose,
   onOpenResult,
   onOpenPhotoInAnalysis,
+  onOpenPet,
 }: PersonMediaPanelProps) => {
   const dictionary = useDictionary();
+  const copy = subjectCopy(dictionary, kind);
   const photoRoots = usePhotoRoots({ active: true });
   const [viewerFingerprint, setViewerFingerprint] = useState<string | null>(null);
   const collectionInput = {
@@ -108,7 +115,7 @@ export const PersonMediaPanel = ({
         ) : page.isError && items.length === 0 ? (
           <EmptyState
             testId="person-media-error"
-            title={dictionary.library.personMediaLoadFailed}
+            title={kind === 'pet' ? dictionary.pets.mediaLoadFailed : dictionary.library.personMediaLoadFailed}
             body={messageOf(page.error)}
             action={(
               <Button variant="outlined" onClick={() => { void page.refetch(); }} data-testid="person-media-retry">
@@ -119,13 +126,13 @@ export const PersonMediaPanel = ({
         ) : items.length === 0 ? (
           <EmptyState
             testId="person-media-empty"
-            title={dictionary.people.personMediaEmpty}
-            body={dictionary.people.personMediaSection}
+            title={copy.personMediaEmpty}
+            body={copy.personMediaSection}
           />
         ) : (
           <>
             <LibraryGrid
-              sections={[{ key: personId, label: dictionary.people.personMediaSection, offline: false, offlineReason: null, items }]}
+              sections={[{ key: personId, label: copy.personMediaSection, offline: false, offlineReason: null, items }]}
               onOpen={(item) => setViewerFingerprint(item.fingerprint)}
               onOpenInAnalysis={openInAnalysis}
               selectable={false}
@@ -156,6 +163,10 @@ export const PersonMediaPanel = ({
           item={viewerItem}
           onClose={() => setViewerFingerprint(null)}
           onOpenInAnalysis={() => openInAnalysis(viewerItem)}
+          onOpenPet={(petId, petLabel) => {
+            onClose();
+            onOpenPet(petId, petLabel);
+          }}
           onPrevious={
             adjacentFingerprint(order, viewerItem.fingerprint, -1) === null
               ? null

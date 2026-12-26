@@ -2,8 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, Typography } from '@mui/material';
 
 import { actions } from '../../api.js';
+import { SubjectChips } from '../../components/ui/SubjectChips.js';
 import { useSubtitlesTrackUrl } from '../../components/ui/use-subtitles-track-url.js';
-import { personLabel } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatCapturedAt, formatCoordinates } from '../../lib/format.js';
 import { mediaUrl } from '../../lib/media-url.js';
@@ -64,7 +64,12 @@ export const LibraryVideoStage = ({ item }: { item: LibraryVideoItem }) => {
   );
 };
 
-export const LibraryVideoDetails = ({ item }: { item: LibraryVideoItem }) => {
+interface LibraryVideoDetailsProps {
+  item: LibraryVideoItem;
+  onOpenPet?: (personId: string, label: string) => void;
+}
+
+export const LibraryVideoDetails = ({ item, onOpenPet }: LibraryVideoDetailsProps) => {
   const dictionary = useDictionary();
   const detail = useQuery(actions.libraryPreview({ fingerprint: item.fingerprint }));
   const people = detail.data?.people ?? [];
@@ -107,16 +112,7 @@ export const LibraryVideoDetails = ({ item }: { item: LibraryVideoItem }) => {
         label={dictionary.details.coordinates}
         value={item.gps === null ? null : formatCoordinates(item.gps.lat, item.gps.lon)}
       />
-      {people.length === 0 ? null : (
-        <Box data-testid="library-media-viewer-people">
-          <Typography variant="caption" color="text.secondary">{dictionary.people.title}</Typography>
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
-            {people.map((person) => (
-              <Chip key={person.personId} label={personLabel(dictionary, person)} size="small" />
-            ))}
-          </Box>
-        </Box>
-      )}
+      <SubjectChips people={people} testIdPrefix="library-media-viewer" onOpenPet={onOpenPet} />
       <ViewerDetailRow
         label={dictionary.photos.detailCaptured}
         value={formatCapturedAt(item.capturedAt, dictionary.locale)}

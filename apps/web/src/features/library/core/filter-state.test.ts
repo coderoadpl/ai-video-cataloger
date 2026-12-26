@@ -21,7 +21,7 @@ describe('libraryFilterReducer', () => {
   });
 
   it('tracks a person label alongside its id and forgets it on removal', () => {
-    const withPerson = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada' });
+    const withPerson = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada', kind: 'face' });
     expect(withPerson.personIds).toEqual(['p-1']);
     expect(withPerson.personLabels).toEqual({ 'p-1': 'Ada' });
 
@@ -51,6 +51,7 @@ const labels: LibraryFilterChipLabels = {
   hasGps: 'with GPS',
   noGps: 'without GPS',
   person: (displayName) => `Person: ${displayName}`,
+  pet: (displayName) => `Pet: ${displayName}`,
   folder: (displayName) => `Folder: ${displayName}`,
   dateRange: (from, to) => `${from} – ${to}`,
   dateFrom: (from) => `from ${from}`,
@@ -89,7 +90,7 @@ describe('libraryFilterChips', () => {
 
 describe('toSearchParams', () => {
   it('maps filter state onto the searchQuery contract fields', () => {
-    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada' });
+    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada', kind: 'face' });
     expect(toSearchParams(state)).toEqual({
       tags: [],
       people: ['p-1'],
@@ -116,9 +117,9 @@ describe('noMatchSentence', () => {
 
 describe('openPerson navigation scope', () => {
   it('replaces the whole filter set instead of stacking a second person', () => {
-    const withA = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'openPerson', personId: 'a', displayName: 'A' });
+    const withA = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'openPerson', personId: 'a', displayName: 'A', kind: 'face' });
     const dated = libraryFilterReducer(withA, { type: 'setDateRange', from: '2026-01-01', to: '2026-01-31' });
-    const withB = libraryFilterReducer(dated, { type: 'openPerson', personId: 'b', displayName: 'B' });
+    const withB = libraryFilterReducer(dated, { type: 'openPerson', personId: 'b', displayName: 'B', kind: 'face' });
 
     expect(withB.personIds).toEqual(['b']);
     expect(withB.from).toBeNull();
@@ -126,8 +127,8 @@ describe('openPerson navigation scope', () => {
   });
 
   it('refreshes the stored fallback label when the same person is navigated to again', () => {
-    const first = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'a', displayName: 'Person 3' });
-    const again = libraryFilterReducer(first, { type: 'addPerson', personId: 'a', displayName: 'Person 2' });
+    const first = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'a', displayName: 'Person 3', kind: 'face' });
+    const again = libraryFilterReducer(first, { type: 'addPerson', personId: 'a', displayName: 'Person 2', kind: 'face' });
 
     expect(again.personIds).toEqual(['a']);
     expect(again.personLabels['a']).toBe('Person 2');
@@ -136,14 +137,14 @@ describe('openPerson navigation scope', () => {
 
 describe('chip labels follow live data', () => {
   it('prefers the current person name over the label captured at selection time', () => {
-    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'a', displayName: 'Person 3' });
+    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'a', displayName: 'Person 3', kind: 'face' });
     const chips = libraryFilterChips(state, { ...labels, personDisplayName: () => 'Alex' });
 
     expect(chips[0]?.label).toBe('Person: Alex');
   });
 
   it('falls back to the stored label when the person is no longer in the facets', () => {
-    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'a', displayName: 'Person 3' });
+    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'a', displayName: 'Person 3', kind: 'face' });
     const chips = libraryFilterChips(state, { ...labels, personDisplayName: () => null });
 
     expect(chips[0]?.label).toBe('Person: Person 3');
@@ -154,5 +155,22 @@ describe('chip labels follow live data', () => {
     const chips = libraryFilterChips(state, { ...labels, formatDay: (day) => `day(${day})` });
 
     expect(chips[0]?.label).toBe('day(2026-01-02) – day(2026-01-03)');
+  });
+});
+
+describe('pet filters', () => {
+  it('label a pet chip as a pet and forget its kind with the filter', () => {
+    const both = libraryFilterReducer(
+      libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'addPerson', personId: 'p-1', displayName: 'Ada', kind: 'face' }),
+      { type: 'addPerson', personId: 'pet-1', displayName: 'Rex', kind: 'pet' },
+    );
+    expect(libraryFilterChips(both, labels).map((chip) => chip.label)).toEqual(['Person: Ada', 'Pet: Rex']);
+    expect(toSearchParams(both).people).toEqual(['p-1', 'pet-1']);
+    expect(libraryFilterReducer(both, { type: 'removePerson', personId: 'pet-1' }).personKinds).toEqual({ 'p-1': 'face' });
+  });
+
+  it('keep the kind when navigation opens a pet', () => {
+    const opened = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'openPerson', personId: 'pet-1', displayName: 'Pet 2', kind: 'pet' });
+    expect(libraryFilterChips(opened, labels).map((chip) => chip.label)).toEqual(['Pet: Pet 2']);
   });
 });
