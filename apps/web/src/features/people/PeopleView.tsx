@@ -1,12 +1,9 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Box,
   Button,
-  ButtonBase,
-  Card,
-  CardContent,
   Checkbox,
   Dialog,
   DialogActions,
@@ -17,9 +14,6 @@ import {
   FormControl,
   FormControlLabel,
   FormLabel,
-  IconButton,
-  Menu,
-  MenuItem,
   Radio,
   RadioGroup,
   Snackbar,
@@ -35,18 +29,15 @@ import { actions } from '../../api.js';
 import { CardGridSkeleton } from '../../components/ui/CardGridSkeleton.js';
 import { ConfirmDialog } from '../../components/ui/dialogs/ConfirmDialog.js';
 import { EmptyState } from '../../components/ui/EmptyState.js';
-import { MoreVertIcon } from '../../components/ui/icons.js';
 import { MediaFilterToggle } from '../../components/ui/MediaFilterToggle.js';
 import { NoticePanel } from '../../components/ui/NoticePanel.js';
 import { PageHeader } from '../../components/ui/PageHeader.js';
-import { PlaceholderTile } from '../../components/ui/PlaceholderTile.js';
 import { TrashConfirmationDialog, type TrashConfirmationCounts, type TrashConfirmationRoot } from '../../components/ui/dialogs/TrashConfirmationDialog.js';
 import type { AddLogLine } from '../../components/ui/use-terminal-log.js';
 import { type Dictionary } from '../../i18n/dictionary.js';
 import { personLabel, subjectCopy } from '../../i18n/person-label.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatAnalyzerError } from '../../lib/analyzer-error-message.js';
-import { mediaUrl } from '../../lib/media-url.js';
 import { pollJobUntilTerminal, sleep } from '../../lib/poll-job.js';
 import { useGuardedCallback, useMountGuard } from '../../components/ui/use-mount-guard.js';
 import { readStorageItem, writeStorageItem } from '../../lib/persistent-storage.js';
@@ -71,7 +62,8 @@ import { PairReview } from './PairReview.js';
 import { PeopleHeaderActions } from './PeopleHeaderActions.js';
 import { PeopleGrid } from './PeopleGrid.js';
 import { PetIndexActions } from './PetIndexActions.js';
-import { SubjectKindSwitch, type SubjectCounts } from './SubjectKindSwitch.js';
+import { PersonCard } from './PersonCard.js';
+import { SubjectToolbar, type SubjectCounts } from './SubjectToolbar.js';
 import { type FacePerson, type FacesReclusterReport, usePeople } from './use-people.js';
 import { usePeoplePairs } from './use-people-pairs.js';
 import { useSubjectEnabled } from './use-subject-index.js';
@@ -445,17 +437,15 @@ const SubjectView = ({
     <Button variant="contained" onClick={onOpenSettings}>{dictionary.common.openSettings}</Button>
   );
   const switcherRow = switcher === null || reviewOpen ? null : (
-    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
-      <SubjectKindSwitch
-        value={kind}
-        counts={switcher.counts}
-        onChange={(next) => {
-          people.clearSelected();
-          setFoldedOpen(false);
-          switcher.onChange(next);
-        }}
-      />
-      {kind === 'face' ? null : (
+    <SubjectToolbar
+      value={kind}
+      counts={switcher.counts}
+      onChange={(next) => {
+        people.clearSelected();
+        setFoldedOpen(false);
+        switcher.onChange(next);
+      }}
+      actions={kind === 'face' ? null : (
         <PetIndexActions
           indexDisabled={petActionsDisabled || folder === null}
           regroupDisabled={petActionsDisabled || people.observations === 0}
@@ -468,7 +458,7 @@ const SubjectView = ({
           }}
         />
       )}
-    </Box>
+    />
   );
   const nothingStored = people.observations === 0 && people.people.length === 0;
   const modelsBanner = people.artifactsReady !== false ? null : (
@@ -1115,192 +1105,3 @@ const OtherPeopleTile = ({
     </Typography>
   </Box>
 );
-
-interface PersonCardProps {
-  person: FacePerson;
-  name: string;
-  media: PeopleMedia;
-  fallbackGlyph: string;
-  selected: boolean;
-  disabled: boolean;
-  mutationsDisabled: boolean;
-  lockReason: string | undefined;
-  onToggle: (personId: string) => void;
-  onRename: (person: FacePerson) => void;
-  onForget: (person: FacePerson) => void;
-  onOpenInCollection: (person: FacePerson) => void;
-  onPreviewFiles: (person: FacePerson) => void;
-  onHidePersonFiles: (person: FacePerson) => void;
-  onTrashPersonFiles: (person: FacePerson) => void;
-}
-
-const PersonCardView = ({
-  person,
-  name,
-  media,
-  fallbackGlyph,
-  selected,
-  disabled,
-  mutationsDisabled,
-  lockReason,
-  onToggle,
-  onRename,
-  onForget,
-  onOpenInCollection,
-  onPreviewFiles,
-  onHidePersonFiles,
-  onTrashPersonFiles,
-}: PersonCardProps) => {
-  const dictionary = useDictionary();
-  const copy = subjectCopy(dictionary, person.kind);
-  const exemplarUrl = person.exemplarCropPath === null
-    ? null
-    : mediaUrl(person.exemplarCropPath, person.exemplarCount);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
-  const cropUrl = exemplarUrl === failedUrl ? null : exemplarUrl;
-  const nameLine = <Typography variant="subtitle2" noWrap title={name}>{name}</Typography>;
-
-  return (
-  <Card
-    variant="outlined"
-    className="people-card"
-    data-testid="people-card"
-    data-person-id={person.personId}
-    sx={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-  >
-    <Box
-      sx={{
-        height: 140,
-        bgcolor: 'background.default',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        position: 'relative',
-      }}
-    >
-      <ButtonBase
-        data-testid="people-card-media"
-        aria-label={copy.previewFiles}
-        onClick={() => onPreviewFiles(person)}
-        sx={{ width: '100%', height: '100%', display: 'block' }}
-      >
-        {cropUrl === null ? (
-          <PlaceholderTile
-            testId="people-card-fallback"
-            name={person.personId}
-            glyph={fallbackGlyph}
-          />
-        ) : (
-          <Box
-            component="img"
-            loading="lazy"
-            alt={name}
-            src={cropUrl}
-            onError={() => setFailedUrl(exemplarUrl)}
-            sx={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
-        )}
-      </ButtonBase>
-      <Checkbox
-        checked={selected}
-        disabled={disabled}
-        onChange={() => onToggle(person.personId)}
-        slotProps={{ input: { 'aria-label': copy.selectPerson(name) } }}
-        sx={{
-          position: 'absolute',
-          top: 4,
-          left: 4,
-          bgcolor: 'background.paper',
-          borderRadius: 1,
-          opacity: selected ? 1 : 0,
-          pointerEvents: selected ? 'auto' : 'none',
-          transition: 'opacity 120ms ease',
-          '&:hover': { bgcolor: 'background.paper' },
-          '.people-card:hover &': { opacity: 1, pointerEvents: 'auto' },
-          '.people-card:focus-within &': { opacity: 1, pointerEvents: 'auto' },
-        }}
-      />
-      <IconButton
-        size="small"
-        aria-label={copy.moreActions(name)}
-        onClick={(event) => setMenuAnchor(event.currentTarget)}
-        sx={{ position: 'absolute', top: 4, right: 4, bgcolor: 'background.paper', '&:hover': { bgcolor: 'background.paper' } }}
-      >
-        <MoreVertIcon fontSize="small" />
-      </IconButton>
-      <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onRename(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-rename"
-        >
-          {copy.rename}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onForget(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-forget"
-          sx={{ color: 'error.main' }}
-        >
-          {copy.delete}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onOpenInCollection(person); }}
-          data-testid="people-search-library"
-        >
-          {copy.searchInLibrary}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onHidePersonFiles(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-hide-files"
-        >
-          {copy.hidePersonFiles}
-        </MenuItem>
-        <MenuItem
-          onClick={() => { setMenuAnchor(null); onTrashPersonFiles(person); }}
-          disabled={disabled || mutationsDisabled}
-          title={lockReason}
-          data-testid="people-trash-files"
-          sx={{ color: 'error.main' }}
-        >
-          {copy.trashPersonFiles}
-        </MenuItem>
-      </Menu>
-    </Box>
-    <CardContent
-      component="button"
-      type="button"
-      sx={{
-        p: 1.25,
-        flex: 1,
-        cursor: 'pointer',
-        display: 'block',
-        width: '100%',
-        border: 0,
-        bgcolor: 'transparent',
-        color: 'inherit',
-        font: 'inherit',
-        textAlign: 'left',
-      }}
-      onClick={() => onOpenInCollection(person)}
-      data-testid="people-card-body"
-    >
-      {person.kind === 'face' || person.species === undefined ? nameLine : (
-        <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
-          <Box sx={{ flex: 1, minWidth: 0 }}>{nameLine}</Box>
-          <Typography variant="caption" sx={{ flexShrink: 0 }}>{dictionary.pets.species[person.species]}</Typography>
-        </Box>
-      )}
-      <Typography variant="caption">{personFileCountLabel(copy, person, media)}</Typography>
-    </CardContent>
-  </Card>
-  );
-};
-
-const PersonCard = memo(PersonCardView);
-
