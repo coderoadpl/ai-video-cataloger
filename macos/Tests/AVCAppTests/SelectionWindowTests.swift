@@ -10,29 +10,46 @@ struct SelectionWindowTests {
     private static let gridLeft = 250.0
     private static let toolbarHeight = 52.0
 
-    private func cells(in app: HostedApp) throws -> [CGPoint] {
-        let content = try #require(app.window.contentView)
-        return (0..<3).map { CGPoint(x: Self.gridLeft + 110 + Double($0) * 190, y: content.bounds.height * 0.25) }
+    private func cellPoint(_ index: Int, in app: HostedApp) async throws -> CGPoint {
+        let item = app.model.items[index]
+        var point: CGPoint?
+        try await app.waitUntil("cell \(index) has a visible frame and is the accessibility hit target") {
+            let content = try #require(app.window.contentView)
+            let visible = app.window.convertToScreen(content.convert(content.visibleRect, to: nil))
+            guard let cell = AccessibleElement.buttons(item.displayName, in: app.window).first(where: {
+                $0.frame.width > 0 && $0.frame.height > 0 && visible.contains($0.frame)
+            }) else { return false }
+            let center = CGPoint(x: cell.frame.midX, y: cell.frame.midY)
+            guard cell.isHit(in: app.window, at: center) else { return false }
+            let location = app.window.convertPoint(fromScreen: center)
+            point = CGPoint(x: location.x, y: content.bounds.height - location.y)
+            return true
+        }
+        return try #require(point)
     }
 
-    @Test func clicksWithCommandAndShiftSelectSeveralFiles() async throws {
+    @Test(arguments: [1100.0, 1440.0]) func clicksWithCommandAndShiftSelectSeveralFiles(width: Double) async throws {
         let app = try await HostedApp(realOriginals: 3)
         defer { app.close() }
         let model = app.model
-        let points = try cells(in: app)
+        app.window.setContentSize(CGSize(width: width, height: 900))
 
-        try app.click(points[0])
+        try app.click(await cellPoint(0, in: app))
         try await app.waitUntil("a click selects one file") { model.picked.ids.count == 1 }
+        #expect(model.picked.ids == [model.items[0].id])
         let first = try #require(model.selectedIndex)
-        try app.click(points[2], modifiers: .command)
+        try app.click(await cellPoint(2, in: app), modifiers: .command)
         try await app.waitUntil("⌘-click adds a file") { model.picked.ids.count == 2 }
         #expect(model.selectedIndex == first + 2)
+        #expect(model.picked.ids == [model.items[0].id, model.items[2].id])
         try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-        try app.click(points[2], modifiers: .command)
+        try app.click(await cellPoint(2, in: app), modifiers: .command)
         try await app.waitUntil("⌘-click removes it again") { model.picked.ids.count == 1 }
-        try app.click(points[0])
-        try app.click(points[1], modifiers: .shift)
+        #expect(model.picked.ids == [model.items[0].id])
+        try app.click(await cellPoint(0, in: app))
+        try app.click(await cellPoint(1, in: app), modifiers: .shift)
         try await app.waitUntil("⇧-click selects the range") { model.picked.ids.count == 2 }
+        #expect(model.picked.ids == [model.items[0].id, model.items[1].id])
         try app.press(124, "\u{F703}", modifiers: .shift)
         try await app.waitUntil("⇧→ extends the range") { model.picked.ids.count == 3 }
 
@@ -44,10 +61,10 @@ struct SelectionWindowTests {
         try app.press(53, "\u{1B}")
         #expect(model.picked.ids.isEmpty)
         try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-        try app.click(points[1], modifiers: .command, clicks: 2)
+        try app.click(await cellPoint(1, in: app), modifiers: .command, clicks: 2)
         try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
         #expect(!model.isPreviewing)
-        try app.click(points[1], clicks: 2)
+        try app.click(await cellPoint(1, in: app), clicks: 2)
         try await app.waitUntil("a double click opens the preview") { model.isPreviewing }
     }
 
