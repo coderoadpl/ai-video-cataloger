@@ -34,17 +34,18 @@ final class ApplicationTestLease {
 struct ApplicationTestLeaseTests {
     @Test func suspendedOwnersExcludeOtherSuitesAndReleaseIsIdempotent() async throws {
         let first = await ApplicationTestLease.acquire()
+        defer { first.release() }
         var entered = false
         let next = Task {
-            let second = await ApplicationTestLease.acquire()
+            let app = try await HostedApp()
+            defer { app.close() }
             entered = true
-            second.release()
         }
         try await Task.sleep(for: .milliseconds(50))
         #expect(!entered)
         first.release()
         first.release()
-        await next.value
+        try await next.value
         #expect(entered)
     }
 }
