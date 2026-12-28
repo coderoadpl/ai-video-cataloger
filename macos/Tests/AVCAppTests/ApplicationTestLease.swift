@@ -39,15 +39,15 @@ struct ApplicationTestLeaseTests {
         defer { first.release() }
         var entered = false
         let next = Task {
-            let app = try await HostedApp()
-            defer { app.close() }
+            let second = await ApplicationTestLease.acquire()
             entered = true
+            second.release()
         }
         try await Task.sleep(for: .milliseconds(50))
         #expect(!entered)
         first.release()
         first.release()
-        try await next.value
+        await next.value
         #expect(entered)
     }
 
