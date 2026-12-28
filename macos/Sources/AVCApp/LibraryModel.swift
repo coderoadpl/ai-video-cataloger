@@ -376,7 +376,7 @@ final class LibraryModel {
         var resumed = true
         repeat {
             guard !Task.isCancelled else { return }
-            await library.refresh(immediately: resumed)
+            await library.refresh(bypassDebounce: resumed)
             resumed = false
             guard !Task.isCancelled, self.library === library else { return }
             adoptStatus(of: library)

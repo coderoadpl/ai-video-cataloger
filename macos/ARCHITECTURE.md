@@ -415,3 +415,5 @@ Swift side in the same change. CI does not enforce this yet; a macOS job that
 runs `swift test` and compares a fresh export is the first follow-up.
 
 The native window polls for catalog changes only while visible and not fully occluded. Hiding or minimizing cancels the polling task; becoming visible checks immediately before resuming the interval.
+
+Resuming catalog polling bypasses only the change debounce. It preserves remembered query failures, refused signatures and retry backoff; explicit Reload retains its separate recovery behavior.

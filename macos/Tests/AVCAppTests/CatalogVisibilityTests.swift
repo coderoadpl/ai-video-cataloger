@@ -1,5 +1,6 @@
 import AppKit
 import AVCCore
+import SwiftUI
 import Testing
 @testable import AVCApp
 
@@ -9,31 +10,52 @@ struct CatalogVisibilityTests {
     @Test func invisibleCatalogPollingPausesAndResumesImmediately() async throws {
         let app = try await HostedApp(pollingVisibility: false)
         defer { app.close() }
-        let revision = app.model.status?.revision
+        let library = try #require(app.model.library)
+        let window = PollingWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: RootView(model: app.model))
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        window.exposed = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        try await Task.sleep(for: .milliseconds(100))
+        let revision = library.status.revision
         try Originals.execute([(app.model.home.catalogDatabase, "UPDATE files SET size = size + 1")])
         try await Task.sleep(for: .seconds(3))
-        #expect(app.model.status?.revision == revision)
+        #expect(library.status.revision == revision)
         let resumed = ContinuousClock.now
-        try app.setPollingVisibility(true)
+        window.exposed = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         try await app.waitUntil("the resumed window adopts the change") { app.model.status?.revision != revision }
         #expect(resumed.duration(to: .now) < .seconds(1.5))
     }
+
+    @Test func resumingDoesNotEraseAnUnrepairedPhotoQueryFailure() async throws {
+        let app = try await HostedApp(pollingVisibility: false) { home in
+            try Originals.execute([(home.photosDatabase, "DROP TABLE photos")])
+        }
+        defer { app.close() }
+        let library = try #require(app.model.library)
+        #expect(library.status.photosFailure != nil)
+        #expect(!library.status.hasPhotos)
+        try app.setPollingVisibility(true)
+        try await Task.sleep(for: .milliseconds(200))
+        try app.setPollingVisibility(false)
+        try app.setPollingVisibility(true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(library.status.photosFailure != nil)
+        #expect(app.model.status?.hasPhotos == false)
+        #expect(app.model.notices.contains { $0.hasPrefix("Photos are unavailable.") })
+    }
+
 }
 
 @MainActor
 struct WindowVisibilityTests {
-    private final class Window: NSWindow {
-        var shown = true
-        var minimized = false
-        var exposed = true
-        override var isVisible: Bool { shown }
-        override var isMiniaturized: Bool { minimized }
-        override var occlusionState: NSWindow.OcclusionState { exposed ? .visible : [] }
-    }
 
     @Test func windowNotificationsReportOcclusionMinimizationAndClosure() async throws {
         _ = NSApplication.shared
-        let window = Window(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
+        let window = PollingWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let reader = WindowVisibilityReader.ReaderView()
         reader.observesOcclusion = true
@@ -59,3 +81,14 @@ struct WindowVisibilityTests {
         try await HostedApp.waitUntil("detached reader") { reported == false }
     }
 }
+
+@MainActor
+final class PollingWindow: NSWindow {
+        var shown = true
+        var minimized = false
+        var exposed = true
+        override var isVisible: Bool { shown }
+        override var isMiniaturized: Bool { minimized }
+        override var occlusionState: NSWindow.OcclusionState { exposed ? .visible : [] }
+    }
+

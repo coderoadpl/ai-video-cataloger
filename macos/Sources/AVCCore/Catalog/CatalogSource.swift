@@ -53,14 +53,14 @@ actor CatalogSource {
         }
     }
 
-    func refresh(immediately: Bool = false) {
+    func refresh(immediately: Bool = false, bypassDebounce: Bool = false) {
         let (signature, current) = (SourceSignature(path: path), published)
         if current.clone == nil && current.refreshFailure == nil && !isPresent { return }
         if let clone = current.clone, clone.source == signature {
             state.withLock { $0.refreshFailure = nil }
             return schedule.succeeded()
         }
-        guard schedule.isDue(signature, now: now()) || immediately else { return }
+        guard schedule.isDue(signature, now: now(), bypassDebounce: bypassDebounce) || immediately else { return }
         do {
             publish(isPresent || !isOptional ? try prepare(qos: immediately ? .userInitiated : .utility) : nil)
         } catch {
