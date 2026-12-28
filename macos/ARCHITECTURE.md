@@ -84,8 +84,9 @@ works in four steps:
    with equal metadata, a non-atomic database copy can still mix pages. Header
    comparison and quick_check do not guarantee a transaction-consistent copy in
    that case.
-   The database is explicitly cloned atomically with `clonefile` when supported,
-   so an empty-to-empty WAL checkpoint cannot splice its pages. If atomic cloning
+   The database is explicitly cloned atomically with `clonefile` when supported.
+   This captures one instant, which may be mid-checkpoint; the signature check
+   rejects it unless the metadata and headers are also equal. If atomic cloning
    is unavailable (for example across volumes), full database and WAL fingerprints
    are compared before and after the fallback copy. That slower path needs the
    source to stay unchanged during both reads and the copy, and can refuse a busy
