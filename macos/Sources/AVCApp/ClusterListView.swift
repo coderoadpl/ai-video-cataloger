@@ -47,7 +47,7 @@ struct ClusterListView: View {
                 (files, failure) = (loaded, nil)
             } catch {
                 guard !Task.isCancelled else { return }
-                (files, failure) = ([], model.text.description(of: error))
+                (files, failure) = (nil, model.text.description(of: error))
                 model.report(error)
             }
             model.updateNotices(from: library)

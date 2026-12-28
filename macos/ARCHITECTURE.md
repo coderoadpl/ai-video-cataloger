@@ -185,6 +185,11 @@ and later while another process keeps writing.
 - A background refresh, or a notice that resizes the map, keeps the selection, the
   open file list and the point the keyboard acts on. Panning closes the list; zooming
   also clears that point.
+- When a resize leaves that point in an empty cell, the keyboard acts on the nearest
+  visible cluster. A point panned out of the window stays out of reach until an arrow
+  key picks another.
+- When the file list of a cluster cannot be read, its rows are removed and it shows
+  the reason and Try Again under the last known count.
 - The points are drawn in one canvas. The same points are published as
   accessibility buttons at the same place, with the kind of file or the number of
   files as the label and the position as the value.

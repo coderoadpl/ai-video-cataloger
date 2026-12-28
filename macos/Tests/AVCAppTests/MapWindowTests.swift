@@ -81,6 +81,13 @@ struct MapWindowTests {
         ["Photo", "Video"].flatMap { AccessibleElement.buttons($0, in: window) }
     }
 
+    private func listedRows(in window: NSWindow) -> Int? {
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
+        }
+        return window.contentView.flatMap(table)?.numberOfRows
+    }
+
     @Test func aFailedClusterListClearsItsRowsAndRetryUpdatesTheCount() async throws {
         let app = try await appWithTwoPoints()
         defer { app.close() }
@@ -94,12 +101,15 @@ struct MapWindowTests {
             return Array(try await library.mapFiles(in: bounds).prefix(limit))
         }), width: 340)
         defer { window.close() }
-        try await app.waitUntil("the list shows its current count") { AccessibleElement.shows("1 file at this place", in: window) }
+        try await app.waitUntil("the list shows its current count and row") {
+            AccessibleElement.shows("1 file at this place", in: window) && listedRows(in: window) == 1
+        }
         fails = true
         await app.model.reload()
         try await app.waitUntil("failed rows are removed") {
-            AccessibleElement.shows("0 files at this place", in: window) && AccessibleElement.shows("Map Unavailable", in: window)
+            AccessibleElement.shows("Map Unavailable", in: window) && listedRows(in: window) == 0
         }
+        #expect(AccessibleElement.shows("1 file at this place", in: window))
         fails = false
         limit = 0
         try #require(AccessibleElement.buttons("Try Again", in: window).first).press()
