@@ -10,14 +10,16 @@ struct ClusterListView: View {
     let cluster: MapCluster
     let close: () -> Void
     var loadFiles: ((MapBounds) async throws -> [MapFile])?
-    @State private var files: [MapFile] = []
+    @State private var files: [MapFile]?
     @State private var failure: String?
+
+    private var count: Int { files?.count ?? cluster.count }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.text("\(files.count) files at this place")).font(.headline).padding(12)
+            Text(model.text("\(count) files at this place")).font(.headline).padding(12)
             Divider()
-            List(files, selection: $model.selection) { file in
+            List(files ?? [], selection: $model.selection) { file in
                 row(file)
             }
             .listStyle(.inset)
@@ -37,7 +39,7 @@ struct ClusterListView: View {
                 model.isPreviewing = true
             }
         }
-        .frame(width: 340, height: 60 + Self.rowHeight * Double(min(max(files.count, failure == nil ? 1 : Self.visibleRows), Self.visibleRows)))
+        .frame(width: 340, height: 60 + Self.rowHeight * Double(min(max(count, failure == nil ? 1 : Self.visibleRows), Self.visibleRows)))
         .task(id: model.generation) {
             do {
                 let loaded = try await (loadFiles ?? library.mapFiles)(cluster.bounds)
