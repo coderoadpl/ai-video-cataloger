@@ -120,6 +120,10 @@ struct MapWindowTests {
         try #require(AccessibleElement.buttons("Try Again", in: window).first).press()
         try await app.waitUntil("retry clears the error") { !AccessibleElement.shows("Map Unavailable", in: window) }
         #expect(AccessibleElement.shows("0 files at this place", in: window))
+        fails = true
+        await app.model.reload()
+        try await app.waitUntil("the list fails again") { AccessibleElement.shows("Map Unavailable", in: window) }
+        #expect(AccessibleElement.shows("0 files at this place", in: window))
     }
 
     @Test func anEmptyCellAfterResizeFocusesTheNearestRemainingCluster() async throws {
