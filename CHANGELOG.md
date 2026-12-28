@@ -16,6 +16,8 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Fixed
 
+- Detect changed catalog page contents across empty-to-empty WAL checkpoints during native copies.
+
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
 
 ## [0.6.53] - 2026-12-26

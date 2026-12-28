@@ -84,6 +84,17 @@ works in four steps:
    with equal metadata, a non-atomic database copy can still mix pages. Header
    comparison and quick_check do not guarantee a transaction-consistent copy in
    that case.
+   The database is explicitly cloned atomically with `clonefile` when supported.
+   This captures one instant, which may be mid-checkpoint; the signature check
+   rejects it unless the metadata and headers are also equal. If atomic cloning
+   is unavailable (for example across volumes), full database and WAL fingerprints
+   are compared before and after the fallback copy. That slower path needs the
+   source to stay unchanged during both reads and the copy, and can refuse a busy
+   writer after three attempts. Read errors are retried when the signature changed;
+   unchanged permission or disk errors remain visible. Signatures stay the cheap
+   poll key. This is optimistic change detection, not a SQLite transaction lock:
+   repeated rewrites that recreate the same observations remain outside its guarantee.
+   The source is never opened by SQLite.
 4. Check the integrity of the clone before any query reads it. The result is that
    of `PRAGMA quick_check`: one connection verifies the pages, and one more per
    full-text index has it re-tokenise its content, all in parallel.
@@ -93,7 +104,8 @@ them closes or the process exits, and a clone left by a crash is removed by the
 next launch.
 
 On APFS a clone is copy-on-write and takes no extra space. If the temporary
-directory is on another volume or file system, it is a full copy. The check reads
+directory is on another volume or file system, it is a full copy with two extra
+sequential validation reads, so the following atomic-copy timing does not apply. The check reads
 the whole database: opening a 930 MB catalog to the first page takes about 0.9 s,
 nearly all of it in the check of the largest full-text index. A large library
 pays that again for each new snapshot, in the background. Electron opens the

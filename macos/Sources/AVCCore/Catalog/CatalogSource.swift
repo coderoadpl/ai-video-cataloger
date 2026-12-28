@@ -16,7 +16,7 @@ actor CatalogSource {
     private let path: String
     private let supportedVersion: Int
     private let isOptional: Bool
-    private let copyFile: PrivateClone.CopyFile
+    private let copyFile: PrivateClone.CopyFile?
     private let now: @Sendable () -> ContinuousClock.Instant
     private let queue: DispatchSerialQueue
     private let state = Mutex(Published())
@@ -27,7 +27,7 @@ actor CatalogSource {
 
     init(
         path: String, supportedVersion: Int, isOptional: Bool = false,
-        copyFile: @escaping PrivateClone.CopyFile = PrivateClone.copyOnWrite,
+        copyFile: PrivateClone.CopyFile? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         name = (path as NSString).lastPathComponent
