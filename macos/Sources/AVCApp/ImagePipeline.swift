@@ -60,6 +60,7 @@ final class ImagePipeline: Sendable {
         let continuation: CheckedContinuation<CGImage?, Never>
     }
     struct WorkHooks: Sendable {
+        var beforeCandidates: @Sendable () -> Void = {}
         var beforeActiveCheck: @Sendable () -> Void = {}
         var afterAbandon: @Sendable () -> Void = {}
         var afterJoin: @Sendable () -> Void = {}
@@ -123,11 +124,13 @@ final class ImagePipeline: Sendable {
     ) async -> CGImage? {
         let name = key as String
         let request = CancellableRequest()
-        let number = cache.begin()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 enqueue(on: volume) { [self] in
                     guard request.isActive else { continuation.resume(returning: nil); return }
+                    hooks.beforeCandidates()
+                    // Numbered here, not when queued: a later number must never stand for an older look at the files.
+                    let number = cache.begin()
                     let paths = candidates()
                     let external = paths.first { !($0 == home.root || $0.hasPrefix(home.root + "/")) }
                     let target = external.flatMap { artwork.mountPath(atPath: $0) }

@@ -36,7 +36,6 @@ final class HostedApp {
             let finder = FinderSpy()
             self.finder = finder
             model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
-            NSApplication.shared.setActivationPolicy(.accessory)
             window = Self.window(size: size, styleMask: [.titled, .resizable, .fullSizeContentView])
             opened = window
             let hosting = NSHostingController(rootView: RootView(model: model, pollingVisibility: pollingVisibility))
@@ -136,13 +135,14 @@ final class HostedApp {
     // Not being async keeps other tests from running before the button is released.
     func drag(from start: CGPoint, by distance: CGFloat, steps: Int) throws {
         let moves = (1...steps).map { (NSEvent.EventType.leftMouseDragged, distance * CGFloat($0) / CGFloat(steps)) }
-        for (type, offset) in [(.leftMouseDown, 0)] + moves + [(.leftMouseUp, distance)] {
-            window.sendEvent(try #require(NSEvent.mouseEvent(
+        let events = try ([(.leftMouseDown, 0)] + moves + [(.leftMouseUp, distance)]).map { type, offset in
+            try #require(NSEvent.mouseEvent(
                 with: type, location: CGPoint(x: start.x + offset, y: start.y), modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 eventNumber: 0, clickCount: 1, pressure: 1
-            )))
+            ))
         }
+        events.forEach(window.sendEvent)
     }
 
     static func drawnColor(atTheCenterOf window: NSWindow) throws -> NSColor {

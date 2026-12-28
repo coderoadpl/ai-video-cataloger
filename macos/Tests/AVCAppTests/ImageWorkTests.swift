@@ -78,26 +78,64 @@ struct ImageWorkTests {
 
 extension ImageWorkTests {
     @Test func cancellingOneCallerKeepsTheSharedImageForTheOther() async throws {
-        let path = home.photoProxies + "/cancel.jpg"
-        try Originals.writeImage(to: URL(fileURLWithPath: path), type: .jpeg, width: 400, height: 300)
-        let (calls, joined) = (Counter(), Counter())
+        try FileManager.default.createDirectory(atPath: home.photoThumbnails, withIntermediateDirectories: true)
+        let damaged = home.photoThumbnails + "/cancel.grid.jpg"
+        try Data("not an image".utf8).write(to: URL(fileURLWithPath: damaged))
+        try Originals.writeImage(to: URL(fileURLWithPath: home.photoProxies + "/cancel.jpg"), type: .jpeg, width: 400, height: 300)
+        let (damagedCalls, proxyCalls, joined) = (Counter(), Counter(), Counter())
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
         let pipeline = ImagePipeline(home: home, mounts: { Self.table }, decode: { path, size in
-            calls.add()
-            _ = release.wait(timeout: .now() + 60)
+            if path == damaged {
+                damagedCalls.add()
+                _ = release.wait(timeout: .now() + 60)
+            } else {
+                proxyCalls.add()
+            }
             return ImageDecoder.decode(path: path, maximumPixelSize: size)
         }, hooks: .init(afterJoin: joined.add))
         let reference = ArtworkReference.photo(fingerprint: "cancel", originalPath: "", hasThumbnail: false, hasProxy: true)
-        let first = Task { await pipeline.image(for: reference, size: .preview, maximumPixelSize: 400) }
-        try await waitUntil { calls.count == 1 }
-        let second = Task { await pipeline.image(for: reference, size: .preview, maximumPixelSize: 400) }
+        let first = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 400) }
+        try await waitUntil { damagedCalls.count == 1 }
+        let second = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 400) }
         try await waitUntil { joined.count == 1 }
         first.cancel()
         release.signal()
         #expect(await first.value == nil)
         #expect(await second.value != nil)
-        #expect(calls.count == 1)
+        #expect(damagedCalls.count == 1 && proxyCalls.count == 1)
+    }
+
+    @Test func aRequestThatWaitedInTheQueueStillOutranksAnOlderLookAtTheFiles() async throws {
+        try FileManager.default.createDirectory(atPath: home.photoThumbnails, withIntermediateDirectories: true)
+        let grid = home.photoThumbnails + "/queued.grid.jpg", proxy = home.photoProxies + "/queued.jpg"
+        try Originals.writeImage(to: URL(fileURLWithPath: proxy), type: .jpeg, width: 400, height: 200)
+        let (arrivals, decodes) = (Counter(), Counter())
+        let (enter, release) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+        defer { enter.signal(); release.signal() }
+        let firstArrival = Atomic(true)
+        let pipeline = ImagePipeline(home: home, mounts: { Self.table }, decode: { path, size in
+            let image = ImageDecoder.decode(path: path, maximumPixelSize: size)
+            if path == proxy {
+                decodes.add()
+                _ = release.wait(timeout: .now() + 60)
+            }
+            return image
+        }, hooks: .init(beforeCandidates: {
+            arrivals.add()
+            if firstArrival.exchange(false, ordering: .sequentiallyConsistent) { _ = enter.wait(timeout: .now() + 60) }
+        }))
+        let reference = ArtworkReference.photo(fingerprint: "queued", originalPath: "", hasThumbnail: false, hasProxy: true)
+        let waiting = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
+        try await waitUntil { arrivals.count == 1 }
+        let fallback = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
+        try await waitUntil { decodes.count == 1 }
+        try Originals.writeImage(to: URL(fileURLWithPath: grid), type: .jpeg, width: 300, height: 200)
+        enter.signal()
+        #expect(await waiting.value?.width == 300)
+        release.signal()
+        #expect(await fallback.value?.width == 400)
+        #expect(pipeline.cachedImage(for: reference, size: .grid, maximumPixelSize: 480)?.width == 300)
     }
 
     @Test func anImageDecodedAfterItsOnlyCallerLeftIsStillCached() async throws {
@@ -149,6 +187,7 @@ extension ImageWorkTests {
         let fw = await f.value?.width; _ = await l.value
         let c = p.cachedImage(for: ref, size: .grid, maximumPixelSize: 480)?.width
         #expect(fw == 300 && c == 300)
+        #expect(gridCalls.withLock { $0 } == 1)
     }
 
 }
