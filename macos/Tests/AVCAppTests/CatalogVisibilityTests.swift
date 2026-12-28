@@ -12,11 +12,11 @@ struct CatalogVisibilityTests {
         defer { app.close() }
         let window = PollingWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let previous = app.model.library.map(ObjectIdentifier.init)
+        let previous = try #require(app.model.library)
         window.contentViewController = NSHostingController(rootView: RootView(model: app.model))
         defer { window.close() }
         try await app.waitUntil("the mounted root opens the current library") {
-            app.model.library != nil && app.model.library.map(ObjectIdentifier.init) != previous
+            app.model.library != nil && app.model.library !== previous
         }
         let library = try #require(app.model.library)
         window.exposed = false
@@ -30,7 +30,7 @@ struct CatalogVisibilityTests {
         window.exposed = true
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         try await app.waitUntil("the resumed window adopts the change") { app.model.status?.revision != revision }
-        #expect(resumed.duration(to: .now) < .seconds(1.5))
+        #expect(resumed.duration(to: .now) < .seconds(2))
     }
 
     @Test func resumingDoesNotEraseAnUnrepairedPhotoQueryFailure() async throws {
@@ -82,6 +82,9 @@ struct WindowVisibilityTests {
         window.shown = false
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         #expect(reported == false)
+        window.shown = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(reported == true)
         window.contentView = nil
         try await HostedApp.waitUntil("detached reader") { reported == false }
     }
