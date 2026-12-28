@@ -127,6 +127,18 @@ struct PrivateCloneTests {
         #expect(log.leftovers.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func unreadableSourceKeepsItsPermissionError(logIsUnreadable: Bool) throws {
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET size = size + 1")
+        let unreadable = path + (logIsUnreadable ? "-wal" : "")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadable)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable) }
+        #expect(throws: CocoaError.self) { _ = try PrivateClone(of: path, copyFile: log.copy) }
+        #expect(log.databases.count == 1)
+        #expect(log.leftovers.isEmpty)
+    }
+
     @Test func damagedCopyIsRefusedWithoutLeftovers() throws {
         let error = #expect(throws: CatalogError.self) {
             _ = try PrivateClone(of: path) { source, destination in

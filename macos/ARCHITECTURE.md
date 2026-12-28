@@ -78,8 +78,12 @@ works in four steps:
    SQLite rebuilds it there.
 3. Record the signature again. If it differs, a commit or checkpoint may have
    fallen between the two copies, so the clone is discarded and copied again.
-   Header comparison also detects checkpoint generations on filesystems whose
-   timestamps are too coarse to distinguish two writes.
+   Header comparison also detects WAL restarts or resets that leave a changed
+   header even when timestamps are too coarse to distinguish two writes.
+   An empty WAL before and after a checkpoint can leave both headers unchanged;
+   with equal metadata, a non-atomic database copy can still mix pages. Header
+   comparison and quick_check do not guarantee a transaction-consistent copy in
+   that case.
 4. Check the integrity of the clone before any query reads it. The result is that
    of `PRAGMA quick_check`: one connection verifies the pages, and one more per
    full-text index has it re-tokenise its content, all in parallel.

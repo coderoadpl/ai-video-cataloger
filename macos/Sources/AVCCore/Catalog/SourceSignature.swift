@@ -7,7 +7,7 @@ struct SourceSignature: Equatable, Sendable {
         let size: Int64
         let modifiedSeconds: Int
         let modifiedNanoseconds: Int
-        let header: Data
+        let header: Data?
 
         init?(resolving link: String, headerSize: Int) {
             path = URL(fileURLWithPath: link).resolvingSymlinksInPath().path
@@ -17,10 +17,9 @@ struct SourceSignature: Equatable, Sendable {
             size = info.st_size
             modifiedSeconds = info.st_mtimespec.tv_sec
             modifiedNanoseconds = info.st_mtimespec.tv_nsec
-            guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return nil }
-            defer { try? handle.close() }
-            do { header = try handle.read(upToCount: headerSize) ?? Data() }
-            catch { return nil }
+            let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+            defer { try? handle?.close() }
+            header = try? handle?.read(upToCount: headerSize)
         }
     }
 
