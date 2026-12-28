@@ -2,6 +2,11 @@ import AVCCore
 import SwiftUI
 
 struct RootView: View {
+    private struct RefreshKey: Hashable {
+        let library: ObjectIdentifier?
+        let visible: Bool
+    }
+
     private struct OverviewKey: Hashable {
         let isReady: Bool
         let generation: Int
@@ -25,7 +30,9 @@ struct RootView: View {
     private static let workspace = NSWorkspace.shared.notificationCenter
     private static let typingPause = Duration.milliseconds(90)
 
+    @State private var isVisible = false
     @Bindable var model: LibraryModel
+    var pollingVisibility: Bool?
     private var text: Localization { model.text }
 
     var body: some View {
@@ -39,7 +46,11 @@ struct RootView: View {
             }
             .task(id: DetailKey(selection: model.selection, generation: model.generation)) { await model.loadDetail() }
             .task(id: TotalsKey(ids: model.picked.ids, generation: model.generation)) { await model.loadTotals() }
-            .task(id: model.library.map(ObjectIdentifier.init), priority: .utility) { await model.followChanges() }
+            .task(id: RefreshKey(library: model.library.map(ObjectIdentifier.init), visible: pollingVisibility ?? isVisible), priority: .utility) {
+                guard pollingVisibility ?? isVisible else { return }
+                await model.followChanges()
+            }
+            .background { WindowVisibilityReader(observesOcclusion: true) { isVisible = $0 } }
             .onChange(of: model.savedState) { model.saveState() }
             .background { WindowFrameKeeper(frame: model.windowFrame, onChange: model.windowMoved) }
             .environment(\.locale, text.locale)
