@@ -14,6 +14,10 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Detect SQLite checkpoint changes during native catalog copies even when file sizes and timestamps stay equal.
+
 ## [0.6.53] - 2026-12-26
 
 ### Added

@@ -71,12 +71,15 @@ results if a writer is active. The reader therefore never opens the source. It
 works in four steps:
 
 1. Resolve symbolic links for the database and for its `-wal`, and record the
-   path, inode, size and modification time of both files, or that there is no
+   path, inode, size, modification time and SQLite header bytes (100 for the
+   database, 32 for the WAL) of both files, or that there is no
    `-wal`.
 2. Copy both files into a private temporary directory. `-shm` is not copied;
    SQLite rebuilds it there.
 3. Record the signature again. If it differs, a commit or checkpoint may have
    fallen between the two copies, so the clone is discarded and copied again.
+   Header comparison also detects checkpoint generations on filesystems whose
+   timestamps are too coarse to distinguish two writes.
 4. Check the integrity of the clone before any query reads it. The result is that
    of `PRAGMA quick_check`: one connection verifies the pages, and one more per
    full-text index has it re-tokenise its content, all in parallel.
