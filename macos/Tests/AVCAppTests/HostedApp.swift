@@ -36,7 +36,6 @@ final class HostedApp {
             let finder = FinderSpy()
             self.finder = finder
             model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
-            NSApplication.shared.setActivationPolicy(.accessory)
             window = Self.window(size: size, styleMask: [.titled, .resizable, .fullSizeContentView])
             opened = window
             let hosting = NSHostingController(rootView: RootView(model: model, pollingVisibility: pollingVisibility))

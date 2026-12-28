@@ -11,7 +11,8 @@ final class ApplicationTestLease {
     private var released = false
 
     static func acquire() async -> ApplicationTestLease {
-        await withCheckedContinuation { continuation in
+        NSApplication.shared.setActivationPolicy(.accessory)
+        return await withCheckedContinuation { continuation in
             if held {
                 waiting.append(continuation)
             } else {
@@ -37,18 +38,24 @@ struct ApplicationTestLeaseTests {
     @Test func suspendedOwnersExcludeOtherSuitesAndReleaseIsIdempotent() async throws {
         let first = await ApplicationTestLease.acquire()
         defer { first.release() }
-        var entered = false
-        let next = Task {
-            let second = await ApplicationTestLease.acquire()
-            entered = true
-            second.release()
+        var (entered, owners, mostOwners) = (0, 0, 0)
+        let next = (0..<2).map { _ in
+            Task {
+                let lease = await ApplicationTestLease.acquire()
+                defer { lease.release() }
+                entered += 1
+                owners += 1
+                mostOwners = max(mostOwners, owners)
+                try await Task.sleep(for: .milliseconds(50))
+                owners -= 1
+            }
         }
         try await Task.sleep(for: .milliseconds(50))
-        #expect(!entered)
+        #expect(entered == 0)
         first.release()
         first.release()
-        await next.value
-        #expect(entered)
+        for task in next { try await task.value }
+        #expect(entered == 2 && mostOwners == 1)
     }
 
     @Test func closedWindowsLeaveTheDispatchThreadsFree() async throws {
