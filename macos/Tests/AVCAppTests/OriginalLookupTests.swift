@@ -30,7 +30,7 @@ private final class SlowDisk: Sendable {
     private func exists(_ path: String) -> Bool {
         let isMain = Thread.isMainThread
         state.withLock { $0 = ($0.checks + 1, $0.onMain + (isMain ? 1 : 0)) }
-        if path.hasSuffix(slowFile), !isMain { _ = release.wait(timeout: .now() + 10) }
+        if path.hasSuffix(slowFile), !isMain { _ = release.wait(timeout: .now() + 60) }
         return true
     }
 }
@@ -45,11 +45,7 @@ struct OriginalLookupTests {
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !condition() {
-            try #require(ContinuousClock.now < deadline)
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await HostedApp.waitUntil("the original check reaches the expected state", condition)
     }
 
     @Test func nothingChangesOnScreenWhileACheckIsYoung() async throws {
@@ -182,7 +178,10 @@ struct OriginalLookupTests {
             defer { window.close() }
             try await app.waitUntil("the \(name) says it is checking") { AccessibleElement.shows("Checking the file…", in: window) }
             try await app.snapshot("\(name)-checking", of: window)
-            disk.wakeUp()
+            model.volumesChanged()
+            try await app.waitUntil("the \(name) checks again after a drive change") { disk.checks >= OriginalLookup.checksPerVolume }
+            // Any drive that comes or goes on this computer also starts another check.
+            disk.wakeUp(checks: 50)
             try await app.waitUntil("the \(name) is done checking") { !AccessibleElement.shows("Checking the file…", in: window) }
             #expect(disk.checks > 0 && disk.checksOnTheMainThread == 0, "\(name)")
         }

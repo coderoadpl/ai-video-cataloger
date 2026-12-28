@@ -113,6 +113,8 @@ struct LibraryWindowTests {
 
     @Test(arguments: Absence.allCases)
     private func aMissingThumbnailIsLookedForOnlyWhileItsWindowIsVisible(absence: Absence) async throws {
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
         let scratch = try ScratchDirectory()
         defer { withExtendedLifetime(scratch) {} }
         let home = CatalogHome(homeDirectory: scratch.url.path)
@@ -171,6 +173,8 @@ struct LibraryWindowTests {
     }
 
     @Test func aViewThatReturnsToItsWindowRefreshesOnce() async throws {
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
         let refreshes = Atomic(0)
         let window = HostedApp.host(
             RepeatWhileWindowIsVisible(pause: .seconds(60)) { refreshes.add(1, ordering: .relaxed) }, width: 300, height: 200

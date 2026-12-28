@@ -12,6 +12,7 @@ struct CatalogVisibilityTests {
         defer { app.close() }
         let window = PollingWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
         let previous = try #require(app.model.library)
         window.contentViewController = NSHostingController(rootView: RootView(model: app.model))
         defer { window.close() }
@@ -57,9 +58,11 @@ struct CatalogVisibilityTests {
 struct WindowVisibilityTests {
 
     @Test func windowNotificationsReportOcclusionMinimizationAndClosure() async throws {
-        _ = NSApplication.shared
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
         let window = PollingWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
         let reader = WindowVisibilityReader.ReaderView()
         reader.observesOcclusion = true
         var reported: Bool?
