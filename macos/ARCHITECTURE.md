@@ -413,3 +413,5 @@ on them:
 When a TypeScript change alters the schema or a query, re-export both and fix the
 Swift side in the same change. CI does not enforce this yet; a macOS job that
 runs `swift test` and compares a fresh export is the first follow-up.
+
+The native window polls for catalog changes only while visible and not fully occluded. Hiding or minimizing cancels the polling task; becoming visible checks immediately before resuming the interval.

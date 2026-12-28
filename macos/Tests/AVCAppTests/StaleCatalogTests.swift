@@ -106,7 +106,6 @@ struct FollowedLibraryTests {
         try changeCatalog()
         await library.refresh()
         let loop = Task { await model.followChanges() }
-        await Task.yield()
         loop.cancel()
         await loop.value
         #expect(library.status.revision == revision)
@@ -120,7 +119,7 @@ struct FollowedLibraryTests {
         await model.open()
         let generation = model.generation
         try changeCatalog()
-        await library.refresh()
+        await library.refresh(immediately: true)
         await loop.value
         #expect(library.status.revision != model.status?.revision)
         #expect(model.generation == generation)
