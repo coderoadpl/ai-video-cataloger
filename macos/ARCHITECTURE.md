@@ -413,3 +413,5 @@ on them:
 When a TypeScript change alters the schema or a query, re-export both and fix the
 Swift side in the same change. CI does not enforce this yet; a macOS job that
 runs `swift test` and compares a fresh export is the first follow-up.
+
+Concurrent image requests share decoding only when their candidate file stamps and requested size agree. Cancelling one caller leaves work needed by other callers alive. Candidate checks for originals and crops, and external image decoding, run in bounded queues per mounted volume; local thumbnail resolution stays separate. Person cards clear a removed cover but keep their previous image during a temporary read failure.

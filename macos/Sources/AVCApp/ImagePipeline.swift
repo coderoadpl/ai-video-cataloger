@@ -49,8 +49,17 @@ final class ImagePipeline: Sendable {
     private let decode: Decode
     private let cache = Cache()
     private let localQueue = OperationQueue.userInitiated(concurrency: max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
-    // A stalled network share may block its decoders; local thumbnails must not wait behind them.
-    private let remoteQueue = OperationQueue.userInitiated(concurrency: 3)
+    private struct FlightKey: Hashable {
+        let name: String
+        let maximumPixelSize: Int
+        let stamps: [FileStamp]
+    }
+    private struct Waiter {
+        let request: CancellableRequest
+        let continuation: CheckedContinuation<CGImage?, Never>
+    }
+    private let flights = Mutex<[FlightKey: [Waiter]]>([:])
+    private let volumeQueues = Mutex<[String: OperationQueue]>([:])
 
     init(
         home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits(),
@@ -73,19 +82,31 @@ final class ImagePipeline: Sendable {
     func image(for reference: ArtworkReference, size: ArtworkSize, maximumPixelSize: Int) async -> CGImage? {
         await load(
             key: Self.key(reference, size, maximumPixelSize), maximumPixelSize: maximumPixelSize,
+            resolvingOn: size == .original ? artwork.mountPath(of: reference) : nil,
             isCacheable: { size != .original || $0 == reference.originalPath },
             candidates: { [artwork] in artwork.candidates(for: reference, size: size) }
         )
     }
 
     func crop(at path: String, maximumPixelSize: Int) async -> CGImage? {
-        await load(key: path as NSString, maximumPixelSize: maximumPixelSize) { [artwork] in
+        await load(key: path as NSString, maximumPixelSize: maximumPixelSize, resolvingOn: artwork.mountPath(atPath: path)) { [artwork] in
             artwork.cropPath(path).map { [$0] } ?? []
         }
     }
 
+    private func enqueue(on volume: String?, _ action: @escaping @Sendable () -> Void) {
+        guard let volume else { localQueue.addOperation(action); return }
+        volumeQueues.withLock { queues in
+            if queues[volume] == nil {
+                queues = queues.filter { $0.value.operationCount > 0 }
+                queues[volume] = .userInitiated(concurrency: 3)
+            }
+            queues[volume]?.addOperation(action)
+        }
+    }
+
     private func load(
-        key: NSString, maximumPixelSize: Int,
+        key: NSString, maximumPixelSize: Int, resolvingOn volume: String? = nil,
         isCacheable: @escaping @Sendable (_ path: String) -> Bool = { _ in true },
         candidates: @escaping @Sendable () -> [String]
     ) async -> CGImage? {
@@ -94,20 +115,31 @@ final class ImagePipeline: Sendable {
         let number = cache.begin()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                localQueue.addOperation { [self] in
-                    let paths = request.isActive ? candidates() : []
+                enqueue(on: volume) { [self] in
+                    guard request.isActive else { continuation.resume(returning: nil); return }
+                    let paths = candidates()
+                    let external = paths.first { !($0 == home.root || $0.hasPrefix(home.root + "/")) }
+                    let target = external.flatMap { artwork.mountPath(atPath: $0) }
                     let refresh: @Sendable () -> Void = { [self] in
-                        let image = request.isActive
-                            ? refreshedImage(name, request: number, from: paths, maximumPixelSize, isCacheable, while: { request.isActive })
-                            : nil
-                        continuation.resume(returning: image)
+                        guard request.isActive else { continuation.resume(returning: nil); return }
+                        let key = FlightKey(name: name, maximumPixelSize: maximumPixelSize, stamps: paths.map(FileStamp.init(path:)))
+                        let first = flights.withLock { flights in
+                            let first = flights[key] == nil
+                            flights[key, default: []].append(Waiter(request: request, continuation: continuation))
+                            return first
+                        }
+                        guard first else { return }
+                        let image = refreshedImage(name, request: number, from: paths, maximumPixelSize, isCacheable, while: {
+                            flights.withLock { $0[key]?.contains { $0.request.isActive } ?? false }
+                        })
+                        let waiters = flights.withLock { $0.removeValue(forKey: key) ?? [] }
+                        for waiter in waiters { waiter.continuation.resume(returning: waiter.request.isActive ? image : nil) }
                     }
-                    if paths.allSatisfy({ $0.hasPrefix(home.root) }) { refresh() } else { remoteQueue.addOperation(refresh) }
+                    // Candidate resolution can probe original files, so it too belongs to that volume's queue.
+                    if target == volume { refresh() } else { enqueue(on: target, refresh) }
                 }
             }
-        } onCancel: {
-            request.cancel()
-        }
+        } onCancel: { request.cancel() }
     }
 
     private func refreshedImage(
