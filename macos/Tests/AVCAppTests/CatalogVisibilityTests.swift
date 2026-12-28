@@ -12,9 +12,12 @@ struct CatalogVisibilityTests {
         defer { app.close() }
         let window = PollingWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        let previous = app.model.library.map(ObjectIdentifier.init)
         window.contentViewController = NSHostingController(rootView: RootView(model: app.model))
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(200))
+        try await app.waitUntil("the mounted root opens the current library") {
+            app.model.library != nil && app.model.library.map(ObjectIdentifier.init) != previous
+        }
         let library = try #require(app.model.library)
         window.exposed = false
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
