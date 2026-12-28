@@ -9,16 +9,27 @@ struct ClusterListView: View {
     let library: CatalogLibrary
     let cluster: MapCluster
     let close: () -> Void
+    var loadFiles: ((MapBounds) async throws -> [MapFile])?
     @State private var files: [MapFile] = []
+    @State private var failure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.text("\(cluster.count) files at this place")).font(.headline).padding(12)
+            Text(model.text("\(files.count) files at this place")).font(.headline).padding(12)
             Divider()
             List(files, selection: $model.selection) { file in
                 row(file)
             }
             .listStyle(.inset)
+            .overlay {
+                if let failure {
+                    ContentUnavailableView {
+                        Label(model.text("Map Unavailable"), systemImage: "exclamationmark.triangle")
+                    } description: { Text(failure) } actions: {
+                        Button(model.text("Try Again")) { Task { await model.reload() } }
+                    }
+                }
+            }
             .contextMenu(forSelectionType: MediaID.self) { _ in } primaryAction: { ids in
                 guard let id = ids.first else { return }
                 model.selection = id
@@ -26,11 +37,15 @@ struct ClusterListView: View {
                 model.isPreviewing = true
             }
         }
-        .frame(width: 340, height: 60 + Self.rowHeight * Double(min(cluster.count, Self.visibleRows)))
+        .frame(width: 340, height: 60 + Self.rowHeight * Double(min(max(files.count, failure == nil ? 1 : Self.visibleRows), Self.visibleRows)))
         .task(id: model.generation) {
             do {
-                files = try await library.mapFiles(in: cluster.bounds)
+                let loaded = try await (loadFiles ?? library.mapFiles)(cluster.bounds)
+                guard !Task.isCancelled else { return }
+                (files, failure) = (loaded, nil)
             } catch {
+                guard !Task.isCancelled else { return }
+                (files, failure) = ([], model.text.description(of: error))
                 model.report(error)
             }
             model.updateNotices(from: library)

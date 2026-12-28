@@ -99,6 +99,30 @@ struct ImagePipelineTests {
         await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480)?.width
     }
 
+    @Test func aSlowFallbackNeverOverwritesANewerPreferredThumbnail() async throws {
+        let reference = try photo("ordered")
+        let started = Atomic(false)
+        let release = DispatchSemaphore(value: 0)
+        let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
+        let pipeline = ImagePipeline(home: home, mounts: { table }, decode: { path, size in
+            let decoded = ImageDecoder.decode(path: path, maximumPixelSize: size)
+            if path.hasSuffix("ordered.jpg"), !started.exchange(true, ordering: .relaxed) {
+                _ = release.wait(timeout: .now() + 10)
+            }
+            return decoded
+        })
+        let older = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
+        defer { release.signal() }
+        for _ in 0..<500 where !started.load(ordering: .relaxed) { try await Task.sleep(for: .milliseconds(10)) }
+        let didStart = started.load(ordering: .relaxed)
+        #expect(didStart)
+        try writeThumbnail("ordered", width: 400)
+        #expect(await gridWidth(reference, in: pipeline) == 400)
+        release.signal()
+        _ = await older.value
+        #expect(pipeline.cachedImage(for: reference, size: .grid, maximumPixelSize: 480)?.width == 400)
+    }
+
     @Test func aRegeneratedThumbnailReplacesTheCachedOne() async throws {
         let reference = try photo("regenerated", proxy: false)
         let pipeline = pipeline()

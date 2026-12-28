@@ -65,7 +65,17 @@ struct MapBrowserView: View {
             .overlay { if let failure { unavailable(failure) } }
     }
 
-    private var focusedPoint: MapCluster.ID? { focusedPlace.map(snapshotViewport.cell(containing:)) }
+    private var focusedPoint: MapCluster.ID? {
+        Self.focusedCluster(near: focusedPlace, in: snapshotViewport, clusters: viewport.visible(snapshot?.clusters ?? []))?.id
+    }
+
+    static func focusedCluster(near place: WorldPoint?, in viewport: MapViewport, clusters: [MapCluster]) -> MapCluster? {
+        guard let place else { return nil }
+        let cell = viewport.cell(containing: place)
+        return clusters.first { $0.id == cell } ?? clusters.min {
+            hypot($0.center.x - place.x, $0.center.y - place.y) < hypot($1.center.x - place.x, $1.center.y - place.y)
+        }
+    }
 
     private func load() async {
         do {

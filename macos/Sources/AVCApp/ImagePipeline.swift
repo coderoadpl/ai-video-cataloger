@@ -24,6 +24,30 @@ final class ImagePipeline: Sendable {
 
     private final class Cache: @unchecked Sendable {
         let entries = NSCache<NSString, Entry>()
+        struct State {
+            var next: UInt64 = 0
+            var requests: [String: UInt64] = [:]
+        }
+        let state = Mutex(State())
+
+        func begin(_ name: String) -> UInt64 {
+            state.withLock {
+                $0.next += 1
+                $0.requests[name] = $0.next
+                return $0.next
+            }
+        }
+
+        func finish(_ name: String, _ request: UInt64) {
+            state.withLock { if $0.requests[name] == request { $0.requests[name] = nil } }
+        }
+
+        func store(_ entry: Entry, name: String, request: UInt64) {
+            state.withLock {
+                guard $0.requests[name] == request else { return }
+                entries.setObject(entry, forKey: name as NSString, cost: entry.image.bytesPerRow * entry.image.height)
+            }
+        }
     }
 
     struct Limits {
@@ -80,13 +104,15 @@ final class ImagePipeline: Sendable {
     ) async -> CGImage? {
         let name = key as String
         let request = CancellableRequest()
+        let number = cache.begin(name)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 localQueue.addOperation { [self] in
                     let paths = request.isActive ? candidates() : []
                     let refresh: @Sendable () -> Void = { [self] in
+                        defer { cache.finish(name, number) }
                         let image = request.isActive
-                            ? refreshedImage(name, from: paths, maximumPixelSize, isCacheable, while: { request.isActive })
+                            ? refreshedImage(name, request: number, from: paths, maximumPixelSize, isCacheable, while: { request.isActive })
                             : nil
                         continuation.resume(returning: image)
                     }
@@ -99,7 +125,7 @@ final class ImagePipeline: Sendable {
     }
 
     private func refreshedImage(
-        _ name: String, from paths: [String], _ maximumPixelSize: Int,
+        _ name: String, request: UInt64, from paths: [String], _ maximumPixelSize: Int,
         _ isCacheable: (_ path: String) -> Bool, while isActive: () -> Bool
     ) -> CGImage? {
         let cached = cache.entries.object(forKey: name as NSString)
@@ -110,8 +136,8 @@ final class ImagePipeline: Sendable {
             tried.append(stamp)
             guard stamp.exists, let image = decode(path, maximumPixelSize) else { continue }
             guard isCacheable(path) else { return cached?.image ?? image }
-            guard FileStamp(path: path) == stamp else { return image }
-            cache.entries.setObject(Entry(image: image, tried: tried), forKey: name as NSString, cost: image.bytesPerRow * image.height)
+            guard zip(paths, tried).allSatisfy({ FileStamp(path: $0) == $1 }) else { return image }
+            cache.store(Entry(image: image, tried: tried), name: name, request: request)
             return image
         }
         return cached?.image
