@@ -213,6 +213,7 @@ extension ImageWorkTests {
             abandoned.withLock { $0 = true }
             _ = finish.wait(timeout: .now() + 60)
         }))
+        defer { joined.signal(); finish.signal() }
         let first = Task { await pipeline.crop(at: path, maximumPixelSize: 200) }
         try await waitUntil { waiting.withLock({ $0 }) }
         first.cancel()

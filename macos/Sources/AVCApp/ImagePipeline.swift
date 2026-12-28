@@ -129,7 +129,7 @@ final class ImagePipeline: Sendable {
                 enqueue(on: volume) { [self] in
                     guard request.isActive else { continuation.resume(returning: nil); return }
                     hooks.beforeCandidates()
-                    // Numbered here, not when queued: a later number must never stand for an older look at the files.
+                    // Numbered here, not when queued, so that waiting in the queue does not make a new look at the files count as old.
                     let number = cache.begin()
                     let paths = candidates()
                     let external = paths.first { !($0 == home.root || $0.hasPrefix(home.root + "/")) }
