@@ -178,7 +178,11 @@ struct OriginalLookupTests {
             defer { window.close() }
             try await app.waitUntil("the \(name) says it is checking") { AccessibleElement.shows("Checking the file…", in: window) }
             try await app.snapshot("\(name)-checking", of: window)
-            disk.wakeUp()
+            let checks = disk.checks
+            model.volumesChanged()
+            try await app.waitUntil("the \(name) checks again after a drive change") { disk.checks > checks }
+            // Any drive that comes or goes on this computer also starts another check.
+            disk.wakeUp(checks: 50)
             try await app.waitUntil("the \(name) is done checking") { !AccessibleElement.shows("Checking the file…", in: window) }
             #expect(disk.checks > 0 && disk.checksOnTheMainThread == 0, "\(name)")
         }
