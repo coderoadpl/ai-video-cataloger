@@ -14,39 +14,48 @@ final class HostedApp {
     let window: NSWindow
     let finder: FinderSpy
     private let homeDirectory: URL
+    private let applicationLease: ApplicationTestLease
 
     init(
         size: CGSize = CGSize(width: 1440, height: 900), realOriginals: Int = 0, language: String = "en", store: SavedStateStore? = nil,
         prepare: (CatalogHome) throws -> Void = { _ in }
     ) async throws {
-        homeDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-app-\(UUID().uuidString)")
-        let home = CatalogHome(homeDirectory: homeDirectory.path)
-        try SyntheticCatalog.create(in: home, profile: .small)
-        if realOriginals > 0 {
-            try await Originals.create(for: home, in: homeDirectory.appendingPathComponent("originals"), files: realOriginals)
+        let lease = await ApplicationTestLease.acquire()
+        applicationLease = lease
+        do {
+            homeDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-app-\(UUID().uuidString)")
+            let home = CatalogHome(homeDirectory: homeDirectory.path)
+            try SyntheticCatalog.create(in: home, profile: .small)
+            if realOriginals > 0 {
+                try await Originals.create(for: home, in: homeDirectory.appendingPathComponent("originals"), files: realOriginals)
+            }
+            _ = try await SyntheticArtwork.create(in: home, files: 60)
+            try prepare(home)
+            let finder = FinderSpy()
+            self.finder = finder
+            model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
+            NSApplication.shared.setActivationPolicy(.accessory)
+            window = NSWindow(
+                contentRect: CGRect(origin: .zero, size: size),
+                styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let hosting = NSHostingController(rootView: RootView(model: model))
+            hosting.sizingOptions = []
+            window.contentViewController = hosting
+            window.setContentSize(size)
+            window.orderBack(nil)
+            try await waitUntil("the first page and facets load") { !self.model.items.isEmpty && self.model.facets != nil }
+            try await waitUntil("the grid takes the keyboard") { self.window.firstResponder !== self.window }
+        } catch {
+            lease.release()
+            throw error
         }
-        _ = try await SyntheticArtwork.create(in: home, files: 60)
-        try prepare(home)
-        let finder = FinderSpy()
-        self.finder = finder
-        model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
-        NSApplication.shared.setActivationPolicy(.accessory)
-        window = NSWindow(
-            contentRect: CGRect(origin: .zero, size: size),
-            styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        let hosting = NSHostingController(rootView: RootView(model: model))
-        hosting.sizingOptions = []
-        window.contentViewController = hosting
-        window.setContentSize(size)
-        window.orderBack(nil)
-        try await waitUntil("the first page and facets load") { !self.model.items.isEmpty && self.model.facets != nil }
-        try await waitUntil("the grid takes the keyboard") { self.window.firstResponder !== self.window }
     }
 
     func close() {
         window.close()
+        applicationLease.release()
         try? FileManager.default.removeItem(at: homeDirectory)
     }
 
