@@ -7,6 +7,8 @@ import Testing
 @MainActor
 struct PersonCoverTests {
     @Test func removedCoverClearsTheFaceButAnUnreadableCoverKeepsIt() async throws {
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
         let scratch = try ScratchDirectory()
         let path = scratch.file("face.jpg")
         try Originals.writeImage(to: path, type: .jpeg, width: 200, height: 200)
