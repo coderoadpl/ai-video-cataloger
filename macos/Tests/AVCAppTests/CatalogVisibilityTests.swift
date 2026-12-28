@@ -10,18 +10,18 @@ struct CatalogVisibilityTests {
     @Test func invisibleCatalogPollingPausesAndResumesImmediately() async throws {
         let app = try await HostedApp(pollingVisibility: false)
         defer { app.close() }
-        let library = try #require(app.model.library)
         let window = PollingWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 700), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: RootView(model: app.model))
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(200))
+        let library = try #require(app.model.library)
         window.exposed = false
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         try await Task.sleep(for: .milliseconds(100))
         let revision = library.status.revision
         try Originals.execute([(app.model.home.catalogDatabase, "UPDATE files SET size = size + 1")])
-        try await Task.sleep(for: .seconds(3))
+        try await Task.sleep(for: .seconds(7))
         #expect(library.status.revision == revision)
         let resumed = ContinuousClock.now
         window.exposed = true
