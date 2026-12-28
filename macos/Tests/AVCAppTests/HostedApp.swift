@@ -22,8 +22,10 @@ final class HostedApp {
     ) async throws {
         let lease = await ApplicationTestLease.acquire()
         applicationLease = lease
+        var opened: NSWindow?
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-app-\(UUID().uuidString)")
         do {
-            homeDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("avc-app-\(UUID().uuidString)")
+            homeDirectory = directory
             let home = CatalogHome(homeDirectory: homeDirectory.path)
             try SyntheticCatalog.create(in: home, profile: .small)
             if realOriginals > 0 {
@@ -36,6 +38,7 @@ final class HostedApp {
             model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
             NSApplication.shared.setActivationPolicy(.accessory)
             window = Self.window(size: size, styleMask: [.titled, .resizable, .fullSizeContentView])
+            opened = window
             let hosting = NSHostingController(rootView: RootView(model: model, pollingVisibility: pollingVisibility))
             hosting.sizingOptions = []
             window.contentViewController = hosting
@@ -44,6 +47,8 @@ final class HostedApp {
             try await waitUntil("the first page and facets load") { !self.model.items.isEmpty && self.model.facets != nil }
             try await waitUntil("the grid takes the keyboard") { self.window.firstResponder !== self.window }
         } catch {
+            opened?.close()
+            try? FileManager.default.removeItem(at: directory)
             lease.release()
             throw error
         }
