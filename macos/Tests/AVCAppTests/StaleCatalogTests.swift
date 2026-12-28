@@ -102,16 +102,15 @@ struct FollowedLibraryTests {
     }
 
     @Test func aCancelledLoopNeitherRefreshesNorReports() async throws {
+        let loop = Task { await model.followChanges() }
+        try await Task.sleep(for: .milliseconds(100))
         let (revision, generation) = (library.status.revision, model.generation)
         try changeCatalog()
-        await library.refresh()
-        let loop = Task { await model.followChanges() }
-        await Task.yield()
         loop.cancel()
         await loop.value
         #expect(library.status.revision == revision)
         #expect(model.status?.revision == revision && model.generation == generation)
-        #expect(await library.refresh().revision != revision)
+        #expect(await library.refresh(immediately: true).revision != revision)
     }
 
     @Test func aReplacedLibraryNoLongerReports() async throws {
@@ -120,7 +119,7 @@ struct FollowedLibraryTests {
         await model.open()
         let generation = model.generation
         try changeCatalog()
-        await library.refresh()
+        await library.refresh(immediately: true)
         await loop.value
         #expect(library.status.revision != model.status?.revision)
         #expect(model.generation == generation)

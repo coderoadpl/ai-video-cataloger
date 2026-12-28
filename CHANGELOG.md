@@ -17,6 +17,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 ### Fixed
 
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
+- Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.
 
 ## [0.6.53] - 2026-12-26
 

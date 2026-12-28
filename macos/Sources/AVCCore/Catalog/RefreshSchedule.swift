@@ -8,9 +8,10 @@ struct RefreshSchedule {
     private var refusedSignature: SourceSignature?
     private var damagedSignature: SourceSignature?
 
-    mutating func isDue(_ signature: SourceSignature?, now: ContinuousClock.Instant) -> Bool {
+    mutating func isDue(_ signature: SourceSignature?, now: ContinuousClock.Instant, bypassDebounce: Bool = false) -> Bool {
         if let refusedSignature, refusedSignature == signature { return false }
         if let retry { return now >= retry.at }
+        if bypassDebounce { pending = nil; return true }
         guard let pending else {
             pending = (signature, now)
             return false

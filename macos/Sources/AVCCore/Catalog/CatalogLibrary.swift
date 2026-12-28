@@ -36,10 +36,10 @@ public final class CatalogLibrary: Sendable {
     }
 
     @discardableResult
-    public func refresh(immediately: Bool = false) async -> CatalogStatus {
+    public func refresh(immediately: Bool = false, bypassDebounce: Bool = false) async -> CatalogStatus {
         if immediately { photoSource.forgetQueryFailures() }
-        async let videos: Void = videoSource.refresh(immediately: immediately)
-        async let photos: Void = photoSource.refresh(immediately: immediately)
+        async let videos: Void = videoSource.refresh(immediately: immediately, bypassDebounce: bypassDebounce)
+        async let photos: Void = photoSource.refresh(immediately: immediately, bypassDebounce: bypassDebounce)
         _ = await (videos, photos)
         return status
     }
