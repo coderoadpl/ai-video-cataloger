@@ -132,6 +132,26 @@ struct PrivateCloneTests {
         #expect(try SQLiteReader(path: clone.database).first("SELECT value FROM markers LIMIT 1") { $0.string(0) } == String(format: "%04000d", 2))
     }
 
+    @Test func atomicCloneRemainsAvailableDuringSteadyWritesToALargeDatabase() throws {
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; CREATE TABLE padding (value BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n LIMIT 65000) INSERT INTO padding SELECT zeroblob(4000) FROM n; PRAGMA wal_checkpoint(TRUNCATE)")
+        let stopped = Mutex(false)
+        let errors = Mutex<[String]>([])
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            defer { done.signal() }
+            while !stopped.withLock({ $0 }) {
+                do { try writer.execute("UPDATE files SET size = size + 1") }
+                catch { errors.withLock { $0.append(String(describing: error)) }; return }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+        defer { stopped.withLock { $0 = true }; done.wait() }
+        let clone = try PrivateClone(of: path)
+        #expect(try visibleFiles(clone) > 0)
+        #expect(errors.withLock { $0.isEmpty })
+    }
+
     @Test func logRemovedDuringTheCopyIsRetried() throws {
         try Data().write(to: URL(fileURLWithPath: path + "-wal"))
         let clone = try PrivateClone(of: path) { source, destination in
