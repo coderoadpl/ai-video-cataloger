@@ -60,7 +60,6 @@ struct WindowVisibilityTests {
     @Test func windowNotificationsReportOcclusionMinimizationAndClosure() async throws {
         let lease = await ApplicationTestLease.acquire()
         defer { lease.release() }
-        _ = NSApplication.shared
         let window = PollingWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.animationBehavior = .none
