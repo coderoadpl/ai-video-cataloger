@@ -84,6 +84,12 @@ works in four steps:
    with equal metadata, a non-atomic database copy can still mix pages. Header
    comparison and quick_check do not guarantee a transaction-consistent copy in
    that case.
+   Full database and WAL content fingerprints are also compared before and after copying.
+   This detects an empty-to-empty WAL checkpoint that changes pages while leaving
+   metadata and headers unchanged. It adds two sequential reads of the source;
+   signatures still serve as the cheap poll key. This is optimistic change detection,
+   not a SQLite transaction lock: repeated concurrent rewrites that recreate the same
+   observations are outside that guarantee. The source is never opened by SQLite.
 4. Check the integrity of the clone before any query reads it. The result is that
    of `PRAGMA quick_check`: one connection verifies the pages, and one more per
    full-text index has it re-tokenise its content, all in parallel.

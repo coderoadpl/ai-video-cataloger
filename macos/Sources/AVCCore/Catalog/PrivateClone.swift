@@ -1,4 +1,5 @@
 import Foundation
+import CommonCrypto
 import SQLite3
 
 final class PrivateClone: Sendable {
@@ -28,13 +29,34 @@ final class PrivateClone: Sendable {
             try Task.checkCancellation()
             if attempt > 1 { Thread.sleep(forTimeInterval: retryDelay) }
             guard let before = SourceSignature(path: path) else { continue }
+            let content = try fileContents(of: before)
             let directory = try CloneDirectory()
             let copy = Result { try copyFiles(of: before, to: directory.url.appendingPathComponent(name).path, copyFile) }
             guard SourceSignature(path: path) == before else { continue }
+            guard try fileContents(of: before) == content else { continue }
             try copy.get()
             return (before, directory)
         }
         throw CatalogError.sourceKeepsChanging(database: name)
+    }
+
+    private static func fileContents(of source: SourceSignature) throws -> [[UInt8]] {
+        try [source.databasePath, source.logPath].compactMap { $0 }.map { path in
+            let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+            defer { try? handle.close() }
+            var context = CC_SHA256_CTX()
+            CC_SHA256_Init(&context)
+            while try autoreleasepool(invoking: {
+                guard let data = try handle.read(upToCount: readAheadChunk), !data.isEmpty else { return false }
+                _ = data.withUnsafeBytes { CC_SHA256_Update(&context, $0.baseAddress, CC_LONG($0.count)) }
+                return true
+            }) {
+                try Task.checkCancellation()
+            }
+            var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+            CC_SHA256_Final(&digest, &context)
+            return digest
+        }
     }
 
     private static func copyFiles(of source: SourceSignature, to database: String, _ copyFile: CopyFile) throws {

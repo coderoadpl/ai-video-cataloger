@@ -95,6 +95,43 @@ struct PrivateCloneTests {
         #expect(try SQLiteReader(path: clone.database).query("PRAGMA quick_check") { $0.string(0) } == ["ok"])
     }
 
+    @Test func emptyWalCheckpointWithUnchangedHeaderAndMetadataIsRetried() throws {
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; CREATE TABLE markers (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO markers VALUES (1, printf('%04000d', 1)), (2, printf('%04000d', 1)); PRAGMA wal_checkpoint(TRUNCATE)")
+        let coarse = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: coarse], ofItemAtPath: path)
+        try FileManager.default.setAttributes([.modificationDate: coarse], ofItemAtPath: path + "-wal")
+        let old = try Data(contentsOf: URL(fileURLWithPath: path))
+        let before = try #require(SourceSignature(path: path))
+        let date = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+        let logDate = try FileManager.default.attributesOfItem(atPath: path + "-wal")[.modificationDate] as? Date
+        let clone = try PrivateClone(of: path) { source, destination in
+            try log.copy(source, destination)
+            guard log.databases.count == 1, !destination.hasSuffix("-wal") else { return }
+            try writer.execute("UPDATE markers SET value = printf('%04000d', 2); PRAGMA wal_checkpoint(TRUNCATE)")
+            let after = try Data(contentsOf: URL(fileURLWithPath: path))
+            #expect(old.prefix(100) == after.prefix(100))
+            if let date { try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: path) }
+            if let logDate { try FileManager.default.setAttributes([.modificationDate: logDate], ofItemAtPath: path + "-wal") }
+            #expect(SourceSignature(path: path) == before)
+            // A non-atomic copier has old pages before the checkpoint and new pages after it.
+            var mixed = old
+            let pageSize = 4096
+            let changed = stride(from: pageSize, to: old.count, by: pageSize).filter {
+                old[$0..<min($0 + pageSize, old.count)] != after[$0..<min($0 + pageSize, after.count)]
+            }
+            #expect(changed.count >= 2)
+            if let page = changed.last {
+                let end = min(page + pageSize, mixed.count)
+                mixed.replaceSubrange(page..<end, with: after[page..<end])
+            }
+            try mixed.write(to: URL(fileURLWithPath: destination))
+        }
+        #expect(log.databases.count == 2)
+        #expect(try SQLiteReader(path: clone.database).count("SELECT COUNT(DISTINCT value) FROM markers") == 1)
+        #expect(try SQLiteReader(path: clone.database).first("SELECT value FROM markers LIMIT 1") { $0.string(0) } == String(format: "%04000d", 2))
+    }
+
     @Test func logRemovedDuringTheCopyIsRetried() throws {
         try Data().write(to: URL(fileURLWithPath: path + "-wal"))
         let clone = try PrivateClone(of: path) { source, destination in
@@ -135,7 +172,7 @@ struct PrivateCloneTests {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadable)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable) }
         #expect(throws: CocoaError.self) { _ = try PrivateClone(of: path, copyFile: log.copy) }
-        #expect(log.databases.count == 1)
+        #expect(log.databases.isEmpty)
         #expect(log.leftovers.isEmpty)
     }
 
