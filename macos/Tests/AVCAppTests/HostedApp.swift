@@ -18,7 +18,7 @@ final class HostedApp {
 
     init(
         size: CGSize = CGSize(width: 1440, height: 900), realOriginals: Int = 0, language: String = "en", store: SavedStateStore? = nil,
-        prepare: (CatalogHome) throws -> Void = { _ in }
+        pollingVisibility: Bool? = true, prepare: (CatalogHome) throws -> Void = { _ in }
     ) async throws {
         let lease = await ApplicationTestLease.acquire()
         applicationLease = lease
@@ -40,7 +40,7 @@ final class HostedApp {
                 styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false
             )
             window.isReleasedWhenClosed = false
-            let hosting = NSHostingController(rootView: RootView(model: model))
+            let hosting = NSHostingController(rootView: RootView(model: model, pollingVisibility: pollingVisibility))
             hosting.sizingOptions = []
             window.contentViewController = hosting
             window.setContentSize(size)
@@ -51,6 +51,11 @@ final class HostedApp {
             lease.release()
             throw error
         }
+    }
+
+    func setPollingVisibility(_ visible: Bool) throws {
+        let controller = try #require(window.contentViewController as? NSHostingController<RootView>)
+        controller.rootView = RootView(model: model, pollingVisibility: visible)
     }
 
     func close() {
@@ -123,6 +128,19 @@ final class HostedApp {
                 ))
                 window.sendEvent(event)
             }
+        }
+    }
+
+    // While a press is held in one window, SwiftUI ignores clicks in every other window of the process.
+    // Not being async keeps other tests from running before the button is released.
+    func drag(from start: CGPoint, by distance: CGFloat, steps: Int) throws {
+        let moves = (1...steps).map { (NSEvent.EventType.leftMouseDragged, distance * CGFloat($0) / CGFloat(steps)) }
+        for (type, offset) in [(.leftMouseDown, 0)] + moves + [(.leftMouseUp, distance)] {
+            window.sendEvent(try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: start.x + offset, y: start.y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1
+            )))
         }
     }
 

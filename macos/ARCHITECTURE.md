@@ -105,12 +105,17 @@ a re-export here.
 
 **Live updates.** Each database has a `CatalogSource` that publishes one
 snapshot. Queries only read the published snapshot; they never compare
-signatures, copy or check anything. The app asks both sources to refresh every
-two seconds, and a source decides on its own queue whether a new clone is due:
+signatures, copy or check anything. While the window is visible and not fully
+covered, the app asks both sources to refresh every two seconds, and a source
+decides on its own queue whether a new clone is due:
 
 - A changed database is cloned once its signature is the same in two checks in a
   row, or ten seconds after the first change if it never settles. A burst of
   commits therefore costs one clone.
+- Hiding, minimizing or fully covering the window, or hiding the app, stops the
+  polling. When the window becomes visible again both sources are checked at once,
+  without waiting for a second matching signature. Remembered query failures,
+  refused signatures and the wait after a failure still apply.
 - The clone, its integrity check and its schema check finish before the snapshot
   is published. The next query on each connection switches to it.
 - After a failure the source waits 4 s, then twice as long each time up to 60 s.
@@ -185,6 +190,11 @@ and later while another process keeps writing.
 - A background refresh, or a notice that resizes the map, keeps the selection, the
   open file list and the point the keyboard acts on. Panning closes the list; zooming
   also clears that point.
+- When a resize leaves that point in an empty cell, the keyboard acts on the nearest
+  visible cluster. A point panned out of the window stays out of reach until an arrow
+  key picks another.
+- When the file list of a cluster cannot be read, its rows are removed and it shows
+  the reason and Try Again under the last known count.
 - The points are drawn in one canvas. The same points are published as
   accessibility buttons at the same place, with the kind of file or the number of
   files as the label and the position as the value.

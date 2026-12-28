@@ -43,14 +43,7 @@ struct MapReviewRegressionTests {
         let b = try #require(AccessibleElement.buttons(other, in: app.window).first).frame
         let direction: CGFloat = a.midX < b.midX ? -1 : 1
         let middle = app.window.convertPoint(fromScreen: CGPoint(x: (a.midX + b.midX) / 2, y: min(a.midY, b.midY) - 120))
-        func send(_ type: NSEvent.EventType, _ dx: CGFloat) throws {
-            app.window.sendEvent(try #require(NSEvent.mouseEvent(
-                with: type, location: CGPoint(x: middle.x + dx, y: middle.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: app.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
-        }
-        try send(.leftMouseDown, 0)
-        for step in 1...15 { try send(.leftMouseDragged, direction * CGFloat(step) * 15); try await Task.sleep(for: .milliseconds(10)) }
-        try send(.leftMouseUp, direction * 225)
+        try app.drag(from: middle, by: direction * 225, steps: 15)
         try await app.waitUntil("chosen point is off screen") {
             AccessibleElement.buttons(label, in: app.window).isEmpty && AccessibleElement.buttons(other, in: app.window).count == 1
         }
@@ -75,8 +68,7 @@ struct MapReviewRegressionTests {
             return try await library.mapFiles(in: bounds)
         }), width: 340)
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(!AccessibleElement.shows("0 files at this place", in: window))
+        try await app.waitUntil("the header while loading") { AccessibleElement.shows("\(cluster.count) files at this place", in: window) }
         gate.store(true, ordering: .relaxed)
         try await app.waitUntil("loaded") { AccessibleElement.shows("\(cluster.count) files at this place", in: window) }
         let file = try #require(try await library.mapFiles(in: cluster.bounds).first)
@@ -101,12 +93,15 @@ struct CacheReviewRegressionTests {
         let release = DispatchSemaphore(value: 0)
         let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
         let pipeline = ImagePipeline(home: home, mounts: { table }, decode: { path, size in
-            started.store(true, ordering: .relaxed)
+            guard !started.exchange(true, ordering: .relaxed) else { return nil }
             _ = release.wait(timeout: .now() + 10)
             return ImageDecoder.decode(path: path, maximumPixelSize: size)
         })
         let older = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
-        while !started.load(ordering: .relaxed) { try await Task.sleep(for: .milliseconds(5)) }
+        defer { release.signal() }
+        for _ in 0..<500 where !started.load(ordering: .relaxed) { try await Task.sleep(for: .milliseconds(10)) }
+        let didStart = started.load(ordering: .relaxed)
+        try #require(didStart)
         let newer = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
         newer.cancel()
         _ = await newer.value

@@ -251,6 +251,26 @@ struct RefreshScheduleTests {
         }
     }
 
+    @Test func resumingSkipsDebounceButPreservesRefusalAndRetryBackoff() throws {
+        let signature = try #require(signatures[0])
+        var schedule = RefreshSchedule()
+        let due1 = schedule.isDue(signature, now: start, bypassDebounce: true)
+        #expect(due1)
+        schedule.refused(signature)
+        let due2 = !schedule.isDue(signature, now: start, bypassDebounce: true)
+        #expect(due2)
+        schedule.succeeded()
+        schedule.failed(now: start)
+        let due3 = !schedule.isDue(signature, now: start + .seconds(3), bypassDebounce: true)
+        #expect(due3)
+        let due4 = schedule.isDue(signature, now: start + .seconds(4), bypassDebounce: true)
+        #expect(due4)
+        schedule.damaged(signature, now: start)
+        schedule.damaged(signature, now: start + .seconds(4))
+        let due5 = !schedule.isDue(signature, now: start + .seconds(60), bypassDebounce: true)
+        #expect(due5)
+    }
+
     @Test func quietSourceIsDueAtTheNextCheck() {
         var schedule = RefreshSchedule()
         let due = [0, 1, 1].enumerated().map { check, signature in
