@@ -17,6 +17,7 @@ struct PersonCoverTests {
         var person = PersonSummary(personID: "one", displayName: "Example", fallbackIndex: 0, videoCount: 1, photoCount: 0, faceCount: 1, coverCropPath: path.path)
         let controller = NSHostingController(rootView: PersonCell(person: person, images: images, text: Localization(language: "en"), revision: ArtworkRevision()))
         let window = NSWindow(contentViewController: controller)
+        window.animationBehavior = .none
         window.isReleasedWhenClosed = false
         window.orderBack(nil)
         defer { window.close() }
