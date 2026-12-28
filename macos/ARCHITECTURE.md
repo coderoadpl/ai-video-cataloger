@@ -105,12 +105,17 @@ a re-export here.
 
 **Live updates.** Each database has a `CatalogSource` that publishes one
 snapshot. Queries only read the published snapshot; they never compare
-signatures, copy or check anything. The app asks both sources to refresh every
-two seconds, and a source decides on its own queue whether a new clone is due:
+signatures, copy or check anything. While the window is visible and not fully
+covered, the app asks both sources to refresh every two seconds, and a source
+decides on its own queue whether a new clone is due:
 
 - A changed database is cloned once its signature is the same in two checks in a
   row, or ten seconds after the first change if it never settles. A burst of
   commits therefore costs one clone.
+- Hiding, minimizing or fully covering the window, or hiding the app, stops the
+  polling. When the window becomes visible again both sources are checked at once,
+  without waiting for a second matching signature. Remembered query failures,
+  refused signatures and the wait after a failure still apply.
 - The clone, its integrity check and its schema check finish before the snapshot
   is published. The next query on each connection switches to it.
 - After a failure the source waits 4 s, then twice as long each time up to 60 s.
@@ -418,7 +423,3 @@ on them:
 When a TypeScript change alters the schema or a query, re-export both and fix the
 Swift side in the same change. CI does not enforce this yet; a macOS job that
 runs `swift test` and compares a fresh export is the first follow-up.
-
-The native window polls for catalog changes only while visible and not fully occluded. Hiding or minimizing cancels the polling task; becoming visible checks immediately before resuming the interval.
-
-Resuming catalog polling bypasses only the change debounce. It preserves remembered query failures, refused signatures and retry backoff; explicit Reload retains its separate recovery behavior.

@@ -71,10 +71,15 @@ struct MapWindowTests {
 
     private func appWithTwoPoints() async throws -> HostedApp {
         let app = try await HostedApp(prepare: Self.keepOnePhotoAndOneVideo)
-        try await app.waitUntil("map totals load") { app.model.mapTotals != nil }
-        app.model.show(.map)
-        try await app.waitUntil("both points are listed") { points(in: app.window).count == 2 }
-        return app
+        do {
+            try await app.waitUntil("map totals load") { app.model.mapTotals != nil }
+            app.model.show(.map)
+            try await app.waitUntil("both points are listed") { points(in: app.window).count == 2 }
+            return app
+        } catch {
+            app.close()
+            throw error
+        }
     }
 
     private func points(in window: NSWindow) -> [AccessibleElement] {
@@ -293,6 +298,8 @@ struct MapWindowTests {
     }
 
     @Test func tryAgainOnTheMapReadsTheCatalogAgain() async throws {
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
         let scratch = try ScratchDirectory()
         defer { withExtendedLifetime(scratch) {} }
         let home = CatalogHome(homeDirectory: scratch.url.path)
