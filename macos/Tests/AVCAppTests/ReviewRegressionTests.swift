@@ -75,8 +75,7 @@ struct MapReviewRegressionTests {
             return try await library.mapFiles(in: bounds)
         }), width: 340)
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(!AccessibleElement.shows("0 files at this place", in: window))
+        try await app.waitUntil("the header while loading") { AccessibleElement.shows("\(cluster.count) files at this place", in: window) }
         gate.store(true, ordering: .relaxed)
         try await app.waitUntil("loaded") { AccessibleElement.shows("\(cluster.count) files at this place", in: window) }
         let file = try #require(try await library.mapFiles(in: cluster.bounds).first)
@@ -101,12 +100,15 @@ struct CacheReviewRegressionTests {
         let release = DispatchSemaphore(value: 0)
         let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
         let pipeline = ImagePipeline(home: home, mounts: { table }, decode: { path, size in
-            started.store(true, ordering: .relaxed)
+            guard !started.exchange(true, ordering: .relaxed) else { return nil }
             _ = release.wait(timeout: .now() + 10)
             return ImageDecoder.decode(path: path, maximumPixelSize: size)
         })
         let older = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
-        while !started.load(ordering: .relaxed) { try await Task.sleep(for: .milliseconds(5)) }
+        defer { release.signal() }
+        for _ in 0..<500 where !started.load(ordering: .relaxed) { try await Task.sleep(for: .milliseconds(10)) }
+        let didStart = started.load(ordering: .relaxed)
+        try #require(didStart)
         let newer = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
         newer.cancel()
         _ = await newer.value

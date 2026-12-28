@@ -373,11 +373,14 @@ final class LibraryModel {
 
     func followChanges() async {
         guard let library else { return }
-        while (try? await Task.sleep(for: Self.revisionPollInterval)) != nil {
-            await library.refresh()
+        var resumed = true
+        repeat {
+            guard !Task.isCancelled else { return }
+            await library.refresh(bypassDebounce: resumed)
+            resumed = false
             guard !Task.isCancelled, self.library === library else { return }
             adoptStatus(of: library)
-        }
+        } while (try? await Task.sleep(for: Self.revisionPollInterval)) != nil
     }
 
     func moveSelection(by offset: Int, extending: Bool = false) {
