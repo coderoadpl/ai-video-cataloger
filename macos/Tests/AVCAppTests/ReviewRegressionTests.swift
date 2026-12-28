@@ -43,14 +43,7 @@ struct MapReviewRegressionTests {
         let b = try #require(AccessibleElement.buttons(other, in: app.window).first).frame
         let direction: CGFloat = a.midX < b.midX ? -1 : 1
         let middle = app.window.convertPoint(fromScreen: CGPoint(x: (a.midX + b.midX) / 2, y: min(a.midY, b.midY) - 120))
-        func send(_ type: NSEvent.EventType, _ dx: CGFloat) throws {
-            app.window.sendEvent(try #require(NSEvent.mouseEvent(
-                with: type, location: CGPoint(x: middle.x + dx, y: middle.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: app.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
-        }
-        try send(.leftMouseDown, 0)
-        for step in 1...15 { try send(.leftMouseDragged, direction * CGFloat(step) * 15); try await Task.sleep(for: .milliseconds(10)) }
-        try send(.leftMouseUp, direction * 225)
+        try app.drag(from: middle, by: direction * 225, steps: 15)
         try await app.waitUntil("chosen point is off screen") {
             AccessibleElement.buttons(label, in: app.window).isEmpty && AccessibleElement.buttons(other, in: app.window).count == 1
         }
