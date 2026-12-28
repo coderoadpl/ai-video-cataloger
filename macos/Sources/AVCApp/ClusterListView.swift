@@ -11,9 +11,10 @@ struct ClusterListView: View {
     let close: () -> Void
     var loadFiles: ((MapBounds) async throws -> [MapFile])?
     @State private var files: [MapFile]?
+    @State private var loadedCount: Int?
     @State private var failure: String?
 
-    private var count: Int { files?.count ?? cluster.count }
+    private var count: Int { loadedCount ?? cluster.count }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -44,7 +45,7 @@ struct ClusterListView: View {
             do {
                 let loaded = try await (loadFiles ?? library.mapFiles)(cluster.bounds)
                 guard !Task.isCancelled else { return }
-                (files, failure) = (loaded, nil)
+                (files, loadedCount, failure) = (loaded, loaded.count, nil)
             } catch {
                 guard !Task.isCancelled else { return }
                 (files, failure) = (nil, model.text.description(of: error))
