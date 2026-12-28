@@ -91,10 +91,11 @@ final class ImagePipeline: Sendable {
     ) async -> CGImage? {
         let name = key as String
         let request = CancellableRequest()
-        let number = cache.begin()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 localQueue.addOperation { [self] in
+                    // Numbered here, not when queued: a later number must never stand for an older look at the files.
+                    let number = cache.begin()
                     let paths = request.isActive ? candidates() : []
                     let refresh: @Sendable () -> Void = { [self] in
                         let image = request.isActive
@@ -115,7 +116,10 @@ final class ImagePipeline: Sendable {
         _ isCacheable: (_ path: String) -> Bool, while isActive: () -> Bool
     ) -> CGImage? {
         let cached = cache.entries.object(forKey: name as NSString)
-        if let cached, cached.isCurrent(for: paths) { return cached.image }
+        if let cached, cached.isCurrent(for: paths) {
+            cache.store(Entry(image: cached.image, tried: cached.tried, request: request), name: name)
+            return cached.image
+        }
         var tried: [FileStamp] = []
         for path in paths where isActive() {
             let stamp = FileStamp(path: path)

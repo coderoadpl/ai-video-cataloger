@@ -115,11 +115,38 @@ struct ImagePipelineTests {
         defer { release.signal() }
         for _ in 0..<500 where !started.load(ordering: .relaxed) { try await Task.sleep(for: .milliseconds(10)) }
         let didStart = started.load(ordering: .relaxed)
-        #expect(didStart)
+        try #require(didStart)
         try writeThumbnail("ordered", width: 400)
         #expect(await gridWidth(reference, in: pipeline) == 400)
         release.signal()
         _ = await older.value
+        #expect(pipeline.cachedImage(for: reference, size: .grid, maximumPixelSize: 480)?.width == 400)
+    }
+
+    @Test func aSlowFallbackNeverOverwritesAThumbnailConfirmedMeanwhile() async throws {
+        let reference = try photo("confirmed")
+        try writeThumbnail("confirmed", width: 400)
+        let started = Atomic(false)
+        let release = DispatchSemaphore(value: 0)
+        let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
+        let pipeline = ImagePipeline(home: home, mounts: { table }, decode: { path, size in
+            let decoded = ImageDecoder.decode(path: path, maximumPixelSize: size)
+            if path.hasSuffix("confirmed.jpg") {
+                started.store(true, ordering: .relaxed)
+                _ = release.wait(timeout: .now() + 60)
+            }
+            return decoded
+        })
+        #expect(await gridWidth(reference, in: pipeline) == 400)
+        let thumbnail = "\(home.photoThumbnails)/confirmed.grid.jpg"
+        try FileManager.default.moveItem(atPath: thumbnail, toPath: thumbnail + ".away")
+        let fallback = Task { await pipeline.image(for: reference, size: .grid, maximumPixelSize: 480) }
+        defer { release.signal() }
+        try await HostedApp.waitUntil("the fallback decode starts") { started.load(ordering: .relaxed) }
+        try FileManager.default.moveItem(atPath: thumbnail + ".away", toPath: thumbnail)
+        #expect(await gridWidth(reference, in: pipeline) == 400)
+        release.signal()
+        #expect(await fallback.value?.width == 480)
         #expect(pipeline.cachedImage(for: reference, size: .grid, maximumPixelSize: 480)?.width == 400)
     }
 
