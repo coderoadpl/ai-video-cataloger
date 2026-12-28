@@ -35,11 +35,7 @@ final class HostedApp {
             self.finder = finder
             model = LibraryModel(home: home, text: Localization(language: language), store: store) { finder.shown.append($0) }
             NSApplication.shared.setActivationPolicy(.accessory)
-            window = NSWindow(
-                contentRect: CGRect(origin: .zero, size: size),
-                styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false
-            )
-            window.isReleasedWhenClosed = false
+            window = Self.window(size: size, styleMask: [.titled, .resizable, .fullSizeContentView])
             let hosting = NSHostingController(rootView: RootView(model: model, pollingVisibility: pollingVisibility))
             hosting.sizingOptions = []
             window.contentViewController = hosting
@@ -138,11 +134,17 @@ final class HostedApp {
         return try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
     }
 
-    static func host(_ panel: some View, width: CGFloat, height: CGFloat = 900) -> NSWindow {
-        let window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false
-        )
+    // In the test process the system animation of a closing window never ends and keeps a dispatch thread.
+    // After 64 windows no thread is left and the catalog checks wait forever.
+    static func window(size: CGSize, styleMask: NSWindow.StyleMask) -> NSWindow {
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: styleMask, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        return window
+    }
+
+    static func host(_ panel: some View, width: CGFloat, height: CGFloat = 900) -> NSWindow {
+        let window = window(size: CGSize(width: width, height: height), styleMask: [.borderless])
         window.contentView = NSHostingView(rootView: panel.background(.background))
         window.orderBack(nil)
         return window

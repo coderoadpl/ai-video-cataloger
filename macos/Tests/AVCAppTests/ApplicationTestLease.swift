@@ -1,3 +1,5 @@
+import AppKit
+import Synchronization
 import Testing
 
 // A suspended MainActor test does not own NSApplication exclusively. Keep the
@@ -47,5 +49,19 @@ struct ApplicationTestLeaseTests {
         first.release()
         try await next.value
         #expect(entered)
+    }
+
+    @Test func closedWindowsLeaveTheDispatchThreadsFree() async throws {
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
+        for _ in 0..<80 {
+            let window = HostedApp.window(size: CGSize(width: 300, height: 200), styleMask: [.titled, .resizable])
+            window.orderBack(nil)
+            window.close()
+        }
+        try await Task.sleep(for: .seconds(1))
+        let ran = Atomic(false)
+        DispatchQueue.global(qos: .utility).async { ran.store(true, ordering: .relaxed) }
+        try await HostedApp.waitUntil("a dispatch thread is free") { ran.load(ordering: .relaxed) }
     }
 }
