@@ -72,6 +72,29 @@ struct PrivateCloneTests {
         #expect(try visibleFiles(clone) == 0)
     }
 
+    @Test func checkpointWithEqualFileMetadataIsRetried() throws {
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE); UPDATE files SET size = size + 1")
+        let coarseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: coarseDate], ofItemAtPath: path)
+        try FileManager.default.setAttributes([.modificationDate: coarseDate], ofItemAtPath: path + "-wal")
+        let dbDate = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+        let walDate = try FileManager.default.attributesOfItem(atPath: path + "-wal")[.modificationDate] as? Date
+        let walSize = try FileManager.default.attributesOfItem(atPath: path + "-wal")[.size] as? Int
+        let clone = try PrivateClone(of: path) { source, destination in
+            try log.copy(source, destination)
+            guard log.databases.count == 1, !destination.hasSuffix("-wal") else { return }
+            try writer.execute("PRAGMA wal_checkpoint(TRUNCATE); UPDATE files SET size = size + 1")
+            #expect(try FileManager.default.attributesOfItem(atPath: path + "-wal")[.size] as? Int == walSize)
+            if let dbDate { try FileManager.default.setAttributes([.modificationDate: dbDate], ofItemAtPath: path) }
+            if let walDate { try FileManager.default.setAttributes([.modificationDate: walDate], ofItemAtPath: path + "-wal") }
+        }
+        #expect(log.databases.count == 2)
+        let sourceSum = try SQLiteReader(path: path).count("SELECT SUM(size) FROM files")
+        #expect(try SQLiteReader(path: clone.database).count("SELECT SUM(size) FROM files") == sourceSum)
+        #expect(try SQLiteReader(path: clone.database).query("PRAGMA quick_check") { $0.string(0) } == ["ok"])
+    }
+
     @Test func logRemovedDuringTheCopyIsRetried() throws {
         try Data().write(to: URL(fileURLWithPath: path + "-wal"))
         let clone = try PrivateClone(of: path) { source, destination in
@@ -100,6 +123,18 @@ struct PrivateCloneTests {
                 throw CocoaError(.fileWriteOutOfSpace)
             }
         }
+        #expect(log.databases.count == 1)
+        #expect(log.leftovers.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func unreadableSourceKeepsItsPermissionError(logIsUnreadable: Bool) throws {
+        let writer = try CatalogWriter(path: path)
+        try writer.execute("PRAGMA wal_autocheckpoint=0; UPDATE files SET size = size + 1")
+        let unreadable = path + (logIsUnreadable ? "-wal" : "")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadable)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadable) }
+        #expect(throws: CocoaError.self) { _ = try PrivateClone(of: path, copyFile: log.copy) }
         #expect(log.databases.count == 1)
         #expect(log.leftovers.isEmpty)
     }

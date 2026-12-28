@@ -7,8 +7,9 @@ struct SourceSignature: Equatable, Sendable {
         let size: Int64
         let modifiedSeconds: Int
         let modifiedNanoseconds: Int
+        let header: Data?
 
-        init?(resolving link: String) {
+        init?(resolving link: String, headerSize: Int) {
             path = URL(fileURLWithPath: link).resolvingSymlinksInPath().path
             var info = stat()
             guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
@@ -16,6 +17,9 @@ struct SourceSignature: Equatable, Sendable {
             size = info.st_size
             modifiedSeconds = info.st_mtimespec.tv_sec
             modifiedNanoseconds = info.st_mtimespec.tv_nsec
+            let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+            defer { try? handle?.close() }
+            header = try? handle?.read(upToCount: headerSize)
         }
     }
 
@@ -26,9 +30,9 @@ struct SourceSignature: Equatable, Sendable {
     var logPath: String? { log?.path }
 
     init?(path: String) {
-        guard let database = RegularFile(resolving: path) else { return nil }
+        guard let database = RegularFile(resolving: path, headerSize: 100) else { return nil }
         let logPath = database.path + "-wal"
-        let log = RegularFile(resolving: logPath)
+        let log = RegularFile(resolving: logPath, headerSize: 32)
         guard log != nil || Self.isAbsent(logPath) else { return nil }
         self.database = database
         self.log = log
