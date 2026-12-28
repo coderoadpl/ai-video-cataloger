@@ -27,6 +27,11 @@ struct AccessibleElement {
         all(in: window).contains { $0.label == text || $0.text == text }
     }
 
+    func isHit(in window: NSWindow, at point: CGPoint) -> Bool {
+        guard let hit = window.contentView?.accessibilityHitTest(point) as? NSObject else { return false }
+        return hit === object
+    }
+
     func press() {
         object.perform(NSSelectorFromString("accessibilityPerformPress"))
     }
