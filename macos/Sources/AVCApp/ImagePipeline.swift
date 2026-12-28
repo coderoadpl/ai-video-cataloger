@@ -62,6 +62,7 @@ final class ImagePipeline: Sendable {
     struct WorkHooks: Sendable {
         var beforeActiveCheck: @Sendable () -> Void = {}
         var afterAbandon: @Sendable () -> Void = {}
+        var afterJoin: @Sendable () -> Void = {}
     }
     private struct RefreshResult {
         let image: CGImage?
@@ -132,13 +133,18 @@ final class ImagePipeline: Sendable {
                     let target = external.flatMap { artwork.mountPath(atPath: $0) }
                     let refresh: @Sendable () -> Void = { [self] in
                         guard request.isActive else { continuation.resume(returning: nil); return }
+                        if let cached = cache.entries.object(forKey: name as NSString), cached.isCurrent(for: paths) {
+                            cache.store(Entry(image: cached.image, tried: cached.tried, request: number), name: name)
+                            continuation.resume(returning: cached.image)
+                            return
+                        }
                         let key = FlightKey(name: name, maximumPixelSize: maximumPixelSize, stamps: paths.map(FileStamp.init(path:)))
                         let first = flights.withLock { flights in
                             let first = flights[key] == nil
                             flights[key, default: []].append(Waiter(request: request, number: number, continuation: continuation))
                             return first
                         }
-                        guard first else { return }
+                        guard first else { return hooks.afterJoin() }
                         var abandoned: [Waiter]?
                         let result = refreshedImage(name, from: paths, maximumPixelSize, isCacheable, while: {
                             hooks.beforeActiveCheck()
@@ -155,7 +161,7 @@ final class ImagePipeline: Sendable {
                             waiters = flights.withLock { flights in
                                 let waiters = flights.removeValue(forKey: key) ?? []
                                 if let image = result.image, let tried = result.tried,
-                                   let latest = waiters.filter({ $0.request.isActive }).map(\.number).max() {
+                                   let latest = (waiters.filter { $0.request.isActive }.map(\.number).max() ?? waiters.map(\.number).max()) {
                                     cache.store(Entry(image: image, tried: tried, request: latest), name: name)
                                 }
                                 return waiters
