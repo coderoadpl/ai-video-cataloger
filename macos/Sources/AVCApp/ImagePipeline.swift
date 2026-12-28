@@ -94,7 +94,7 @@ final class ImagePipeline: Sendable {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 localQueue.addOperation { [self] in
-                    // Numbered here, not when queued: a later number must never stand for an older look at the files.
+                    // Numbered here, not when queued, so that waiting in the queue does not make a new look at the files count as old.
                     let number = cache.begin()
                     let paths = request.isActive ? candidates() : []
                     let refresh: @Sendable () -> Void = { [self] in
