@@ -205,11 +205,7 @@ const FilterBarView = ({
       folderLabels.get(folderId) ?? (folderId === state.folderId && state.folderLabel !== null ? state.folderLabel : folderId),
     [folderLabels, state.folderId, state.folderLabel],
   );
-  const resolvedChipLabels = useMemo<LibraryFilterChipLabels>(() => ({
-    ...chipLabels,
-    folderDisplayName: chipLabels.folderDisplayName ?? ((folderId: string) => folderLabels.get(folderId) ?? null),
-  }), [chipLabels, folderLabels]);
-  const chips = libraryFilterChips(state, resolvedChipLabels);
+  const chips = libraryFilterChips(state, chipLabels);
   const activePreset = state.from === null && state.to === null
     ? ''
     : presets.find((entry) => state.from === `${entry.value}-01-01` && state.to === `${entry.value}-12-31`)?.value

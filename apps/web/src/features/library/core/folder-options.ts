@@ -36,62 +36,31 @@ const parentPathOf = (currentPath: string): string => {
   return parent.length === 0 ? '/' : parent;
 };
 
-const pathSegments = (path: string): string[] =>
-  path.split('/').filter((segment) => segment.length > 0);
-
-interface FolderPathParts {
-  folderId: string;
-  displayName: string;
-  parent: string;
-  segments: string[];
-}
-
-const distinguishingQualifier = (
-  current: FolderPathParts,
-  index: number,
-  group: readonly FolderPathParts[],
-): string => {
-  for (let depth = 1; depth <= current.segments.length; depth += 1) {
-    const suffix = current.segments.slice(current.segments.length - depth).join('/');
-    const collides = group.some((other, otherIndex) => {
-      if (otherIndex === index || other.segments.length < depth) return false;
-      return other.segments.slice(other.segments.length - depth).join('/') === suffix;
-    });
-    if (!collides) return suffix;
-  }
-  return current.parent;
+const trailingParts = (path: string): string[] => {
+  const segments = path.split('/').filter((segment) => segment.length > 0);
+  return segments.map((_, index) => segments.slice(segments.length - 1 - index).join('/'));
 };
 
 export const folderOptionLabels = (
   folders: readonly Pick<LibraryFolderFacetLike, 'folderId' | 'displayName' | 'currentPath'>[],
 ): Map<string, string> => {
-  const groups = new Map<string, FolderPathParts[]>();
-  for (const folder of folders) {
-    const parent = parentPathOf(folder.currentPath);
-    const entry: FolderPathParts = {
-      folderId: folder.folderId,
-      displayName: folder.displayName,
-      parent,
-      segments: pathSegments(parent),
-    };
-    const existing = groups.get(folder.displayName);
-    if (existing === undefined) groups.set(folder.displayName, [entry]);
-    else existing.push(entry);
+  const groups = new Map<string, { folderId: string; parent: string; parts: string[] }[]>();
+  for (const { folderId, displayName, currentPath } of folders) {
+    const parent = parentPathOf(currentPath);
+    const group = groups.get(displayName) ?? [];
+    group.push({ folderId, parent, parts: trailingParts(parent) });
+    groups.set(displayName, group);
   }
 
   const labels = new Map<string, string>();
-  for (const group of groups.values()) {
-    if (group.length === 1) {
-      const [only] = group;
-      if (only !== undefined) labels.set(only.folderId, only.displayName);
-      continue;
+  for (const [displayName, group] of groups) {
+    const occurrences = new Map<string, number>();
+    for (const part of group.flatMap((entry) => entry.parts)) {
+      occurrences.set(part, (occurrences.get(part) ?? 0) + 1);
     }
-    for (const [index, entry] of group.entries()) {
-      const qualifier = distinguishingQualifier(entry, index, group);
-      labels.set(
-        entry.folderId,
-        qualifier.length === 0 ? entry.displayName : `${entry.displayName} — ${qualifier}`,
-      );
+    for (const { folderId, parent, parts } of group) {
+      const qualifier = group.length === 1 ? '' : parts.find((part) => occurrences.get(part) === 1) ?? parent;
+      labels.set(folderId, qualifier.length === 0 ? displayName : `${displayName} — ${qualifier}`);
     }
   }
   return labels;
