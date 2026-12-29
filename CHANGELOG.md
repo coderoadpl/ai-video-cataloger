@@ -16,6 +16,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Fixed
 
+- Hide empty folders from the Collection folder filter (except the active selection and the hidden-files view) and disambiguate colliding folder names with their shortest differing parent path in options, the selected value, search and filter chips.
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
 - Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.
 - Clear failed native map lists, refresh their counts, keep keyboard focus on a populated map cell, and prevent older image requests from overwriting newer cache entries.

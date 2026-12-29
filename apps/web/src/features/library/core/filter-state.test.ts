@@ -150,6 +150,14 @@ describe('chip labels follow live data', () => {
     expect(chips[0]?.label).toBe('Person: Person 3');
   });
 
+  it('prefers the current folder label over the stored fallback and falls back when absent', () => {
+    const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'setFolder', folderId: 'f-1', displayName: 'Clips' });
+    expect(libraryFilterChips(state, { ...labels, folderDisplayName: () => 'Clips — 2024/trip' })[0]?.label)
+      .toBe('Folder: Clips — 2024/trip');
+    expect(libraryFilterChips(state, { ...labels, folderDisplayName: () => null })[0]?.label)
+      .toBe('Folder: Clips');
+  });
+
   it('renders date chips through the localized day formatter, never the raw ISO day', () => {
     const state = libraryFilterReducer(EMPTY_LIBRARY_FILTERS, { type: 'setDateRange', from: '2026-01-02', to: '2026-01-03' });
     const chips = libraryFilterChips(state, { ...labels, formatDay: (day) => `day(${day})` });
