@@ -22,11 +22,6 @@ const config = {
     'dist-electron/**/*',
     'dist/web/**/*',
     'package.json',
-    'node_modules/ffmpeg-static/ffmpeg',
-    'node_modules/ffmpeg-static/package.json',
-    'node_modules/@ffprobe-installer/ffprobe/package.json',
-    'node_modules/@ffprobe-installer/darwin-arm64/ffprobe',
-    'node_modules/@ffprobe-installer/darwin-arm64/package.json',
     'node_modules/onnxruntime-node/dist/**/*',
     'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*',
     'node_modules/onnxruntime-node/package.json',
@@ -36,8 +31,6 @@ const config = {
     '!node_modules/onnxruntime-node/bin/napi-v6/linux/**',
   ],
   asarUnpack: [
-    'node_modules/ffmpeg-static/ffmpeg',
-    'node_modules/@ffprobe-installer/darwin-arm64/ffprobe',
     'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*',
     'node_modules/onnxruntime-common/**/*',
   ],
@@ -57,6 +50,11 @@ const config = {
     {
       from: 'dist/cli',
       to: 'cli',
+      filter: ['**/*'],
+    },
+    {
+      from: 'vendor/ffmpeg/darwin-arm64',
+      to: 'ffmpeg',
       filter: ['**/*'],
     },
   ],

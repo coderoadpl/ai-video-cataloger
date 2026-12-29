@@ -1,0 +1,51 @@
+--- a/libavcodec/aarch64/Makefile
++++ b/libavcodec/aarch64/Makefile
+@@ -1,5 +1,5 @@
++# Modified 2026-12-29: removed GPL-headed aarch64 AC-3 DSP object entries for LGPL-2.1+ build.
+ # subsystems
+-OBJS-$(CONFIG_AC3DSP)                   += aarch64/ac3dsp_init_aarch64.o
+ OBJS-$(CONFIG_FDCTDSP)                  += aarch64/fdctdsp_init_aarch64.o
+ OBJS-$(CONFIG_FMTCONVERT)               += aarch64/fmtconvert_init.o
+ OBJS-$(CONFIG_H264CHROMA)               += aarch64/h264chroma_init_aarch64.o
+@@ -42,7 +42,6 @@
+ # subsystems
+ NEON-OBJS-$(CONFIG_AAC_DECODER)         += aarch64/sbrdsp_neon.o
+ NEON-OBJS-$(CONFIG_AAC_ENCODER)         += aarch64/aacencdsp_neon.o
+-NEON-OBJS-$(CONFIG_AC3DSP)              += aarch64/ac3dsp_neon.o
+ NEON-OBJS-$(CONFIG_FDCTDSP)             += aarch64/fdctdsp_neon.o
+ NEON-OBJS-$(CONFIG_FMTCONVERT)          += aarch64/fmtconvert_neon.o
+ NEON-OBJS-$(CONFIG_H264CHROMA)          += aarch64/h264cmc_neon.o
+--- a/libavutil/aarch64/Makefile
++++ b/libavutil/aarch64/Makefile
+@@ -1,8 +1,8 @@
++# Modified 2026-12-29: removed GPL-headed aarch64 CRC object entry for LGPL-2.1+ build.
+ OBJS += aarch64/cpu.o                                                 \
+         aarch64/float_dsp_init.o                                      \
+         aarch64/tx_float_init.o                                       \
+ 
+-ARMV8-OBJS += aarch64/crc.o
+ 
+ NEON-OBJS += aarch64/float_dsp_neon.o                                 \
+              aarch64/tx_float_neon.o                                  \
+--- a/libavcodec/ac3dsp.c
++++ b/libavcodec/ac3dsp.c
+@@ -19,6 +19,8 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++/* Modified 2026-12-29: removed aarch64 AC-3 DSP init call so AC-3/E-AC-3 uses portable C code in LGPL-2.1+ builds. */
++
+ #include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -389,9 +391,7 @@
+     c->downmix               = NULL;
+     c->downmix_fixed         = NULL;
+ 
+-#if ARCH_AARCH64
+-    ff_ac3dsp_init_aarch64(c);
+-#elif ARCH_ARM
++#if ARCH_ARM
+     ff_ac3dsp_init_arm(c);
+ #elif ARCH_X86 && HAVE_X86ASM
+     ff_ac3dsp_init_x86(c);

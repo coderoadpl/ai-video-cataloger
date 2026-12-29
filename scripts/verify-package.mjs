@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readdir, stat } from 'node:fs/promises';
+import { access, constants, readdir, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -90,17 +90,33 @@ if (cliOnnxInfo === null || !cliOnnxInfo.isFile()) {
   console.log('verify-package: packaged CLI resolves onnxruntime-node via cli/node_modules');
 }
 
-const cliBundledBinaries = [
-  ['ffmpeg', path.join('ffmpeg-static', 'ffmpeg')],
-  ['ffprobe', path.join('@ffprobe-installer', 'darwin-arm64', 'ffprobe')],
+const bundledFfmpegAssets = [
+  ['ffmpeg', path.join('ffmpeg', 'ffmpeg'), true],
+  ['ffprobe', path.join('ffmpeg', 'ffprobe'), true],
+  ['ffmpeg manifest', path.join('ffmpeg', 'manifest.json'), false],
+  ['ffmpeg build recipe', path.join('ffmpeg', 'build-ffmpeg.mjs'), false],
+  ['FFmpeg LGPL patch', path.join('ffmpeg', '8.1.4-lgpl-only.patch'), false],
+  ['FFmpeg LGPL licence', path.join('ffmpeg', 'licenses', 'ffmpeg-COPYING.LGPLv2.1'), false],
+  ['FFmpeg LICENSE.md', path.join('ffmpeg', 'licenses', 'ffmpeg-LICENSE.md'), false],
+  ['FFmpeg additional notices', path.join('ffmpeg', 'licenses', 'ffmpeg-additional-notices.txt'), false],
+  ['dav1d licence', path.join('ffmpeg', 'licenses', 'dav1d-COPYING'), false],
 ];
-for (const [name, relative] of cliBundledBinaries) {
-  const binaryPath = path.join(appPath, 'Contents', 'Resources', 'cli', 'node_modules', relative);
-  const binaryInfo = await stat(binaryPath).catch(() => null);
-  if (binaryInfo === null || !binaryInfo.isFile()) {
-    fail(`packaged CLI cannot reach the bundled ${name} (missing ${binaryPath})`);
+for (const [label, relative, executable] of bundledFfmpegAssets) {
+  const assetPath = path.join(appPath, 'Contents', 'Resources', relative);
+  const assetInfo = await stat(assetPath).catch(() => null);
+  if (assetInfo === null || !assetInfo.isFile()) {
+    fail(`packaged app is missing bundled ${label} (expected ${assetPath})`);
+    continue;
+  }
+  if (executable) {
+    try {
+      await access(assetPath, constants.X_OK);
+      console.log(`verify-package: bundled ${label} present and executable at Contents/Resources/${relative}`);
+    } catch {
+      fail(`bundled ${label} is not executable at ${assetPath}`);
+    }
   } else {
-    console.log(`verify-package: packaged CLI reaches the bundled ${name} via cli/node_modules`);
+    console.log(`verify-package: bundled ${label} present at Contents/Resources/${relative}`);
   }
 }
 

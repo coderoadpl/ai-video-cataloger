@@ -1,7 +1,9 @@
 # ADR-0006: Package manager — npm → pnpm, on Node 22.23.1
 
 Date: 2026-07-27 · Status: accepted (standing delegation, migration round-2
-decision 3) · Adopts the foundation's ADR-0009
+decision 3; FFmpeg/ffprobe `onlyBuiltDependencies` entries are proposed to be
+superseded by [ADR-0025](0025-lgpl-ffmpeg-build.md), leaving `electron` as the
+sole exception) · Adopts the foundation's ADR-0009
 (`agentproofarch/docs/decisions/0009-package-manager-pnpm.md`) after the spike
 that decision made a precondition. Builds on
 [ADR-0001](0001-local-first-electron.md) §9 (gates from day one) and

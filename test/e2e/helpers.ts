@@ -15,7 +15,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
@@ -230,24 +229,20 @@ async function downloadTo(url: string, dest: string): Promise<void> {
   }
 }
 
-function ffmpegBinary(): string {
-  const require = createRequire(import.meta.url);
-  const resolved: unknown = require('ffmpeg-static');
-  if (typeof resolved !== 'string' || !existsSync(resolved)) {
-    throw new Error('ffmpeg-static binary not found - run pnpm install');
+function bundledFfmpegTool(name: 'ffmpeg' | 'ffprobe'): string {
+  const resolved = join(REPO_ROOT, 'vendor', 'ffmpeg', `${process.platform}-${process.arch}`, name);
+  if (!existsSync(resolved)) {
+    throw new Error(`Bundled ${name} binary not found at ${resolved} - run pnpm run ffmpeg:build`);
   }
   return resolved;
 }
 
+function ffmpegBinary(): string {
+  return bundledFfmpegTool('ffmpeg');
+}
+
 function ffprobeBinary(): string {
-  const require = createRequire(import.meta.url);
-  const installer: unknown = require('@ffprobe-installer/ffprobe');
-  const parsed = z.object({ path: z.string() }).safeParse(installer);
-  const resolved = parsed.success ? parsed.data.path : null;
-  if (resolved === null || !existsSync(resolved)) {
-    throw new Error('@ffprobe-installer/ffprobe binary not found - run pnpm install');
-  }
-  return resolved;
+  return bundledFfmpegTool('ffprobe');
 }
 
 function mediaIsPlayable(path: string): boolean {
@@ -288,7 +283,9 @@ function generateSpeechVideo(dest: string, speech: string): void {
         aiff,
         '-shortest',
         '-c:v',
-        'libx264',
+        'h264_videotoolbox',
+        '-allow_sw',
+        '1',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -445,7 +442,7 @@ export function addCorruptVideoTo(dir: string, name = 'corrupt-video.mp4'): stri
   return name;
 }
 
-function writeMinimalVideo(dest: string, color = 'gray'): void {
+export function writeMinimalVideo(dest: string, color = 'gray'): void {
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${String(process.pid)}-${String(Date.now())}`;
   try {
@@ -458,7 +455,9 @@ function writeMinimalVideo(dest: string, color = 'gray'): void {
         '-i',
         `color=c=${color}:size=320x240:rate=5:duration=1`,
         '-c:v',
-        'libx264',
+        'h264_videotoolbox',
+        '-allow_sw',
+        '1',
         '-pix_fmt',
         'yuv420p',
         '-movflags',

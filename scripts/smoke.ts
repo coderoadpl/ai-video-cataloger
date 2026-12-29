@@ -140,7 +140,6 @@ const variantRowSchema = z.object({
 const require = createRequire(import.meta.url);
 
 const binaryPathSchema = z.string();
-const ffprobeModuleSchema = z.object({ path: z.string() });
 
 interface NativeAsset {
   readonly label: string;
@@ -149,16 +148,6 @@ interface NativeAsset {
 }
 
 const NATIVE_ASSETS: readonly NativeAsset[] = [
-  {
-    label: 'ffmpeg-static binary',
-    mode: 'executable',
-    resolve: () => binaryPathSchema.parse(require('ffmpeg-static')),
-  },
-  {
-    label: '@ffprobe-installer ffprobe binary',
-    mode: 'executable',
-    resolve: () => ffprobeModuleSchema.parse(require('@ffprobe-installer/ffprobe')).path,
-  },
   {
     label: 'electron runtime',
     mode: 'executable',
@@ -172,6 +161,19 @@ const NATIVE_ASSETS: readonly NativeAsset[] = [
         dirname(require.resolve('onnxruntime-node/package.json')),
         'bin/napi-v6/darwin/arm64/onnxruntime_binding.node',
       ),
+  },
+];
+
+const BUNDLED_FFMPEG_ASSETS: readonly NativeAsset[] = [
+  {
+    label: 'bundled ffmpeg binary',
+    mode: 'executable',
+    resolve: () => join(rootDir, 'vendor', 'ffmpeg', `${process.platform}-${process.arch}`, 'ffmpeg'),
+  },
+  {
+    label: 'bundled ffprobe binary',
+    mode: 'executable',
+    resolve: () => join(rootDir, 'vendor', 'ffmpeg', `${process.platform}-${process.arch}`, 'ffprobe'),
   },
 ];
 
@@ -209,6 +211,14 @@ const checkInstalledTree = (): void => {
       'Native assets the packaged bundle reads as literal paths are not materialized; a dependency that ' +
         'needs its install script may have dropped out of onlyBuiltDependencies (pnpm-workspace.yaml). ' +
         `Run: pnpm install\n  ${assetProblems.join('\n  ')}`,
+    );
+  }
+
+  const ffmpegProblems = BUNDLED_FFMPEG_ASSETS.map(nativeAssetProblem).filter((problem) => problem !== null);
+  if (ffmpegProblems.length > 0) {
+    fail(
+      'Bundled FFmpeg/ffprobe binaries are missing or not executable. ' +
+        `Run: pnpm run ffmpeg:build\n  ${ffmpegProblems.join('\n  ')}`,
     );
   }
 };

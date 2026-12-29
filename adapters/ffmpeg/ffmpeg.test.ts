@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,10 +10,11 @@ import { appError, ok, type AppError, type Result } from '@core/domain/index.js'
 import { scaledTimeout } from '../../test/helpers/gate-timeout.js';
 
 import {
-  anchoredNodeModulesPath,
+  anchoredBundledBinaryPath,
   FfmpegMediaAdapter,
   frameOutputPath,
   framesDirectoryForVideo,
+  packagedFfmpegBinaryPath,
   parseIso6709Location,
   resolveFfmpegBinaries,
   tempAudioPathForVideo,
@@ -69,32 +70,48 @@ describe('resolveFfmpegBinaries', () => {
   });
 });
 
-describe('anchoredNodeModulesPath', () => {
+describe('anchoredBundledBinaryPath and packagedFfmpegBinaryPath', () => {
   afterEach(async () => {
     await Promise.all(tempRoots.map((root) => rm(root, { recursive: true, force: true })));
     tempRoots.length = 0;
   });
 
-  it('finds the packaged ffprobe through the staged CLI node_modules symlink', async () => {
+  it('finds bundled ffmpeg and ffprobe inside Contents/Resources/ffmpeg for the packaged app and CLI', async () => {
     const resources = await tempRoot();
-    const unpacked = path.join(resources, 'app.asar.unpacked', 'node_modules', '@ffprobe-installer', 'darwin-arm64');
-    await mkdir(unpacked, { recursive: true });
-    await writeFile(path.join(unpacked, 'ffprobe'), 'binary');
+    const ffmpegDir = path.join(resources, 'ffmpeg');
+    await mkdir(ffmpegDir, { recursive: true });
+    await writeFile(path.join(ffmpegDir, 'ffmpeg'), 'binary');
+    await writeFile(path.join(ffmpegDir, 'ffprobe'), 'binary');
     const cli = path.join(resources, 'cli');
     await mkdir(cli, { recursive: true });
-    await symlink(path.join('..', 'app.asar.unpacked', 'node_modules'), path.join(cli, 'node_modules'));
 
-    expect(anchoredNodeModulesPath(cli, ['@ffprobe-installer', 'darwin-arm64', 'ffprobe'])).toBe(
-      path.join(cli, 'node_modules', '@ffprobe-installer', 'darwin-arm64', 'ffprobe'),
-    );
+    expect(packagedFfmpegBinaryPath('ffmpeg', resources)).toBe(path.join(ffmpegDir, 'ffmpeg'));
+    expect(packagedFfmpegBinaryPath('ffprobe', resources)).toBe(path.join(ffmpegDir, 'ffprobe'));
+    expect(anchoredBundledBinaryPath(cli, 'ffmpeg')).toBe(path.join(ffmpegDir, 'ffmpeg'));
+    expect(anchoredBundledBinaryPath(cli, 'ffprobe')).toBe(path.join(ffmpegDir, 'ffprobe'));
   });
 
-  it('returns null when no ancestor carries the binary', async () => {
+  it('walks upward to find vendor/ffmpeg/<platform>-<arch> binaries in dev and tests', async () => {
+    const root = await tempRoot();
+    const vendorDir = path.join(root, 'vendor', 'ffmpeg', 'darwin-arm64');
+    await mkdir(vendorDir, { recursive: true });
+    await writeFile(path.join(vendorDir, 'ffmpeg'), 'binary');
+    await writeFile(path.join(vendorDir, 'ffprobe'), 'binary');
+    const nested = path.join(root, 'adapters', 'ffmpeg');
+    await mkdir(nested, { recursive: true });
+
+    expect(anchoredBundledBinaryPath(nested, 'ffmpeg', 'darwin-arm64')).toBe(path.join(vendorDir, 'ffmpeg'));
+    expect(anchoredBundledBinaryPath(nested, 'ffprobe', 'darwin-arm64')).toBe(path.join(vendorDir, 'ffprobe'));
+  });
+
+  it('returns null when no packaged or vendor binary exists', async () => {
     const root = await tempRoot();
     const nested = path.join(root, 'a', 'b');
     await mkdir(nested, { recursive: true });
 
-    expect(anchoredNodeModulesPath(nested, ['@ffprobe-installer', 'nowhere-arch', 'ffprobe'])).toBeNull();
+    expect(packagedFfmpegBinaryPath('ffmpeg', root)).toBeNull();
+    expect(packagedFfmpegBinaryPath('ffmpeg', undefined)).toBeNull();
+    expect(anchoredBundledBinaryPath(nested, 'ffprobe', 'nowhere-arch')).toBeNull();
   });
 });
 

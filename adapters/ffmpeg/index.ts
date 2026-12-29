@@ -2,7 +2,6 @@ import ffmpeg from 'fluent-ffmpeg';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,8 +37,6 @@ import {
   type StopSignal,
 } from './supervise.js';
 
-const require = createRequire(import.meta.url);
-const ffprobeInstallerSchema = z.object({ path: z.string() });
 const ffprobeDimensionsSchema = z.object({
   streams: z.array(z.object({
     width: z.number().int().positive().optional(),
@@ -175,7 +172,7 @@ export class FfmpegMediaAdapter implements MediaPort {
 
   constructor(options: FfmpegMediaAdapterOptions = {}) {
     this.runtime = options.runtime ?? fluentFfmpegRuntime;
-    this.binaryResolver = options.binaryResolver ?? nodeModuleBinaryResolver;
+    this.binaryResolver = options.binaryResolver ?? bundledVendorBinaryResolver;
     this.commandProbe = options.commandProbe ?? childProcessCommandProbe;
     this.limits = { ...DEFAULT_PROCESS_LIMITS, ...options.limits };
   }
@@ -468,7 +465,7 @@ const writeStagedJpeg = async (
 };
 
 export const resolveFfmpegBinaries = async (
-  resolver: BinaryResolver = nodeModuleBinaryResolver,
+  resolver: BinaryResolver = bundledVendorBinaryResolver,
   probe: CommandProbe = childProcessCommandProbe,
   options?: SupervisionOptions | undefined,
 ): Promise<ResolvedFfmpegBinaries> => ({
@@ -840,7 +837,7 @@ const dependencyStatus = async (
       version: null,
       source: null,
       path: null,
-      installHint: `Install ${name} or reinstall dependencies for the bundled binary`,
+      installHint: `Install ${name} or reinstall the application for the bundled binary`,
     };
   }
   const versionProbe = await probe.run(binary.path, ['-version'], options);
@@ -864,73 +861,47 @@ const mediaFailure = (cause: unknown, fallbackMessage: string): Result<never, Ap
   return { ok: false, error: appError('processing_error', message, cause) };
 };
 
-const nodeModuleBinaryResolver: BinaryResolver = {
-  bundledFfmpegPath: () => {
-    const packagedPath = packagedFfmpegPath();
-    if (packagedPath !== null) return packagedPath;
-    const required = requiredFfmpegStaticPath();
-    if (required !== null) return required;
-    return anchoredNodeModulesPath(adapterDirectory, ffmpegStaticSegments);
-  },
-  bundledFfprobePath: () => {
-    const packagedPath = packagedFfprobePath();
-    if (packagedPath !== null) return packagedPath;
-    const required = requiredFfprobeInstallerPath();
-    if (required !== null) return required;
-    return anchoredNodeModulesPath(adapterDirectory, ffprobeInstallerSegments);
-  },
-};
-
-const requiredFfmpegStaticPath = (): string | null => {
-  try {
-    const loaded: unknown = require('ffmpeg-static');
-    if (typeof loaded === 'string' && existsSync(loaded)) return loaded;
-  } catch {
-    return null;
-  }
-  return null;
-};
-
-const requiredFfprobeInstallerPath = (): string | null => {
-  try {
-    const loaded: unknown = require('@ffprobe-installer/ffprobe');
-    const parsed = ffprobeInstallerSchema.safeParse(loaded);
-    if (parsed.success && existsSync(parsed.data.path)) return parsed.data.path;
-  } catch {
-    return null;
-  }
-  return null;
+const bundledVendorBinaryResolver: BinaryResolver = {
+  bundledFfmpegPath: () => resolveBundledBinary('ffmpeg'),
+  bundledFfprobePath: () => resolveBundledBinary('ffprobe'),
 };
 
 const adapterDirectory = path.dirname(fileURLToPath(import.meta.url));
 
-const ffmpegStaticSegments = ['ffmpeg-static', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'];
+const binaryFileName = (name: 'ffmpeg' | 'ffprobe'): string =>
+  process.platform === 'win32' ? `${name}.exe` : name;
 
-const ffprobeInstallerSegments = [
-  '@ffprobe-installer',
-  `${process.platform}-${process.arch}`,
-  process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe',
-];
+const isRegularFile = (filePath: string): boolean =>
+  statSync(filePath, { throwIfNoEntry: false })?.isFile() === true;
 
-const packagedFfmpegPath = (): string | null => packagedResourcePath('node_modules', ...ffmpegStaticSegments);
-
-const packagedFfprobePath = (): string | null => packagedResourcePath('node_modules', ...ffprobeInstallerSegments);
-
-const packagedResourcePath = (...segments: string[]): string | null => {
-  const resourcesPath = process.resourcesPath;
-  if (typeof resourcesPath !== 'string' || resourcesPath.length === 0) return null;
-  const candidate = path.join(resourcesPath, 'app.asar.unpacked', ...segments);
-  return existsSync(candidate) ? candidate : null;
+const resolveBundledBinary = (name: 'ffmpeg' | 'ffprobe'): string | null => {
+  const packaged = packagedFfmpegBinaryPath(name);
+  if (packaged !== null) return packaged;
+  return anchoredBundledBinaryPath(adapterDirectory, name);
 };
 
-export const anchoredNodeModulesPath = (
-  startDirectory: string,
-  segments: readonly string[],
+export const packagedFfmpegBinaryPath = (
+  name: 'ffmpeg' | 'ffprobe',
+  resourcesPath: string | undefined = process.resourcesPath,
 ): string | null => {
+  if (typeof resourcesPath !== 'string' || resourcesPath.length === 0) return null;
+  const candidate = path.join(resourcesPath, 'ffmpeg', binaryFileName(name));
+  return isRegularFile(candidate) ? candidate : null;
+};
+
+export const anchoredBundledBinaryPath = (
+  startDirectory: string,
+  name: 'ffmpeg' | 'ffprobe',
+  platformArch = `${process.platform}-${process.arch}`,
+): string | null => {
+  const fileName = binaryFileName(name);
+  // Packaged CLI lives at Contents/Resources/cli/index.js alongside Contents/Resources/ffmpeg/.
+  const siblingPackaged = path.join(path.dirname(startDirectory), 'ffmpeg', fileName);
+  if (isRegularFile(siblingPackaged)) return siblingPackaged;
   let directory = startDirectory;
   for (;;) {
-    const candidate = path.join(directory, 'node_modules', ...segments);
-    if (existsSync(candidate)) return candidate;
+    const candidate = path.join(directory, 'vendor', 'ffmpeg', platformArch, fileName);
+    if (isRegularFile(candidate)) return candidate;
     const parent = path.dirname(directory);
     if (parent === directory) return null;
     directory = parent;

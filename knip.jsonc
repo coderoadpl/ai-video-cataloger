@@ -55,10 +55,10 @@
     // dependencies, unresolved imports, duplicate exports. Unused *exports* and
     // *types* are surfaced but do NOT fail — the layered core/contract/client API
     // is deliberately shipped ahead of some consumers, so export-level pruning
-    // would thrash. Packaging-critical deps (ffmpeg-static, @ffprobe-installer,
-    // onnxruntime-node) are PROVEN referenced via string-literal require()/import()
-    // in adapters — never blanket-ignored, so a broken packaging path surfaces
-    // here instead of shipping a green check with a broken bundle.
+    // would thrash. Packaging-critical deps (onnxruntime-node) are PROVEN
+    // referenced via string-literal require()/import() in adapters — never
+    // blanket-ignored, so a broken packaging path surfaces here instead of
+    // shipping a green check with a broken bundle.
     "files": "error",
     "dependencies": "error",
     "unlisted": "error",

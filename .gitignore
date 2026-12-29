@@ -18,3 +18,4 @@ playwright-report/
 .gallery-shots/
 
 .e2e-prerelease/
+vendor/ffmpeg/
