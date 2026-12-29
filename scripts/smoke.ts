@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   accessSync,
   constants,
@@ -220,6 +220,19 @@ const checkInstalledTree = (): void => {
       'Bundled FFmpeg/ffprobe binaries are missing or not executable. ' +
         `Run: pnpm run ffmpeg:build\n  ${ffmpegProblems.join('\n  ')}`,
     );
+  }
+
+  const vendorFfmpegDir = join(rootDir, 'vendor', 'ffmpeg', `${process.platform}-${process.arch}`);
+  const licenceCheck = spawnSync(
+    process.execPath,
+    [join(rootDir, 'scripts/ffmpeg-licence.mjs'), vendorFfmpegDir],
+    { cwd: rootDir, encoding: 'utf8' },
+  );
+  if (licenceCheck.error !== undefined) {
+    fail(`ffmpeg-licence check could not run: ${String(licenceCheck.error)}`);
+  }
+  if (licenceCheck.status !== 0) {
+    fail((licenceCheck.stderr || licenceCheck.stdout || 'ffmpeg-licence check failed').trim());
   }
 };
 

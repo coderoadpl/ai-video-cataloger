@@ -1,10 +1,14 @@
 import { execFile } from 'node:child_process';
-import { access, constants, readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { checkFfmpegBundleGate, verifyNoticesAgainstManifest } from './ffmpeg-licence.mjs';
+
 const execFileAsync = promisify(execFile);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const appPath = process.argv[2] ?? 'release/mac-arm64/AI Video Cataloger.app';
 
@@ -90,34 +94,54 @@ if (cliOnnxInfo === null || !cliOnnxInfo.isFile()) {
   console.log('verify-package: packaged CLI resolves onnxruntime-node via cli/node_modules');
 }
 
-const bundledFfmpegAssets = [
-  ['ffmpeg', path.join('ffmpeg', 'ffmpeg'), true],
-  ['ffprobe', path.join('ffmpeg', 'ffprobe'), true],
-  ['ffmpeg manifest', path.join('ffmpeg', 'manifest.json'), false],
-  ['ffmpeg build recipe', path.join('ffmpeg', 'build-ffmpeg.mjs'), false],
-  ['FFmpeg LGPL patch', path.join('ffmpeg', '8.1.4-lgpl-only.patch'), false],
-  ['FFmpeg LGPL licence', path.join('ffmpeg', 'licenses', 'ffmpeg-COPYING.LGPLv2.1'), false],
-  ['FFmpeg LICENSE.md', path.join('ffmpeg', 'licenses', 'ffmpeg-LICENSE.md'), false],
-  ['FFmpeg additional notices', path.join('ffmpeg', 'licenses', 'ffmpeg-additional-notices.txt'), false],
-  ['dav1d licence', path.join('ffmpeg', 'licenses', 'dav1d-COPYING'), false],
-];
-for (const [label, relative, executable] of bundledFfmpegAssets) {
-  const assetPath = path.join(appPath, 'Contents', 'Resources', relative);
-  const assetInfo = await stat(assetPath).catch(() => null);
-  if (assetInfo === null || !assetInfo.isFile()) {
-    fail(`packaged app is missing bundled ${label} (expected ${assetPath})`);
+const noticesPath = path.join(appPath, 'Contents', 'Resources', 'THIRD_PARTY_NOTICES.md');
+const noticesInfo = await stat(noticesPath).catch(() => null);
+if (noticesInfo === null || !noticesInfo.isFile() || noticesInfo.size === 0) {
+  fail(`packaged app is missing bundled third-party notices (expected ${noticesPath})`);
+} else {
+  console.log('verify-package: bundled third-party notices present at Contents/Resources/THIRD_PARTY_NOTICES.md');
+}
+
+for (const filename of ['LICENSE', 'LICENSES.chromium.html']) {
+  const sourcePath = path.join(repoRoot, 'node_modules', 'electron', 'dist', filename);
+  const bundledPath = path.join(appPath, 'Contents', 'Resources', 'electron-licenses', filename);
+  const bundledInfo = await lstat(bundledPath).catch(() => null);
+  if (bundledInfo === null || bundledInfo.isSymbolicLink() || !bundledInfo.isFile()) {
+    fail(`packaged app is missing bundled Electron ${filename} (expected ${bundledPath})`);
     continue;
   }
-  if (executable) {
-    try {
-      await access(assetPath, constants.X_OK);
-      console.log(`verify-package: bundled ${label} present and executable at Contents/Resources/${relative}`);
-    } catch {
-      fail(`bundled ${label} is not executable at ${assetPath}`);
-    }
+  const [sourceBytes, bundledBytes] = await Promise.all([readFile(sourcePath), readFile(bundledPath)]);
+  if (!sourceBytes.equals(bundledBytes)) {
+    fail(`bundled Electron ${filename} does not match ${sourcePath}`);
   } else {
-    console.log(`verify-package: bundled ${label} present at Contents/Resources/${relative}`);
+    console.log(`verify-package: bundled Electron ${filename} matches installed electron package (${String(bundledBytes.length)} bytes)`);
   }
+}
+
+const bundledFfmpegDir = path.join(appPath, 'Contents', 'Resources', 'ffmpeg');
+const licenceReport = checkFfmpegBundleGate({
+  ffmpegDir: bundledFfmpegDir,
+  mode: 'signed',
+});
+if (!licenceReport.ok) {
+  fail(`bundled FFmpeg/ffprobe failed LGPL licence gate:\n  - ${licenceReport.reasons.join('\n  - ')}`);
+} else {
+  console.log(
+    `verify-package: bundled ffmpeg ${licenceReport.results.ffmpeg.version}, ffprobe ${licenceReport.results.ffprobe.version}, and all manifest-tracked files passed signed LGPL licence gate`,
+  );
+}
+
+try {
+  const noticesText = await readFile(noticesPath, 'utf8');
+  const manifest = JSON.parse(await readFile(path.join(bundledFfmpegDir, 'manifest.json'), 'utf8'));
+  const noticesCheck = verifyNoticesAgainstManifest(noticesText, manifest);
+  if (!noticesCheck.ok) {
+    fail(`bundled THIRD_PARTY_NOTICES.md disagrees with manifest:\n  - ${noticesCheck.problems.join('\n  - ')}`);
+  } else {
+    console.log('verify-package: bundled THIRD_PARTY_NOTICES.md matches manifest and includes IJG notice');
+  }
+} catch (error) {
+  fail(`could not validate bundled THIRD_PARTY_NOTICES.md against manifest: ${error.message}`);
 }
 
 try {

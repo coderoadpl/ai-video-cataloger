@@ -14,6 +14,10 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Added
+
+- Enforce the LGPL-2.1+ FFmpeg/ffprobe licence gate (`scripts/ffmpeg-licence.mjs`) in `smoke`, `electron:package` (before DMG creation), and `verify:package`, and package `THIRD_PARTY_NOTICES.md` alongside the FFmpeg and dav1d licence texts.
+
 ### Changed
 
 - Build bundled LGPL-2.1+ FFmpeg (`8.1.4`) and `ffprobe` with static `libdav1d` (`1.6.0`) from official verified source tarballs via `pnpm run ffmpeg:build` into `vendor/ffmpeg/darwin-arm64/` and package them alongside their upstream licence texts, compiled-file notices, and build recipe under `Contents/Resources/ffmpeg/`. AVI files with TrueMotion 1 video are no longer decoded.
