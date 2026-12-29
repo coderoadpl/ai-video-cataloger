@@ -854,7 +854,7 @@ describe('MapCanvas keyboard focus', () => {
     expect(document.activeElement).toBe(canvas);
   });
 
-  it.each([['first', 0.525, 0.55], ['last', 0.55, 0.525]])('moves focus to the map when a focused group only loses its %s file', (_name, lone, pair) => {
+  it.each([['left', 0.525, 0.55], ['right', 0.55, 0.525]])('moves focus to the map when a focused group only loses the file on its %s', (_side, lone, pair) => {
     const canvas = renderAt(2, [
       at(lone, 0.51, 'lone.mp4'), at(pair, 0.51, 'pair-a.mp4'), at(pair, 0.511, 'pair-b.mp4'),
     ]);
@@ -869,6 +869,66 @@ describe('MapCanvas keyboard focus', () => {
     expect(screen.getByLabelText('lone.mp4')).toBeDefined();
     expect(screen.getByTestId('map-cluster').textContent).toBe('2');
     expect(document.activeElement).toBe(canvas);
+  });
+
+  it('moves focus to the map when a resize swaps a file in the focused group', () => {
+    let resize: (height: number) => void = () => undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: { contentRect: { width: number; height: number } }[]) => void) {
+        resize = (height) => callback([{ contentRect: { width: 800, height } }]);
+      }
+      observe() { return undefined; }
+      disconnect() { return undefined; }
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const canvas = renderAt(2, [at(0.51, 0.5, 'a.mp4'), at(0.48, 0.5, 'b.mp4'), at(0.54, 0.5, 'c.mp4')]);
+    act(() => resize(600));
+    const group = screen.getByTestId('map-cluster');
+    expect(screen.getByLabelText('c.mp4')).toBeDefined();
+    act(() => {
+      group.focus();
+    });
+
+    act(() => resize(602));
+    expect(screen.getByLabelText('c.mp4')).toBeDefined();
+    expect(document.activeElement).toBe(group);
+
+    act(() => resize(605));
+    expect(screen.getByLabelText('b.mp4')).toBeDefined();
+    expect(document.activeElement).toBe(canvas);
+  });
+
+  it('moves focus to the map when a refresh swaps a file in the focused group, but not when it changes other pins', () => {
+    const [a, b, c, far] = [at(0.51, 0.5, 'a.mp4'), at(0.511, 0.5, 'b.mp4'), at(0.509, 0.5, 'c.mp4'), at(0.7, 0.5, 'far.mp4')];
+    const Harness = () => {
+      const [items, setItems] = useState([a, b]);
+      return (
+        <>
+          <button type="button" data-testid="add-far" onClick={() => setItems([a, b, far])}>Add</button>
+          <button type="button" data-testid="swap" onClick={() => setItems([c, b])}>Swap</button>
+          <MapCanvas
+            locations={items}
+            initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+            focusFingerprint={null}
+            onFocusConsumed={vi.fn()}
+            onOpenPreview={vi.fn()}
+            onOpenPhoto={vi.fn()}
+          />
+        </>
+      );
+    };
+    renderThemed(<Harness />);
+    const group = screen.getByTestId('map-cluster');
+    act(() => {
+      group.focus();
+    });
+
+    fireEvent.click(screen.getByTestId('add-far'));
+    expect(screen.getByLabelText('far.mp4')).toBeDefined();
+    expect(document.activeElement).toBe(group);
+
+    fireEvent.click(screen.getByTestId('swap'));
+    expect(document.activeElement).toBe(screen.getByTestId('map-canvas'));
   });
 
   it('keeps focus on the same pin through a zoom, even when another pin takes over its grid cell', () => {

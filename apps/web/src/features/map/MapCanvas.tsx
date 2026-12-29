@@ -34,11 +34,11 @@ const worldCopyOffsetsPx = (viewport: Viewport): number[] => {
 const isControlTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest('button, [data-testid="map-pin-popover"]') !== null;
 
-const isFocusLost = (active: Element | null, detachedMarker: Element, ownerDocument: Document): boolean =>
+const isFocusLost = (active: Element | null, formerMarker: Element, ownerDocument: Document): boolean =>
   active === null
   || active === ownerDocument.body
   || active === ownerDocument.documentElement
-  || active === detachedMarker;
+  || active === formerMarker;
 
 const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
 
@@ -74,12 +74,12 @@ export const MapCanvas = ({
   const theme = useTheme();
   const dictionary = useDictionary();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const focusedMarkerRef = useRef<HTMLButtonElement | null>(null);
-  const handleMarkerFocus = useCallback((event: FocusEvent<HTMLButtonElement>) => {
-    focusedMarkerRef.current = event.currentTarget;
-  }, []);
+  const focusedMarkerRef = useRef<{ element: HTMLButtonElement; key: string; items: MapCluster['items'] } | null>(null);
+  const handleMarkerFocus = (event: FocusEvent<HTMLButtonElement>, { key, items }: { key: string; items: MapCluster['items'] }) => {
+    focusedMarkerRef.current = { element: event.currentTarget, key, items };
+  };
   const handleMarkerBlur = useCallback((event: FocusEvent<HTMLButtonElement>) => {
-    if (focusedMarkerRef.current === event.currentTarget) focusedMarkerRef.current = null;
+    if (focusedMarkerRef.current?.element === event.currentTarget) focusedMarkerRef.current = null;
   }, []);
   const [size, setSize] = useState(FALLBACK_SIZE);
   const [viewport, setViewport] = useState<Viewport>(
@@ -144,11 +144,15 @@ export const MapCanvas = ({
 
   useLayoutEffect(() => {
     const focusedMarker = focusedMarkerRef.current;
-    if (focusedMarker === null || focusedMarker.isConnected) return;
+    if (focusedMarker === null) return;
+    const { element, key, items } = focusedMarker;
+    // The key only holds the first file and the count, so a resize or a data refresh can swap the others.
+    const rendered = element.isConnected ? clusters.find((cluster) => cluster.key === key) : undefined;
+    if (rendered?.items.every((item, position) => item.id === items[position]?.id) === true) return;
     focusedMarkerRef.current = null;
     const container = containerRef.current;
     if (container === null || !container.isConnected) return;
-    if (isFocusLost(container.ownerDocument.activeElement, focusedMarker, container.ownerDocument)) {
+    if (isFocusLost(container.ownerDocument.activeElement, element, container.ownerDocument)) {
       container.focus({ preventScroll: true });
     }
   });
@@ -323,7 +327,7 @@ export const MapCanvas = ({
                 data-approximate={approximate}
                 data-media={location.media}
                 aria-label={location.finalName ?? location.fileName}
-                onFocus={handleMarkerFocus}
+                onFocus={(event) => handleMarkerFocus(event, cluster)}
                 onBlur={handleMarkerBlur}
                 onClick={() => setSelectedFingerprint(location.fingerprint)}
                 sx={{
@@ -355,7 +359,7 @@ export const MapCanvas = ({
             tabIndex={cluster.tabIndex}
             data-approximate={clusterHasApproximate}
             aria-label={dictionary.map.clusterLabel(cluster.count)}
-            onFocus={handleMarkerFocus}
+            onFocus={(event) => handleMarkerFocus(event, cluster)}
             onBlur={handleMarkerBlur}
             onClick={() => handleClusterClick(cluster)}
             style={{ left: cluster.x - 16, top: cluster.y - 16 }}
