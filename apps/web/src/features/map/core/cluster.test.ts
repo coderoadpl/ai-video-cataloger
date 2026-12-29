@@ -174,4 +174,28 @@ describe('visibleClusters', () => {
       expect(second?.items.map((item) => item.id)).toEqual(first?.items.map((item) => item.id));
     }
   });
+
+  it('never cuts a group at the edge of the visible range while panning', () => {
+    const items: LocatedItem[] = Array.from({ length: 3_600 }, (_, index) => ({
+      id: `item-${String(index)}`,
+      lon: -30 + (index % 60),
+      lat: -30 + Math.floor(index / 60),
+    }));
+    const index = buildSpatialIndex(items);
+    const start = { width: 400, height: 300, scale: 11, centerX: 0.5, centerY: 0.5 };
+    const membersById = new Map<string, string>();
+    let seenAgain = 0;
+
+    for (let step = 0; step < 40; step += 1) {
+      for (const cluster of visibleClusters(index, panViewport(start, step * 7, step * -5))) {
+        const members = cluster.items.map((item) => item.id).sort().join(',');
+        const known = membersById.get(cluster.id);
+        if (known !== undefined) seenAgain += 1;
+        expect(members).toBe(known ?? members);
+        membersById.set(cluster.id, members);
+      }
+    }
+
+    expect(seenAgain).toBeGreaterThan(0);
+  });
 });
