@@ -144,10 +144,13 @@ export const GENERATED_LICENSE_FILE = 'licenses/ffmpeg-additional-notices.txt';
 export const REQUIRED_IJG_NOTICE =
   'This software is based in part on the work of the Independent JPEG Group.';
 
-const ALLOWED_NOTICE_CLASSES = new Set(['lgpl-2.1-plus', 'ijg', 'bsd', 'mit', 'isc', 'zlib', 'bsl-1.0']);
+const ORDERED_NOTICE_CLASSES = ['lgpl-2.1-plus', 'ijg', 'bsd', 'mit', 'isc', 'zlib', 'bsl-1.0'];
 const UNLICENSED_INPUT_CLASSES = new Set(['build-generated', 'bin2c-resource']);
-const isAllowedSourceClass = (cls) =>
-  UNLICENSED_INPUT_CLASSES.has(cls) || cls.split('+').every((part) => ALLOWED_NOTICE_CLASSES.has(part));
+const isAllowedSourceClass = (cls) => {
+  if (UNLICENSED_INPUT_CLASSES.has(cls)) return true;
+  const parts = cls.split('+');
+  return cls.length > 0 && cls === ORDERED_NOTICE_CLASSES.filter((known) => parts.includes(known)).join('+');
+};
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const arraysEqual = (left, right) =>
@@ -477,7 +480,7 @@ export const validateFfmpegManifest = (
           if (!UNLICENSED_INPUT_CLASSES.has(cls) && (component === 'dav1d' || cls !== 'lgpl-2.1-plus')) {
             expectedNoticeFileCount += count;
           }
-          if (!isAllowedSourceClass(cls) && count > 0) {
+          if (!isAllowedSourceClass(cls)) {
             reasons.push(`manifest: sourceAudit.${component} contains disallowed class "${cls}" (${String(count)})`);
           }
         }
