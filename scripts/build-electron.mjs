@@ -1,5 +1,11 @@
 import { build } from 'esbuild';
 import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ESBUILD_TARGETS, writeEsbuildBundleMeta } from './bundle-meta.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const requireShim = [
   'import { createRequire as __avcCreateRequire } from "node:module";',
@@ -17,25 +23,18 @@ const googleOAuthDefines = {
 
 await rm('dist-electron', { recursive: true, force: true });
 
-await Promise.all([
+const [mainResult, preloadResult] = await Promise.all([
   build({
-    entryPoints: ['apps/desktop/src/main.ts'],
-    outfile: 'dist-electron/main.js',
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
-    external: ['electron', 'onnxruntime-node'],
+    ...ESBUILD_TARGETS.main,
+    metafile: true,
     banner: { js: requireShim },
     define: googleOAuthDefines,
   }),
   build({
-    entryPoints: ['apps/desktop/src/preload.ts'],
-    outfile: 'dist-electron/preload.cjs',
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    target: 'node22',
-    external: ['electron'],
+    ...ESBUILD_TARGETS.preload,
+    metafile: true,
   }),
 ]);
+
+writeEsbuildBundleMeta({ target: 'main', metafile: mainResult.metafile, repoRoot });
+writeEsbuildBundleMeta({ target: 'preload', metafile: preloadResult.metafile, repoRoot });
