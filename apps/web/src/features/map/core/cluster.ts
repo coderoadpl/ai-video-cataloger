@@ -101,25 +101,24 @@ export const buildSpatialIndex = (items: readonly LocatedItem[]): SpatialIndex =
   0,
 );
 
+// Cells follow the nearest power-of-two scale, so a smooth zoom regroups pins once per doubling
+// instead of on every step, and zooming in only ever splits groups.
+const clusterCellSize = (viewport: Viewport, cellPx: number): number =>
+  (cellPx * viewport.scale) / (worldSizePx(viewport) * 2 ** Math.round(Math.log2(viewport.scale)));
+
 const clampToViewportRange = (
   viewport: Viewport,
   overscanPx: number,
-  cellPx: number,
+  cell: number,
 ): { minX: number; minY: number; maxX: number; maxY: number } => {
   const world = worldSizePx(viewport);
-  const leftWorldPx = viewport.centerX * world - viewport.width / 2 - overscanPx;
-  const rightWorldPx = viewport.centerX * world + viewport.width / 2 + overscanPx;
-  const topWorldPx = viewport.centerY * world - viewport.height / 2 - overscanPx;
-  const bottomWorldPx = viewport.centerY * world + viewport.height / 2 + overscanPx;
-  const minCol = Math.floor(leftWorldPx / cellPx);
-  const maxCol = Math.ceil(rightWorldPx / cellPx);
-  const minRow = Math.floor(topWorldPx / cellPx);
-  const maxRow = Math.ceil(bottomWorldPx / cellPx);
+  const halfWidth = (viewport.width / 2 + overscanPx) / world;
+  const halfHeight = (viewport.height / 2 + overscanPx) / world;
   return {
-    minX: (minCol * cellPx) / world,
-    minY: (minRow * cellPx) / world,
-    maxX: (maxCol * cellPx) / world,
-    maxY: (maxRow * cellPx) / world,
+    minX: Math.floor((viewport.centerX - halfWidth) / cell) * cell,
+    minY: Math.floor((viewport.centerY - halfHeight) / cell) * cell,
+    maxX: Math.ceil((viewport.centerX + halfWidth) / cell) * cell,
+    maxY: Math.ceil((viewport.centerY + halfHeight) / cell) * cell,
   };
 };
 
@@ -133,10 +132,9 @@ export const visibleClusters = (
   viewport: Viewport,
   options: VisibleClustersOptions = {},
 ): MapCluster[] => {
-  const cellPx = options.cellPx ?? 56;
+  const cell = clusterCellSize(viewport, options.cellPx ?? 56);
   const overscanPx = options.overscanPx ?? 64;
-  const world = worldSizePx(viewport);
-  const { minX, minY, maxX, maxY } = clampToViewportRange(viewport, overscanPx, cellPx);
+  const { minX, minY, maxX, maxY } = clampToViewportRange(viewport, overscanPx, cell);
   const buckets = new Map<string, MapCluster>();
 
   const visit = (node: SpatialIndex): void => {
@@ -144,7 +142,7 @@ export const visibleClusters = (
     const point = node.point;
     if (point.x >= minX && point.x < maxX && point.y >= minY && point.y < maxY) {
       const screen: UnitPoint = toScreen(point, viewport);
-      const id = `${Math.floor((point.x * world) / cellPx)}:${Math.floor((point.y * world) / cellPx)}`;
+      const id = `${Math.floor(point.x / cell)}:${Math.floor(point.y / cell)}`;
       const bucket = buckets.get(id) ?? { id, x: 0, y: 0, count: 0, items: [] };
       bucket.x += screen.x;
       bucket.y += screen.y;

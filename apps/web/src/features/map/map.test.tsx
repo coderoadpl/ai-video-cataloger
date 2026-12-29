@@ -108,10 +108,10 @@ describe('MapView', () => {
       totalFiles: 5,
       locatedFiles: 5,
       locations: [
-        location({ fingerprint: 'a', lat: 50.02, lon: 10.005 }),
-        location({ fingerprint: 'b', lat: 50.02, lon: 10.025 }),
-        location({ fingerprint: 'c', lat: 50.035, lon: 10.005 }),
-        location({ fingerprint: 'd', lat: 50.035, lon: 10.025 }),
+        location({ fingerprint: 'a', lat: 50.035, lon: 10 }),
+        location({ fingerprint: 'b', lat: 50.035, lon: 10.02 }),
+        location({ fingerprint: 'c', lat: 50.05, lon: 10 }),
+        location({ fingerprint: 'd', lat: 50.05, lon: 10.02 }),
         location({ fingerprint: 'far', lat: 50.3, lon: 10.5 }),
       ],
     });

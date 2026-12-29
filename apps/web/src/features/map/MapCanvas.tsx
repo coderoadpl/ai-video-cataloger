@@ -248,8 +248,8 @@ export const MapCanvas = ({
             strokeWidth={1}
           />
         ))}
-        {worldCopyOffsetsPx(viewport).map((offsetPx) => (
-          <g key={offsetPx} transform={`translate(${offsetPx + viewport.width / 2 - viewport.centerX * world} ${viewport.height / 2 - viewport.centerY * world}) scale(${world})`}>
+        {worldCopyOffsetsPx(viewport).map((offsetPx, copy) => (
+          <g key={copy} transform={`translate(${offsetPx + viewport.width / 2 - viewport.centerX * world} ${viewport.height / 2 - viewport.centerY * world}) scale(${world})`}>
             {landPolygons.map((points, index) => (
               <polygon
                 key={index}

@@ -100,6 +100,39 @@ describe('visibleClusters', () => {
     expect(new Set(allIds).size).toBe(110);
   });
 
+  it('regroups pins at most once per doubling and only splits them during a smooth zoom in', () => {
+    const items: LocatedItem[] = Array.from({ length: 40 }, (_, index) => ({
+      id: `item-${String(index)}`,
+      lon: 10 + (index % 8) * 0.03,
+      lat: 48 + Math.floor(index / 8) * 0.02,
+    }));
+    const index = buildSpatialIndex(items);
+    const center = project({ lon: 10.1, lat: 48.04 });
+    const groupsAt = (scale: number): string[] =>
+      visibleClusters(index, { width: 800, height: 600, scale, centerX: center.x, centerY: center.y })
+        .map((cluster) => cluster.items.map((item) => item.id).sort().join(','))
+        .sort();
+
+    const steps = Array.from({ length: 101 }, (_, step) => groupsAt(200 * 4 ** (step / 100)));
+    const changes = steps.filter((groups, step) => step > 0 && groups.join('|') !== steps[step - 1]?.join('|'));
+
+    expect(changes.length).toBeGreaterThan(0);
+    expect(changes.length).toBeLessThanOrEqual(2);
+    const counts = steps.map((groups) => groups.length);
+    expect(counts).toEqual([...counts].sort((left, right) => left - right));
+  });
+
+  it('keeps grid cells between 39 and 80 pixels wide at every scale', () => {
+    for (const scale of [1, 1.4, 1.5, 100, 725, 4096]) {
+      const viewport = { width: 800, height: 600, scale, centerX: 0, centerY: 0.5 };
+      const pair = (gapPx: number): LocatedItem[] => [0, gapPx].map((offset) => ({
+        id: `pin-${String(offset)}`, lon: ((offset + 0.001) / (600 * scale)) * 360 - 180, lat: 0,
+      }));
+      expect(clusterItems(pair(39), viewport)).toHaveLength(1);
+      expect(clusterItems(pair(80), viewport)).toHaveLength(2);
+    }
+  });
+
   it('excludes points well outside the viewport once panned far away', () => {
     const items: LocatedItem[] = [
       { id: 'near', lon: 0, lat: 0 },
