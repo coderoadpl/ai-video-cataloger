@@ -26,9 +26,6 @@ export const useCatalogWorkspace = (folder: string | null) => {
 
   const selectedSnapshotRef = useRef<{ path: string; contentHash: string | null } | null>(null);
   useEffect(() => {
-    selectedSnapshotRef.current = null;
-  }, [folder]);
-  useEffect(() => {
     if (selected !== null) selectedSnapshotRef.current = { path: selected.path, contentHash: selected.contentHash };
   }, [selected]);
   useEffect(() => {
@@ -37,6 +34,7 @@ export const useCatalogWorkspace = (folder: string | null) => {
     const freshVideos = tree.root === null ? catalog.videos : [...catalog.videos, ...flattenTreeVideos(tree.root)];
     if (freshVideos.some((video) => video.path === currentKey)) return;
     if (videoRegistry.lookup(currentKey) !== null) return;
+    if (selectedSnapshotRef.current?.path !== currentKey) return;
     const followed = followRenamedKey(selectedSnapshotRef.current, freshVideos);
     if (followed !== null && followed !== currentKey) followRename(currentKey, followed);
   }, [catalog.videos, tree.root, catalog.selectedKey, followRename, videoRegistry]);

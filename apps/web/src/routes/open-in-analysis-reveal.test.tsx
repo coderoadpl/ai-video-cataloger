@@ -511,6 +511,35 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
     expect(list.scrollTop).toBe(120);
   });
 
+  it('keeps a reveal of a file that is not listed yet while another video is selected', async () => {
+    let includeTarget = false;
+    server.use(
+      http.get('/api/scan', () => HttpResponse.json({
+        ok: true,
+        data: makeScanData(FOLDER, makeVideoSeries(FOLDER, includeTarget ? 20 : 5)),
+      })),
+    );
+
+    let api: WorkspaceHarnessApi | null = null;
+    const { queryClient } = renderThemed(
+      <WorkspaceHarness initialFolder={FOLDER} onReady={(next) => { api = next; }} />,
+    );
+
+    fireEvent.click(await screen.findByText('v-00.mp4'));
+    act(() => {
+      api?.revealKey(`${FOLDER}/v-19.mp4`);
+    });
+
+    includeTarget = true;
+    await queryClient.invalidateQueries({ queryKey: actions.scan({ folder: FOLDER }).queryKey.slice(0, 1) });
+
+    await waitFor(() => {
+      const row = document.querySelector('[data-testid="video-item"][data-video-filename="v-19.mp4"]');
+      expect(row?.className).toContain('Mui-selected');
+    });
+    expectRowVisible(screen.getByRole('list'), 19 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
+  });
+
   it('clears a waiting reveal request when the folder changes', async () => {
     const folderBVideos = makeVideoSeries(OTHER_FOLDER, 20);
     server.use(

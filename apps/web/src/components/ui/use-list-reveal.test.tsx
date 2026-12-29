@@ -364,6 +364,39 @@ describe('useWindowedListReveal', () => {
     expect(list.scrollTop).toBe(1400);
   });
 
+  it('keeps the revealed row visible when a later scan inserts rows above it', () => {
+    const targetKey = '/videos/v-15.mp4';
+    const allRows = makeRows(60);
+    const indexedRows = allRows.filter((_, index) => index % 5 === 0);
+    const { rerender } = render(
+      <Harness rows={indexedRows} revealRequest={{ key: targetKey, token: 1 }} />,
+    );
+    const list = screen.getByTestId('reveal-list');
+    expect(list.scrollTop).toBe(0);
+
+    rerender(<Harness rows={allRows} revealRequest={{ key: targetKey, token: 1 }} />);
+
+    expect(list.scrollTop).toBeLessThanOrEqual(15 * 96);
+    expect(list.scrollTop + list.clientHeight).toBeGreaterThanOrEqual(16 * 96);
+    expect(list.querySelector(`[data-row-key="${targetKey}"]`)).not.toBeNull();
+  });
+
+  it('leaves the list alone when rows are inserted after the user scrolled by hand', () => {
+    const targetKey = '/videos/v-15.mp4';
+    const allRows = makeRows(60);
+    const indexedRows = allRows.filter((_, index) => index % 5 === 0);
+    const { rerender } = render(
+      <Harness rows={indexedRows} revealRequest={{ key: targetKey, token: 1 }} />,
+    );
+    const list = screen.getByTestId('reveal-list');
+    list.scrollTop = 40;
+    fireEvent.scroll(list);
+
+    rerender(<Harness rows={allRows} revealRequest={{ key: targetKey, token: 1 }} />);
+
+    expect(list.scrollTop).toBe(40);
+  });
+
   it('scrolls again on a second request for the same key', () => {
     const rows = makeRows(20);
     const targetKey = '/videos/v-15.mp4';

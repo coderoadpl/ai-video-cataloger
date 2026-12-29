@@ -80,7 +80,7 @@ const readVerticalPadding = (element: HTMLElement): { top: number; bottom: numbe
 type RevealStatus =
   | { phase: 'idle' }
   | { phase: 'pending'; token: number }
-  | { phase: 'revealed'; token: number; key: string; lastViewportHeight: number }
+  | { phase: 'revealed'; token: number; key: string; lastViewportHeight: number; lastRowTop: number }
   | { phase: 'done'; token: number };
 
 interface UseWindowedListRevealOptions {
@@ -185,64 +185,38 @@ export const useWindowedListReveal = ({
 
     if (status.phase === 'done') return;
 
-    if (status.phase === 'pending') {
-      if (element === null || targetIndex < 0) return;
-      const effectiveViewportHeight = element.clientHeight || viewportHeight;
-      if (effectiveViewportHeight <= 0) return;
-
-      const padding = readVerticalPadding(element);
-      const rowTop = padding.top + (offsets[targetIndex] ?? 0);
-      const rowBottom = padding.top + (offsets[targetIndex + 1] ?? 0);
-      const totalContentHeight = padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom;
-      const nextScrollTop = computeRevealScrollTop({
-        rowTop,
-        rowBottom,
-        viewportHeight: effectiveViewportHeight,
-        scrollTop: element.scrollTop,
-        totalContentHeight,
-        mode: 'reveal',
-      });
-      if (nextScrollTop !== null) {
-        applyProgrammaticScroll(element, nextScrollTop);
-      }
-      statusRef.current = {
-        phase: 'revealed',
-        token: revealRequest.token,
-        key: revealRequest.key,
-        lastViewportHeight: effectiveViewportHeight,
-      };
-      return;
-    }
-
-    if (status.key !== revealRequest.key || targetIndex < 0) {
+    if (status.phase === 'revealed' && (status.key !== revealRequest.key || targetIndex < 0)) {
       statusRef.current = { phase: 'done', token: status.token };
       return;
     }
 
-    if (element === null) return;
+    if (element === null || targetIndex < 0) return;
     const effectiveViewportHeight = element.clientHeight || viewportHeight;
     if (effectiveViewportHeight <= 0) return;
 
-    if (effectiveViewportHeight < status.lastViewportHeight) {
-      const padding = readVerticalPadding(element);
-      const rowTop = padding.top + (offsets[targetIndex] ?? 0);
-      const rowBottom = padding.top + (offsets[targetIndex + 1] ?? 0);
-      const totalContentHeight = padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom;
+    const padding = readVerticalPadding(element);
+    const rowTop = padding.top + (offsets[targetIndex] ?? 0);
+    const layoutUnchanged =
+      status.phase === 'revealed' &&
+      effectiveViewportHeight >= status.lastViewportHeight &&
+      rowTop === status.lastRowTop;
+    if (!layoutUnchanged) {
       const nextScrollTop = computeRevealScrollTop({
         rowTop,
-        rowBottom,
+        rowBottom: padding.top + (offsets[targetIndex + 1] ?? 0),
         viewportHeight: effectiveViewportHeight,
         scrollTop: element.scrollTop,
-        totalContentHeight,
-        mode: 'keep-visible',
+        totalContentHeight: padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom,
+        mode: status.phase === 'pending' ? 'reveal' : 'keep-visible',
       });
-      if (nextScrollTop !== null) {
-        applyProgrammaticScroll(element, nextScrollTop);
-      }
+      if (nextScrollTop !== null) applyProgrammaticScroll(element, nextScrollTop);
     }
     statusRef.current = {
-      ...status,
+      phase: 'revealed',
+      token: revealRequest.token,
+      key: revealRequest.key,
       lastViewportHeight: effectiveViewportHeight,
+      lastRowTop: rowTop,
     };
   }, [elementRef, offsets, revealRequest, syncScrollTop, targetIndex, viewportHeight]);
 
