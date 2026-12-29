@@ -144,20 +144,10 @@ export const GENERATED_LICENSE_FILE = 'licenses/ffmpeg-additional-notices.txt';
 export const REQUIRED_IJG_NOTICE =
   'This software is based in part on the work of the Independent JPEG Group.';
 
-export const DISALLOWED_SOURCE_CLASSES = Object.freeze(
-  new Set([
-    'gpl',
-    'lgpl-3.0',
-    'agpl',
-    'apache',
-    'mpl',
-    'nonfree',
-    'spdx-disallowed',
-    'unknown',
-    'no-notice',
-    'unknown-generated',
-  ]),
-);
+const ALLOWED_NOTICE_CLASSES = new Set(['lgpl-2.1-plus', 'ijg', 'bsd', 'mit', 'isc', 'zlib', 'bsl-1.0']);
+const UNLICENSED_INPUT_CLASSES = new Set(['build-generated', 'bin2c-resource']);
+const isAllowedSourceClass = (cls) =>
+  UNLICENSED_INPUT_CLASSES.has(cls) || cls.split('+').every((part) => ALLOWED_NOTICE_CLASSES.has(part));
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const arraysEqual = (left, right) =>
@@ -452,6 +442,7 @@ export const validateFfmpegManifest = (
     mesonArgs: expectedRecipe.dav1d.mesonArgs,
   });
 
+  let expectedNoticeFileCount = 0;
   for (const component of ['ffmpeg', 'dav1d']) {
     const auditEntry = manifest.sourceAudit?.[component];
     const countsObj = auditEntry?.countsByClass;
@@ -483,7 +474,10 @@ export const validateFfmpegManifest = (
             continue;
           }
           sum += count;
-          if (DISALLOWED_SOURCE_CLASSES.has(cls) && count > 0) {
+          if (!UNLICENSED_INPUT_CLASSES.has(cls) && (component === 'dav1d' || cls !== 'lgpl-2.1-plus')) {
+            expectedNoticeFileCount += count;
+          }
+          if (!isAllowedSourceClass(cls) && count > 0) {
             reasons.push(`manifest: sourceAudit.${component} contains disallowed class "${cls}" (${String(count)})`);
           }
         }
@@ -508,6 +502,12 @@ export const validateFfmpegManifest = (
         }
       }
     }
+  }
+
+  if (manifest.sourceAudit?.additionalNoticeFileCount !== expectedNoticeFileCount) {
+    reasons.push(
+      `manifest: sourceAudit.additionalNoticeFileCount mismatch (got ${String(manifest.sourceAudit?.additionalNoticeFileCount ?? 'missing')}, expected ${String(expectedNoticeFileCount)})`,
+    );
   }
 
   for (const tool of ['ffmpeg', 'ffprobe']) {
