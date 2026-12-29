@@ -208,20 +208,20 @@ describe('visibleClusters', () => {
     expect(seenAgain).toBeGreaterThan(0);
   });
 
-  it('keeps a pin in view when most of its group lies beyond the edge', () => {
+  it.each([
+    { name: 'left', column: 6, pinPx: 78.5, restPx: 0.5, edgePx: 78 },
+    { name: 'right', column: 6, pinPx: 0.5, restPx: 78.5, edgePx: 1 - 800 },
+  ])('keeps a pin in view when most of its group lies beyond the $name edge', ({ column, pinPx, restPx, edgePx }) => {
     const scale = 1.414;
     const world = 600 * scale;
     const cell = 56 / (600 * 2 ** Math.round(Math.log2(scale)));
-    const edge = 6 * cell;
-    const at = (screenX: number, id: string): LocatedItem => ({ id, lon: (edge + (screenX + 78) / world) * 360 - 180, lat: 0 });
-    const items = [at(0.5, 'in-view'), ...Array.from({ length: 18 }, (_, index) => at(-77.5, `outside-${String(index)}`))];
-    const viewport = { width: 800, height: 600, scale, centerX: edge + 478 / world, centerY: 0.5 };
+    const at = (offsetPx: number, id: string): LocatedItem => ({
+      id, lon: (column * cell + offsetPx / world) * 360 - 180, lat: 0,
+    });
+    const items = [at(pinPx, 'in-view'), ...Array.from({ length: 18 }, (_, index) => at(restPx, `outside-${String(index)}`))];
+    const viewport = { width: 800, height: 600, scale, centerX: column * cell + (edgePx + 400) / world, centerY: 0.5 };
 
-    const clusters = clusterItems(items, viewport);
-
-    expect(clusters.flatMap((cluster) => cluster.items.map((item) => item.id))).toContain('in-view');
-    const mirrored = clusterItems(items.map((item) => ({ ...item, lon: -item.lon })), { ...viewport, centerX: 1 - viewport.centerX });
-    expect(mirrored.flatMap((cluster) => cluster.items.map((item) => item.id))).toContain('in-view');
+    expect(clusterItems(items, viewport).map((cluster) => cluster.count)).toEqual([19]);
   });
 
   it('counts pins lying exactly on grid lines the same way wherever the view is', () => {
@@ -240,7 +240,7 @@ describe('visibleClusters', () => {
 
     for (let line = 0; line < 200; line += 1) {
       for (const nudge of [-1e-12, 0, 1e-12]) {
-        for (const edgePx of [-464, 464]) {
+        for (const edgePx of [-480, 480]) {
           const viewport = { width: 800, height: 600, scale, centerX: line * cell + edgePx / world + nudge, centerY: 0.5 };
           for (const cluster of visibleClusters(index, viewport)) {
             expect(cluster.count).toBe(countById.get(cluster.id) ?? cluster.count);

@@ -121,7 +121,9 @@ export const MapCanvas = ({
     [locations],
   );
   const clusters = useMemo(() => visibleClusters(index, viewport).map((cluster) => ({
-    ...cluster, hasApproximate: cluster.items.some((item) => item.approximate === true),
+    ...cluster,
+    hasApproximate: cluster.items.some((item) => item.approximate === true),
+    tabIndex: cluster.x >= 0 && cluster.x <= viewport.width && cluster.y >= 0 && cluster.y <= viewport.height ? 0 : -1,
   })), [index, viewport]);
   const world = worldSizePx(viewport);
 
@@ -226,7 +228,7 @@ export const MapCanvas = ({
           if (!drag.moved) setSelectedFingerprint(null);
         }
       }}
-      sx={{ position: 'relative', flex: 1, minHeight: 320, outline: 'none', overflow: 'hidden', touchAction: 'none' }}
+      sx={{ position: 'relative', flex: 1, minHeight: 320, outline: 'none', overflow: 'clip', touchAction: 'none' }}
       data-testid="map-canvas"
     >
       <Box
@@ -291,6 +293,7 @@ export const MapCanvas = ({
               )}
               <ButtonBase
                 data-testid="map-pin"
+                tabIndex={cluster.tabIndex}
                 data-approximate={approximate}
                 data-media={location.media}
                 aria-label={location.finalName ?? location.fileName}
@@ -321,6 +324,7 @@ export const MapCanvas = ({
           <ButtonBase
             key={cluster.id}
             data-testid="map-cluster"
+            tabIndex={cluster.tabIndex}
             data-approximate={clusterHasApproximate}
             aria-label={dictionary.map.clusterLabel(cluster.count)}
             onClick={() => handleClusterClick(cluster)}

@@ -194,4 +194,72 @@ test.describe('Map surface', () => {
       await removeTempDir(workdir);
     }
   });
+
+  test('keeps the map in place and skips pins outside the view when Tab moves between pins', async () => {
+    const workdir = makeEmptyWorkdir('map-tab-pins');
+    await seedLocatedCatalog(workdir);
+    const session = await launch(workdir);
+    const { page } = session;
+    try {
+      await page.getByTestId('mode-library').click();
+      await page.getByTestId('subnav-map').click();
+
+      const canvas = page.getByTestId('map-canvas');
+      const westPin = page.getByRole('button', { name: 'west.mp4' });
+      const midPin = page.getByRole('button', { name: 'mid.mp4' });
+      await expect(midPin).toBeVisible({ timeout: 20_000 });
+      await expect.poll(async () => {
+        const box = await canvas.boundingBox();
+        const svgWidth = await canvas.locator('> svg').getAttribute('width');
+        return box !== null && svgWidth !== null && Math.abs(Number.parseFloat(svgWidth) - box.width) < 2;
+      }).toBe(true);
+
+      const centerX = async (pin: typeof westPin): Promise<number> => {
+        const box = await pin.boundingBox();
+        if (box === null) throw new Error('Expected the pin to have a bounding box');
+        return box.x + box.width / 2;
+      };
+      const canvasBox = await canvas.boundingBox();
+      if (canvasBox === null) throw new Error('Expected the map canvas to have a bounding box');
+      const rightEdge = canvasBox.x + canvasBox.width;
+      const moveMidPinTo = async (targetX: number): Promise<void> => {
+        await westPin.hover();
+        const west = await centerX(westPin);
+        const factor = (targetX - west) / ((await centerX(midPin)) - west);
+        const deltaY = -Math.log2(factor) / 0.002;
+        const events = Math.ceil(Math.abs(deltaY) / 400);
+        for (let event = 0; event < events; event += 1) await page.mouse.wheel(0, deltaY / events);
+        await expect.poll(async () => Math.abs((await centerX(midPin)) - targetX)).toBeLessThan(3);
+      };
+      const tabThroughMap = async (): Promise<string[]> => {
+        await canvas.click({ position: { x: 5, y: 5 } });
+        await expect(canvas).toBeFocused();
+        const labels: string[] = [];
+        for (let press = 0; press < 12; press += 1) {
+          await page.keyboard.press('Tab');
+          const label = await canvas.locator(':focus').getAttribute('aria-label', { timeout: 500 }).catch(() => null);
+          if (label === null) break;
+          labels.push(label);
+        }
+        return labels;
+      };
+      const scrollOffset = () => canvas.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }));
+
+      await moveMidPinTo(rightEdge - 4);
+      const westInPlace = await centerX(westPin);
+      expect(await tabThroughMap()).toContain('mid.mp4');
+      expect(await scrollOffset()).toEqual({ left: 0, top: 0 });
+      expect(Math.abs((await centerX(westPin)) - westInPlace)).toBeLessThan(1);
+
+      await moveMidPinTo(rightEdge + 30);
+      const labels = await tabThroughMap();
+      expect(labels).toContain('west.mp4');
+      expect(labels).not.toContain('mid.mp4');
+      expect(await scrollOffset()).toEqual({ left: 0, top: 0 });
+      expect(Math.abs((await centerX(westPin)) - westInPlace)).toBeLessThan(3);
+    } finally {
+      await session.app.close().catch(() => undefined);
+      await removeTempDir(workdir);
+    }
+  });
 });

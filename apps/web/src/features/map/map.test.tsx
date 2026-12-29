@@ -641,6 +641,21 @@ describe('MapCanvas wheel zoom', () => {
     expect(pinPosition('south-west.mp4')).toEqual(beforeB);
   });
 
+  it('leaves pins outside the view out of the tab order until they come back', () => {
+    const { canvas } = renderTwoPinCanvas();
+    const pan = (key: string) => {
+      for (let step = 0; step < 12; step += 1) fireEvent.keyDown(canvas, { key });
+    };
+    expect(screen.getByLabelText('north-east.mp4').tabIndex).toBe(0);
+
+    pan('ArrowLeft');
+    expect(pinPosition('north-east.mp4').x).toBeLessThan(0);
+    expect(screen.getByLabelText('north-east.mp4').tabIndex).toBe(-1);
+
+    pan('ArrowRight');
+    expect(screen.getByLabelText('north-east.mp4').tabIndex).toBe(0);
+  });
+
   it('keeps the zoom button doubling around the map center', () => {
     renderTwoPinCanvas();
     const beforeA = pinPosition('north-east.mp4');
