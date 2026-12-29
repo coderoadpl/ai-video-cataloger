@@ -64,7 +64,16 @@ const SHORT_LGPL_2_RE =
 const SHORT_LGPL_3_RE =
   /(?<![A-Za-z0-9_])LGPL(?:\s+v?|-|v)?3(?:\.0)?(?:\+|(?:-or-later|-only)\b)?(?![A-Za-z0-9_])/i;
 const SHORT_LGPL_3_ONLY_RE = /(?<![A-Za-z0-9_])LGPL(?:\s+v?|-|v)?3(?:\.0)?(?:-only|\s+only)\b/i;
-const LGPL_VERSION_3_ONLY_RE = /\bversion\s+3(?:\.0)?(?:\s+of\s+the\s+License)?,?\s+only\b|\bonly\s+version\s+3\b/i;
+const LGPL_NAME = String.raw`(?:GNU\s+(?:Lesser|Library)\s+(?:General\s+)?Public\s+License|\bLGPL\b)`;
+const VERSION_3 = String.raw`\b(?:version\s+|v\.?\s*)3(?:\.0)?`;
+const LGPL_VERSION_3_ONLY_RE = new RegExp(
+  [
+    String.raw`${LGPL_NAME}[^.;]{0,120}?${VERSION_3}(?:\s+of\s+the\s+License)?[,)]?\s+only\b`,
+    String.raw`${LGPL_NAME}[^.;]{0,120}?\bonly\s+(?:under\s+)?${VERSION_3}(?!\s+of\s+(?!the\s+License\b))`,
+    String.raw`\bonly\b[^.;]{0,60}?${VERSION_3}\s+of\s+(?:the\s+)?${LGPL_NAME}`,
+  ].join('|'),
+  'i',
+);
 const LONG_APACHE_RE = /\bApache\s+License\b/i;
 const SHORT_APACHE_RE = /\bApache[- ]2(?:\.0)?(?![A-Za-z0-9_])/i;
 const LONG_MPL_RE = /\bMozilla\s+Public\s+License\b/i;
@@ -314,7 +323,7 @@ const classifyNoticeBlock = (blockText) => {
     hasLgplText && (/\bversion\s+2(?:\.1)?\b/i.test(normalized) || SHORT_LGPL_2_RE.test(normalized));
   const hasLgpl3Only =
     SHORT_LGPL_3_ONLY_RE.test(normalized) ||
-    (hasLgplText && LGPL_VERSION_3_ONLY_RE.test(normalized)) ||
+    LGPL_VERSION_3_ONLY_RE.test(normalized) ||
     (hasLgplText && !hasLgpl21Or2 && (/\bversion\s+3\b/i.test(normalized) || SHORT_LGPL_3_RE.test(normalized)));
 
   if (hasLgpl3Only) {

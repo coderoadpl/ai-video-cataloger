@@ -131,6 +131,11 @@ describe('classifySourceNotice', () => {
         '// This code is under LGPL-2.1-or-later.\n// The table is under the GNU Lesser General Public License, version 3 of the License only.\nint x = 0;\n',
         'lgpl-3.0',
       ],
+      [
+        '/* This code is under LGPL-2.1-or-later. The table is licensed only under version 3 of the GNU Lesser General Public License. */\nint x = 0;\n',
+        'lgpl-3.0',
+      ],
+      ['/* This code is under LGPL-2.1-or-later. The table is under the LGPL, only version 3. */\nint x = 0;\n', 'lgpl-3.0'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* Licensed under LGPL v3 only */\n`, 'lgpl-3.0'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* LGPL-3.0-only */\n`, 'lgpl-3.0'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* Licensed under Apache-2.0 */\n`, 'apache'],
@@ -148,6 +153,13 @@ describe('classifySourceNotice', () => {
       classifySourceNotice(`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* Released under the LGPL v2.1+ */\n`, {
         relPath: 'libavformat/mpegtsenc.c',
       }),
+    ).toMatchObject({ allowed: true, licenseClass: 'lgpl-2.1-plus' });
+
+    expect(
+      classifySourceNotice(
+        '/* This code is under LGPL-2.1-or-later. Only version 3 of the file format is supported. */\nint x = 0;\n',
+        { relPath: 'libavformat/versioned.c' },
+      ),
     ).toMatchObject({ allowed: true, licenseClass: 'lgpl-2.1-plus' });
 
     expect(
@@ -388,12 +400,13 @@ describe('macosx SDK selection, narrow audit roots, lock-free publish, and share
 
   it('shared manifest validator refuses recorded size mismatches, empty, incomplete or unknown countsByClass, wrong deploymentTarget, and wrong sdkName', () => {
     expect(existsSync(path.join(VENDOR_FFMPEG_DIR, 'manifest.json')), 'run pnpm run ffmpeg:build first').toBe(true);
+    const copyDir = makeTempDir();
+    cpSync(VENDOR_FFMPEG_DIR, copyDir, { recursive: true });
+    const manifestPath = path.join(copyDir, 'manifest.json');
+    const originalManifest = readFileSync(manifestPath, 'utf8');
     const mutateAndCheck = (mutate) => {
-      const copyDir = makeTempDir();
-      cpSync(VENDOR_FFMPEG_DIR, copyDir, { recursive: true });
-      const manifestPath = path.join(copyDir, 'manifest.json');
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      mutate(manifest, copyDir);
+      const manifest = JSON.parse(originalManifest);
+      mutate(manifest);
       writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
       return { copyDir, manifest, report: validateFfmpegManifest(copyDir) };
     };
@@ -434,6 +447,13 @@ describe('macosx SDK selection, narrow audit roots, lock-free publish, and share
       delete counts.bsd;
     });
     expect(unknownClass.report.reasons.join('\n')).toContain('disallowed class "bds"');
+
+    for (const cls of ['bsd+bsd', 'mit+bsd', 'bsd+lgpl-2.1-plus', '']) {
+      const nonCanonical = mutateAndCheck((manifest) => {
+        manifest.sourceAudit.ffmpeg.countsByClass[cls] = 0;
+      });
+      expect(nonCanonical.report.reasons.join('\n')).toContain(`disallowed class "${cls}"`);
+    }
 
     const badNoticeCount = mutateAndCheck((manifest) => {
       manifest.sourceAudit.additionalNoticeFileCount = 0;
