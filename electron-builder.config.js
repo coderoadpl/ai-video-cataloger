@@ -24,6 +24,7 @@ const config = {
     'dist-electron/**/*',
     'dist/web/**/*',
     'package.json',
+    '!node_modules/**/*',
     'node_modules/onnxruntime-node/dist/**/*',
     'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*',
     'node_modules/onnxruntime-node/package.json',
