@@ -37,6 +37,7 @@ archives are encrypted before upload.
 ```bash
 nvm use          # Node 22.23.1, per .nvmrc — its Corepack activates the pinned pnpm
 pnpm install
+pnpm run ffmpeg:build
 pnpm run electron:dev
 ```
 
@@ -65,6 +66,7 @@ Stage the CLI bundle:
 
 ```bash
 pnpm install
+pnpm run ffmpeg:build
 pnpm run package:stage
 ```
 

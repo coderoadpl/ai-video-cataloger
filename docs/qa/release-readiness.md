@@ -113,7 +113,8 @@ account; the OAuth path stays a manual check.
 | Step | Command | Pass condition |
 |---|---|---|
 | Build | `pnpm run electron:package` | the bundle and canonical `release/AI-Video-Cataloger-arm64.dmg` build (`dmg.artifactName` pinned in `electron-builder.config.js` for the website and update checker) |
-| Bundle shape | `pnpm run verify:package` | a single darwin onnxruntime binding, no non-darwin artifacts |
+| Bundle shape | `pnpm run verify:package` | a single darwin onnxruntime binding, no non-darwin artifacts, bundled LGPL FFmpeg/ffprobe, notices, and build recipe verified |
+| Source tarballs | — | publish the two pinned upstream source tarballs (`ffmpeg-8.1.4.tar.xz` and `dav1d-1.6.0.tar.xz`, matching the URLs and SHA-256 digests in `vendor/ffmpeg/darwin-arm64/manifest.json`) alongside the DMG |
 | Self-QA walkthrough | `pnpm run qa:walkthrough -- --strict --analyzer local:gemma3:4b --archive-to "$AVC_SCRATCH_DIR/avc-release-shots/<version>/" ...` | no `failed` step, no `skipped` step, and the set is archived outside the worktree |
 | Screenshot review | — | an **independent reviewer** (not the agent that ran the walkthrough) works the full checklist in [release-walkthrough.md](release-walkthrough.md) against the archived set, including the sidebar geometry, Kolekcja photo viewer and completed-analysis shots; that reviewer has authority to fail the release |
 

@@ -1,5 +1,5 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,7 +7,7 @@ import { SqliteGlobalCatalogStore, SqlitePhotosStore } from '../../adapters/db/i
 import { derivedFolderId, type AppError, type Result } from '../../core/domain/index.js';
 import { REAL_JPEG_RED_LARGE } from '../fixtures/real-jpegs.js';
 import { E2E_ANALYZER, E2E_LOCAL_MODEL } from './analyzer-mode.js';
-import { desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, makeWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, runCli, stubOpenDialog } from './helpers.js';
+import { desktopLaunchEnv, dismissSetupWizard, ELECTRON_MAIN, expectInactiveWindow, isolatedHome, makeEmptyWorkdir, makeWorkdir, removeTempDir, RENDERER_HTML, REPO_ROOT, runCli, stubOpenDialog, writeMinimalVideo } from './helpers.js';
 import { SAMPLES } from './samples.js';
 
 interface Session {
@@ -42,7 +42,8 @@ const seedFolderPhoto = async (workdir: string): Promise<{
   const videoTimestamp = '2026-08-17T12:00:00.000Z';
   mkdirSync(folderPath, { recursive: true });
   writeFileSync(photoPath, REAL_JPEG_RED_LARGE);
-  writeFileSync(join(folderPath, videoName), Buffer.from([0]));
+  const videoPath = join(folderPath, videoName);
+  writeMinimalVideo(videoPath, 'blue');
 
   const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory });
   const photos = new SqlitePhotosStore({ homeDirectory });
@@ -58,7 +59,7 @@ const seedFolderPhoto = async (workdir: string): Promise<{
       fingerprint: videoFingerprint,
       folderId,
       fileName: videoName,
-      size: 1,
+      size: statSync(videoPath).size,
       durationS: null,
       width: null,
       height: null,
@@ -486,7 +487,34 @@ test.describe('Library: same-session visibility, search, and subtitled preview',
       await expect(viewer).toBeVisible({ timeout: 15_000 });
       await expect(viewer).toHaveAttribute('data-fingerprint', fixture.videoFingerprint);
       await expect(viewer).toHaveAttribute('data-media', 'video');
-      await expect(session.page.getByTestId('library-media-viewer-player')).toBeVisible({ timeout: 15_000 });
+      const player = session.page.getByTestId('library-media-viewer-player');
+      await expect(player).toBeVisible({ timeout: 15_000 });
+      await expect
+        .poll(() =>
+          player.evaluate((element) => {
+            if (!(element instanceof HTMLVideoElement)) return null;
+            return {
+              loaded: element.readyState >= 2 && Number.isFinite(element.duration) && element.duration > 0,
+              videoWidth: element.videoWidth,
+              videoHeight: element.videoHeight,
+              error: element.error?.code ?? null,
+            };
+          }),
+        )
+        .toEqual({ loaded: true, videoWidth: 320, videoHeight: 240, error: null });
+      await player.focus();
+      await session.page.keyboard.press('Space');
+      await expect
+        .poll(() =>
+          player.evaluate((element) => {
+            if (!(element instanceof HTMLVideoElement)) return null;
+            return {
+              playing: !element.paused && element.error === null,
+              advanced: element.currentTime > 0,
+            };
+          }),
+        )
+        .toEqual({ playing: true, advanced: true });
       await expect(session.page.getByTestId('library-media-viewer-details')).toBeVisible({ timeout: 15_000 });
       await expect(session.page.getByTestId('library-media-viewer-description')).toBeVisible({ timeout: 15_000 });
       await expect(session.page.getByTestId('library-media-viewer-open-analysis')).toBeVisible({ timeout: 15_000 });

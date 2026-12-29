@@ -12,8 +12,7 @@ mkdir -p "$STAGE"
 cp "$ROOT/package.json" "$ROOT/pnpm-lock.yaml" "$ROOT/pnpm-workspace.yaml" "$STAGE/"
 cp -R "$ROOT/dist" "$STAGE/dist"
 
-# pnpm-workspace.yaml travels with the manifest because its onlyBuiltDependencies
-# is what materializes the ffmpeg/ffprobe binaries the staged CLI spawns.
+# pnpm-workspace.yaml travels with the manifest so onlyBuiltDependencies stays aligned.
 ( cd "$STAGE" && pnpm install --prod --frozen-lockfile )
 
 echo "Staged CLI: $(du -sh "$STAGE" | cut -f1)"

@@ -34,6 +34,14 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Compute FFmpeg cache key
+        id: ffmpeg-cache-key
+        run: echo "key=$(node scripts/build-ffmpeg.mjs --cache-key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: vendor/ffmpeg/darwin-arm64
+          key: ${{ steps.ffmpeg-cache-key.outputs.key }}
+      - run: pnpm run ffmpeg:build
       - run: pnpm exec playwright install chromium
       - run: pnpm run check
       # Advisory only: high/critical findings are triaged, but audit's transitive

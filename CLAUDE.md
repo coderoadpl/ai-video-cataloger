@@ -81,16 +81,17 @@ reports branch coverage ~4 points lower and trips the ratchet floor, and older
 Node 22 patches ship a Corepack that rejects pnpm's signing key; both are
 recorded in [ADR-0006](docs/decisions/0006-package-manager-pnpm.md). Switch to
 the pin with `nvm use` before touching dependencies; a stale global pnpm is
-rejected by `engines.pnpm`. Dependency install scripts do **not** run: the
-three that earned an exception (`ffmpeg-static`,
-`@ffprobe-installer/darwin-arm64`, `electron`)
-are named in `pnpm-workspace.yaml`'s `onlyBuiltDependencies`, which also carries
-the `minimumReleaseAge` cooldown. `pnpm run lock-lint` fails closed on a missing
-`pnpm-lock.yaml` or one that no longer agrees with `package.json`, and `smoke`
-runs it plus the installed-tree check that every native asset
-`electron-builder.config.js` and the staged CLI read as a literal path is
-materialized — the round-1 lesson (a green `check` with a broken
-`electron:package`) now has a gate that names it.
+rejected by `engines.pnpm`. Dependency install scripts do **not** run: `electron` is the sole package that
+earned an exception in `pnpm-workspace.yaml`'s `onlyBuiltDependencies`, which
+also carries the `minimumReleaseAge` cooldown (bundled LGPL `ffmpeg` and
+`ffprobe` are built from official sources into git-ignored
+`vendor/ffmpeg/darwin-arm64/` via `pnpm run ffmpeg:build`, per
+[ADR-0025](docs/decisions/0025-lgpl-ffmpeg-build.md)). `pnpm run lock-lint`
+fails closed on a missing `pnpm-lock.yaml` or one that no longer agrees with
+`package.json`, and `smoke` runs it plus the installed-tree check that every
+native asset `electron-builder.config.js` and the staged CLI read as a literal
+path — including the built `ffmpeg` and `ffprobe` binaries — is materialized
+and executable.
 
 **Flake doctrine: the gates are deterministic; a flake is a P1 bug, never
 rerun-to-green.** A red gate means the commit is wrong or the gate is wrong —

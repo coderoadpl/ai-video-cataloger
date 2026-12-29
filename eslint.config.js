@@ -230,6 +230,7 @@ export default tseslint.config(
       'landing/**',
       '.claude/**',
       '.cli-stage/**',
+      'vendor/**',
     ],
   },
   {
