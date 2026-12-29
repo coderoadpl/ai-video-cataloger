@@ -54,10 +54,16 @@ or the staged `dist/cli/index.js` from this repo.
 
 ## First Open on macOS
 
-The app is not yet signed or notarized. After copying it to Applications,
-right-click **AI Video Cataloger**, choose **Open**, then confirm **Open**. If
-macOS still blocks it, open **System Settings → Privacy & Security**, find the
-message about AI Video Cataloger, and choose **Open Anyway**.
+The DMG on the [releases page](https://github.com/coderoadpl/ai-video-cataloger/releases/latest)
+is signed with a Developer ID certificate and notarized by Apple. Copy the app to
+Applications and open it as usual.
+
+A build you package yourself has only an ad-hoc signature unless you set
+[signing credentials](docs/qa/release-readiness.md#signing-notarization-and-oauth-build-time-configuration).
+If macOS blocks such a build, right-click **AI Video Cataloger**, choose **Open**,
+then confirm **Open**. If macOS still blocks it, open
+**System Settings → Privacy & Security**, find the message about AI Video
+Cataloger, and choose **Open Anyway**.
 
 ## CLI Usage
 
