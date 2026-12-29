@@ -61,6 +61,32 @@ swift test
 Set `AVC_SNAPSHOT_DIR` to an existing directory to save window screenshots from
 `AVCAppTests`.
 
+### Stress tests and opt-in benchmark
+
+Normal `swift test` runs deterministic stress and edge-case suites covering
+large catalogs (1k and 10k items, deep/Unicode folder trees and keyset scroll
+windows), external drives (missing, removed/returned, stalled-volume isolation
+and read-only disk images), damaged media, thumbnail queue/cache races and
+cache/memory bounds. These tests assert counts, ordering and state invariants
+using synchronisation gates rather than wall-clock thresholds.
+
+To run the opt-in Collection stress and memory benchmark (1k, 10k and 100k
+synthetic items plus repeated thumbnail passes with fixed seed, warm-up,
+median/IQR spread, host load and JSON output; never fails on time alone):
+
+```sh
+AVC_COLLECTION_BENCH=1 swift test --filter CollectionStressBenchmark
+```
+
+Use `-c release` for release timings. Optional environment variables:
+
+- `AVC_COLLECTION_BENCH_SCALES` — comma-separated item counts (default `1000,10000,100000`)
+- `AVC_COLLECTION_BENCH_REPS` — timed repetitions after one warm-up pass (default `5`)
+- `AVC_COLLECTION_BENCH_SEED` — unsigned 64-bit seed (default `20261229`)
+- `AVC_COLLECTION_BENCH_OUT` — write the JSON report to this path as well as stdout
+- `AVC_COLLECTION_BENCH_THUMBS` — number of synthetic thumbnails per sweep pass (default `600`, minimum `150`)
+- `AVC_COLLECTION_BENCH_MEDIA_DIR` — directory for generated benchmark thumbnails (defaults to a temporary directory cleaned up afterwards)
+
 ## Benchmark
 
 ```sh
