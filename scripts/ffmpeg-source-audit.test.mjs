@@ -123,6 +123,14 @@ describe('classifySourceNotice', () => {
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* LicenseRef-Proprietary */\n`, 'nonfree'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* SPDX-License-Identifier: GPL-2.0-or-later */\n`, 'spdx-disallowed'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* Licensed under LGPLv3 only */\n`, 'lgpl-3.0'],
+      [
+        '/* This code is under LGPL-2.1-or-later.\n * The table is under the GNU Lesser General Public License version 3 only. */\nint x = 0;\n',
+        'lgpl-3.0',
+      ],
+      [
+        '// This code is under LGPL-2.1-or-later.\n// The table is under the GNU Lesser General Public License, version 3 of the License only.\nint x = 0;\n',
+        'lgpl-3.0',
+      ],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* Licensed under LGPL v3 only */\n`, 'lgpl-3.0'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* LGPL-3.0-only */\n`, 'lgpl-3.0'],
       [`${STANDARD_LGPL_HEADER}\nint x = 0;\n/* Licensed under Apache-2.0 */\n`, 'apache'],
@@ -378,7 +386,7 @@ describe('macosx SDK selection, narrow audit roots, lock-free publish, and share
     expect(existsSync(`${outputDir}.publish-lock`)).toBe(false);
   });
 
-  it('shared manifest validator refuses recorded size mismatches, empty or incomplete countsByClass, wrong deploymentTarget, and wrong sdkName', () => {
+  it('shared manifest validator refuses recorded size mismatches, empty, incomplete or unknown countsByClass, wrong deploymentTarget, and wrong sdkName', () => {
     expect(existsSync(path.join(VENDOR_FFMPEG_DIR, 'manifest.json')), 'run pnpm run ffmpeg:build first').toBe(true);
     const mutateAndCheck = (mutate) => {
       const copyDir = makeTempDir();
@@ -419,6 +427,18 @@ describe('macosx SDK selection, narrow audit roots, lock-free publish, and share
     });
     expect(incompleteCounts.report.ok).toBe(false);
     expect(incompleteCounts.report.reasons.join('\n')).toContain('countsByClass sum');
+
+    const unknownClass = mutateAndCheck((manifest) => {
+      const counts = manifest.sourceAudit.ffmpeg.countsByClass;
+      counts.bds = counts.bsd;
+      delete counts.bsd;
+    });
+    expect(unknownClass.report.reasons.join('\n')).toContain('disallowed class "bds"');
+
+    const badNoticeCount = mutateAndCheck((manifest) => {
+      manifest.sourceAudit.additionalNoticeFileCount = 0;
+    });
+    expect(badNoticeCount.report.reasons.join('\n')).toContain('additionalNoticeFileCount mismatch');
 
     const badTarget = mutateAndCheck((manifest) => {
       manifest.deploymentTarget = '15.0';
