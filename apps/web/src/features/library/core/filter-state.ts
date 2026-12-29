@@ -120,6 +120,7 @@ export interface LibraryFilterChipLabels {
   dateTo: (to: string) => string;
   formatDay: (day: string) => string;
   personDisplayName?: ((personId: string) => string | null) | undefined;
+  folderDisplayName?: ((folderId: string) => string | null) | undefined;
 }
 
 const dateChipLabel = (from: string | null, to: string | null, labels: LibraryFilterChipLabels): string => {
@@ -159,9 +160,10 @@ export const libraryFilterChips = (state: LibraryFilterState, labels: LibraryFil
     });
   }
   if (state.folderId !== null) {
+    const current = labels.folderDisplayName?.(state.folderId) ?? null;
     chips.push({
       id: `folder:${state.folderId}`,
-      label: labels.folder(state.folderLabel ?? state.folderId),
+      label: labels.folder(current ?? state.folderLabel ?? state.folderId),
       remove: { type: 'setFolder', folderId: null, displayName: null },
     });
   }

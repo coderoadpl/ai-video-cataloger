@@ -52,6 +52,7 @@ import {
   type LibrarySelectionScope,
 } from './core/selection.js';
 import type { LibrarySort } from './core/folder-groups.js';
+import { folderOptionLabels, offeredLibraryFolders } from './core/folder-options.js';
 import { LibraryGrid, type LibraryGridSection, type LibrarySelectionModifiers } from './LibraryGrid.js';
 import { LibraryGridSkeleton } from './LibraryGridSkeleton.js';
 import { useLibrary } from './use-library.js';
@@ -218,6 +219,15 @@ export const LibraryView = ({
     () => new Map(facetsState.facets.people.map((person) => [person.personId, person])),
     [facetsState.facets.people],
   );
+  const offeredFolders = useMemo(
+    () => offeredLibraryFolders(facetsState.facets.folders, {
+      media,
+      selectedFolderId: filters.folderId,
+      hiddenActive,
+    }),
+    [facetsState.facets.folders, media, filters.folderId, hiddenActive],
+  );
+  const folderLabels = useMemo(() => folderOptionLabels(offeredFolders), [offeredFolders]);
   const chipLabels: LibraryFilterChipLabels = useMemo(() => ({
     hasGps: dictionary.library.chipHasGps,
     noGps: dictionary.library.chipNoGps,
@@ -233,7 +243,8 @@ export const LibraryView = ({
       if (person === undefined) return null;
       return personLabel(dictionary, person);
     },
-  }), [dictionary, facetPeopleById]);
+    folderDisplayName: (folderId: string) => folderLabels.get(folderId) ?? null,
+  }), [dictionary, facetPeopleById, folderLabels]);
   const photoRoots = usePhotoRoots({ active });
   const backfillFolders = useMemo(
     () => [...new Set([

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Autocomplete,
   Box,
@@ -24,6 +24,7 @@ import { labelWithCount } from '../../lib/format.js';
 import { LibraryDateField } from './LibraryDateField.js';
 import { libraryFilterChips, libraryFilterIsEmpty, type LibraryFilterAction, type LibraryFilterChipLabels, type LibraryFilterState } from './core/filter-state.js';
 import { isLibrarySort, type LibrarySort } from './core/folder-groups.js';
+import { folderOptionLabels, offeredLibraryFolders } from './core/folder-options.js';
 import type { LibraryMedia } from './core/media.js';
 
 export type LibraryGroupBy = 'date' | 'folder';
@@ -164,7 +165,6 @@ const FilterBarView = ({
     if (state.place === null) setPlaceInput('');
   }, [state.place]);
 
-  const chips = libraryFilterChips(state, chipLabels);
   const thisYear = new Date().getFullYear();
   const presets = useMemo(() => [
     { value: String(thisYear), label: dictionary.library.filterDatePresetThisYear },
@@ -180,24 +180,32 @@ const FilterBarView = ({
     || state.personIds.some((personId) => state.personKinds[personId] === 'pet');
   const placeOptions = useMemo(() => facets.places.map((place) => place.name), [facets.places]);
   const placeCounts = useMemo(() => new Map(facets.places.map((place) => [place.name, place.count])), [facets.places]);
+  const offeredFolders = useMemo(
+    () => offeredLibraryFolders(facets.folders, {
+      media,
+      selectedFolderId: state.folderId,
+      hiddenActive,
+    }),
+    [facets.folders, media, state.folderId, hiddenActive],
+  );
+  const folderLabels = useMemo(() => folderOptionLabels(offeredFolders), [offeredFolders]);
   const folderOptions = useMemo(() => {
-    const options = facets.folders
-      .filter((folder) => {
-        if (media === 'all') return true;
-        const folderMedia = folder.media ?? 'video';
-        if (folderMedia === 'both') return true;
-        return folderMedia === media;
-      })
-      .map((folder) => folder.folderId);
+    const options = offeredFolders.map((folder) => folder.folderId);
     if (state.folderId !== null && !options.includes(state.folderId)) {
       options.push(state.folderId);
     }
     return options;
-  }, [facets.folders, media, state.folderId]);
+  }, [offeredFolders, state.folderId]);
   const foldersById = useMemo(
     () => new Map(facets.folders.map((folder) => [folder.folderId, folder])),
     [facets.folders],
   );
+  const labelOfFolder = useCallback(
+    (folderId: string): string =>
+      folderLabels.get(folderId) ?? (folderId === state.folderId && state.folderLabel !== null ? state.folderLabel : folderId),
+    [folderLabels, state.folderId, state.folderLabel],
+  );
+  const chips = libraryFilterChips(state, chipLabels);
   const activePreset = state.from === null && state.to === null
     ? ''
     : presets.find((entry) => state.from === `${entry.value}-01-01` && state.to === `${entry.value}-12-31`)?.value
@@ -290,16 +298,16 @@ const FilterBarView = ({
           options={folderOptions}
           filterOptions={limitedOptions}
           {...autocompleteText}
-          getOptionLabel={(folderId) => foldersById.get(folderId)?.displayName ?? folderId}
+          getOptionLabel={labelOfFolder}
+          getOptionKey={(folderId) => folderId}
           renderOption={(props, folderId) => {
             const { key, ...optionProps } = props;
             const folder = foldersById.get(folderId);
-            return <li key={key} {...optionProps}>{labelWithCount(folder?.displayName ?? folderId, folder?.count ?? 0)}</li>;
+            return <li key={key} {...optionProps}>{labelWithCount(labelOfFolder(folderId), folder?.count ?? 0)}</li>;
           }}
           value={state.folderId}
           onChange={(_event, next) => {
-            const folder = next === null ? null : foldersById.get(next);
-            dispatch({ type: 'setFolder', folderId: next, displayName: folder?.displayName ?? next });
+            dispatch({ type: 'setFolder', folderId: next, displayName: next === null ? null : labelOfFolder(next) });
           }}
           renderInput={(params) => (
             <TextField
