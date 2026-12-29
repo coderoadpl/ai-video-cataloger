@@ -64,7 +64,7 @@ export const AppLayoutWorkspace = () => {
     isCheckingFolder: shell.isCheckingFolder,
   });
   const workspace = useCatalogWorkspace(shell.currentFolder);
-  const { catalog, tree, videoRegistry, selected, selectKey, followRenamedSelection, setScope,
+  const { catalog, tree, videoRegistry, selected, revealKey, followRenamedSelection, setScope,
     subfolderVideoCount, treeScopeAvailable, effectiveScope, showTree, treePendingCount, treeCanAnalyze } = workspace;
   useFolderWatch(shell.currentFolder, {
     photosActive: photosAnalysisActive,
@@ -95,7 +95,7 @@ export const AppLayoutWorkspace = () => {
   const scopedPendingCount = effectiveScope === 'tree' ? treePendingCount : processing.pendingCount;
 
   const { openInAnalysis, openPhotoInAnalysis } = useAnalysisNavigation({
-    currentFolder: shell.currentFolder, selectRecentFolder: shell.selectRecentFolder, selectKey,
+    currentFolder: shell.currentFolder, selectRecentFolder: shell.selectRecentFolder, revealKey,
     photosSelectFingerprint: photosAnalysis.selectFingerprint,
     setMode, mode, setAnalysisMedia, folderAcceptedToken: shell.folderAcceptedToken,
   });
@@ -186,7 +186,7 @@ export const AppLayoutWorkspace = () => {
       folderOpen={shell.currentFolder !== null}
       hasVideos={shell.currentFolder !== null && catalog.videos.length > 0}
       onAnalyze={processing.analyze}
-      onNavigateToCanonical={catalog.selectKey}
+      onNavigateToCanonical={revealKey}
       disabledReason={disabledReason}
       onTagSearch={(tag) => {
         setLibrarySeed({ kind: 'tag', tag });

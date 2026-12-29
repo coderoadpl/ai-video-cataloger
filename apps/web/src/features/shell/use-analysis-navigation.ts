@@ -7,7 +7,7 @@ import type { SelectFolderOptions, ShellState } from './use-shell.js';
 interface Options {
   currentFolder: string | null;
   selectRecentFolder: (folder: string, options?: SelectFolderOptions) => void;
-  selectKey: (key: string) => void;
+  revealKey: (key: string) => void;
   photosSelectFingerprint: (fingerprint: string) => void;
   setMode: (mode: AppMode) => void;
   mode: AppMode;
@@ -15,7 +15,7 @@ interface Options {
   folderAcceptedToken: ShellState['folderAcceptedToken'];
 }
 
-export const useAnalysisNavigation = ({ currentFolder, selectRecentFolder, selectKey,
+export const useAnalysisNavigation = ({ currentFolder, selectRecentFolder, revealKey,
   photosSelectFingerprint, setMode, mode, setAnalysisMedia, folderAcceptedToken }: Options) => {
   const [pendingSelection, setPendingSelection] = useState<{ folderPath: string; videoPath: string } | null>(null);
   const openInAnalysis = useCallback(
@@ -23,19 +23,19 @@ export const useAnalysisNavigation = ({ currentFolder, selectRecentFolder, selec
       setMode('analysis');
       setAnalysisMedia('videos');
       if (currentFolder === folderPath) {
-        selectKey(videoPath);
+        revealKey(videoPath);
         return;
       }
       setPendingSelection({ folderPath, videoPath });
       selectRecentFolder(folderPath, { skipNestedCheck: true });
     },
-    [currentFolder, selectKey, selectRecentFolder, setAnalysisMedia, setMode],
+    [currentFolder, revealKey, selectRecentFolder, setAnalysisMedia, setMode],
   );
   useEffect(() => {
     if (pendingSelection === null || currentFolder !== pendingSelection.folderPath) return;
-    selectKey(pendingSelection.videoPath);
+    revealKey(pendingSelection.videoPath);
     setPendingSelection(null);
-  }, [pendingSelection, currentFolder, selectKey]);
+  }, [pendingSelection, currentFolder, revealKey]);
   const openPhotoInAnalysis = useCallback(
     (root: string, fingerprint: string) => {
       setMode('analysis');
@@ -50,6 +50,9 @@ export const useAnalysisNavigation = ({ currentFolder, selectRecentFolder, selec
     if (folderAcceptedToken === previousFolderAcceptedTokenRef.current) return;
     previousFolderAcceptedTokenRef.current = folderAcceptedToken;
     if (mode === 'library') setMode('analysis');
-  }, [folderAcceptedToken, mode, setMode]);
+    setPendingSelection((current) =>
+      current !== null && current.folderPath !== currentFolder ? null : current,
+    );
+  }, [folderAcceptedToken, mode, setMode, currentFolder]);
   return { openInAnalysis, openPhotoInAnalysis };
 };

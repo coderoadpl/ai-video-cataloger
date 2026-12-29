@@ -66,12 +66,15 @@ export const useWindowedList = (rowHeights: readonly number[], overscan = 6) => 
   const [viewportHeight, setViewportHeight] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const observerRef = useRef<ResizeObserver | null>(null);
+  const elementRef = useRef<HTMLElement | null>(null);
 
   const containerRef = useCallback((element: HTMLElement | null) => {
     observerRef.current?.disconnect();
     observerRef.current = null;
+    elementRef.current = element;
     if (element === null) return;
     setViewportHeight(element.clientHeight);
+    setScrollTop(element.scrollTop);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       setViewportHeight(element.clientHeight);
@@ -86,10 +89,14 @@ export const useWindowedList = (rowHeights: readonly number[], overscan = 6) => 
     setViewportHeight(event.currentTarget.clientHeight);
   }, []);
 
+  const syncScrollTop = useCallback((nextScrollTop: number) => {
+    setScrollTop(nextScrollTop);
+  }, []);
+
   const offsets = useMemo(() => prefixOffsets(rowHeights), [rowHeights]);
   const range = useMemo(
     () => rangeFromOffsets(offsets, viewportHeight, scrollTop, overscan),
     [offsets, overscan, scrollTop, viewportHeight],
   );
-  return { range, onScroll, containerRef };
+  return { range, onScroll, containerRef, offsets, viewportHeight, elementRef, syncScrollTop };
 };

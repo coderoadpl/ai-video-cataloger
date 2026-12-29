@@ -130,6 +130,7 @@ export const CatalogSidebar = ({
             <VideoList
               videos={catalog.videos}
               selectedKey={catalog.selectedKey}
+              revealRequest={catalog.revealRequest}
               analyzingPath={analyzingPath}
               isLoading={catalog.isLoading}
               isError={catalog.isError}
@@ -148,6 +149,7 @@ export const CatalogSidebar = ({
                 root={treeRoot}
                 rootVideos={catalog.videos}
                 selectedKey={catalog.selectedKey}
+                revealRequest={catalog.revealRequest}
                 analyzingPath={analyzingPath}
                 thumbnailFailedPaths={catalog.thumbnailFailedPaths}
                 onSelect={catalog.select}

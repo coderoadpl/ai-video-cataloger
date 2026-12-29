@@ -28,12 +28,13 @@ import {
 import { DuplicateBadge } from '../../components/ui/DuplicateBadge.js';
 import { thumbnailLoading } from './VideoList.js';
 import { useThumbnailGeneration } from './use-thumbnail-generation.js';
-import { useWindowedList } from '../../components/ui/use-windowed-list.js';
+import { type ListRevealRequest, useWindowedListReveal } from '../../components/ui/use-list-reveal.js';
 
 interface CatalogTreeProps {
   root: CatalogTreeNode;
   rootVideos: readonly CatalogVideo[];
   selectedKey: string | null;
+  revealRequest?: ListRevealRequest | null | undefined;
   analyzingPath: string | null;
   thumbnailFailedPaths?: ReadonlySet<string>;
   onSelect: (video: CatalogVideo) => void;
@@ -228,7 +229,7 @@ const FolderFetcher = ({
   return null;
 };
 
-export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thumbnailFailedPaths = EMPTY_FAILED, onSelect, registerVideos }: CatalogTreeProps) => {
+export const CatalogTree = ({ root, rootVideos, selectedKey, revealRequest = null, analyzingPath, thumbnailFailedPaths = EMPTY_FAILED, onSelect, registerVideos }: CatalogTreeProps) => {
   const dictionary = useDictionary();
   const revealMenu = useRevealContextMenu();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(['']));
@@ -292,7 +293,15 @@ export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thum
     [root, rootVideos, isExpanded, loadedFolder],
   );
   const rowHeights = useMemo(() => rows.map(rowHeightOf), [rows]);
-  const { range, onScroll, containerRef } = useWindowedList(rowHeights);
+  const findRowIndex = useCallback(
+    (key: string) => rows.findIndex((row) => row.kind === 'video' && keyOf(row.video) === key),
+    [rows],
+  );
+  const { range, containerProps } = useWindowedListReveal({
+    rowHeights,
+    revealRequest,
+    findRowIndex,
+  });
 
   // The ffmpeg thumbnail queue drains every foreground request before any background one, so an
   // off-screen folder's burst would otherwise starve a visible row for minutes.
@@ -360,8 +369,7 @@ export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thum
       <List
         dense
         disablePadding
-        ref={containerRef}
-        onScroll={onScroll}
+        {...containerProps}
         role="tree"
         aria-label={dictionary.batchToolbar.wholeTree}
         data-testid="catalog-tree-scroll"

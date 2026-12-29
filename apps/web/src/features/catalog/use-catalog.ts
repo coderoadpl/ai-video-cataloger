@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { actions } from '../../api.js';
+import { type ListRevealRequest } from '../../components/ui/use-list-reveal.js';
 import { type CatalogVideo, keyOf } from './core/index.js';
 import { useThumbnailGeneration } from './use-thumbnail-generation.js';
 
@@ -14,8 +15,11 @@ export interface CatalogState {
   videos: readonly CatalogVideo[];
   selectedVideo: CatalogVideo | null;
   selectedKey: string | null;
+  revealRequest: ListRevealRequest | null;
   select: (video: CatalogVideo) => void;
   selectKey: (key: string) => void;
+  revealKey: (key: string) => void;
+  followRename: (oldKey: string, newKey: string) => void;
   isLoading: boolean;
   isError: boolean;
   error: unknown;
@@ -35,8 +39,12 @@ export const useCatalog = (folder: string | null): CatalogState => {
   const videos = scan.data?.videos ?? cached.data?.videos ?? EMPTY;
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [revealRequest, setRevealRequest] = useState<ListRevealRequest | null>(null);
+  const revealTokenRef = useRef(0);
+
   useEffect(() => {
     setSelectedKey(null);
+    setRevealRequest(null);
   }, [folder]);
 
   const selectedVideo = useMemo(
@@ -46,10 +54,25 @@ export const useCatalog = (folder: string | null): CatalogState => {
 
   const select = useCallback((video: CatalogVideo) => {
     setSelectedKey(keyOf(video));
+    setRevealRequest(null);
   }, []);
 
   const selectKey = useCallback((key: string) => {
     setSelectedKey(key);
+    setRevealRequest(null);
+  }, []);
+
+  const revealKey = useCallback((key: string) => {
+    revealTokenRef.current += 1;
+    setSelectedKey(key);
+    setRevealRequest({ key, token: revealTokenRef.current });
+  }, []);
+
+  const followRename = useCallback((oldKey: string, newKey: string) => {
+    setSelectedKey((current) => (current === oldKey ? newKey : current));
+    setRevealRequest((current) =>
+      current !== null && current.key === oldKey ? { ...current, key: newKey } : current,
+    );
   }, []);
 
   const { isGenerating, failedPaths } = useThumbnailGeneration(folder, videos);
@@ -58,10 +81,13 @@ export const useCatalog = (folder: string | null): CatalogState => {
     videos,
     selectedVideo,
     selectedKey,
+    revealRequest,
     select,
     selectKey,
-    isLoading: cached.isLoading && scan.isLoading,
-    isError: cached.isError && scan.isError,
+    revealKey,
+    followRename,
+    isLoading: videos.length === 0 && (cached.isLoading || scan.isLoading),
+    isError: videos.length === 0 && scan.isError,
     error: scan.error ?? cached.error,
     isGeneratingThumbnails: isGenerating,
     thumbnailFailedPaths: failedPaths,
