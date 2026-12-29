@@ -65,17 +65,20 @@ final class LibraryModel {
     private var isLoadingMore = false
     private var checksRestoredFilters = false
     private let store: SavedStateStore?
+    private let mounts: @Sendable () -> MountTable
     let showInFinder: ([URL]) -> Void
 
     init(
         home: CatalogHome, text: Localization = .system, store: SavedStateStore? = nil,
-        showInFinder: @escaping ([URL]) -> Void = NSWorkspace.shared.activateFileViewerSelecting
+        showInFinder: @escaping ([URL]) -> Void = NSWorkspace.shared.activateFileViewerSelecting,
+        mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current
     ) {
         self.home = home
         self.text = text
         self.store = store
+        self.mounts = mounts
         self.showInFinder = showInFinder
-        images = ImagePipeline(home: home)
+        images = ImagePipeline(home: home, mounts: mounts)
         if let store { restore(store.load()) }
     }
 
@@ -210,7 +213,7 @@ final class LibraryModel {
     func open() async {
         (phase, status) = (.opening, nil)
         do {
-            let library = try await CatalogLibrary(home: home, mounts: MountMonitor.shared.current)
+            let library = try await CatalogLibrary(home: home, mounts: mounts)
             phase = .ready(library)
             status = library.status
             generation += 1

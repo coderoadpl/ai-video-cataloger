@@ -19,6 +19,7 @@ final class CatalogDatabase {
     var facets = FacetCache()
     private let clone: PrivateClone
     private var counts: [String: Int] = [:]
+    var cachedCountEntries: Int { counts.count }
 
     init(clone: PrivateClone, name: String, supportedVersion: Int) throws {
         self.clone = clone

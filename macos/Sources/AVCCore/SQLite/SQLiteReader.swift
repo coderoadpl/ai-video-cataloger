@@ -18,6 +18,7 @@ public final class SQLiteReader {
     private let handle: OpaquePointer
     private let cancellation: CancellationSignal
     private var statements: [String: OpaquePointer] = [:]
+    var cachedStatementCount: Int { statements.count }
 
     init(path: String, cancellation: CancellationSignal = CancellationSignal()) throws {
         self.cancellation = cancellation
