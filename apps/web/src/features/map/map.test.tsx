@@ -13,6 +13,7 @@ import { en } from '../../i18n/dictionary.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { createAppTheme } from '../../theme.js';
+import { unproject } from './core/index.js';
 import { MapCanvas } from './MapCanvas.js';
 import { MapView } from './MapView.js';
 
@@ -451,11 +452,11 @@ it('CP-06 renders only viewport clusters and keeps complete visible membership',
 it('keeps the non-modal popover anchored across zoom and closes on close button or Escape', () => {
   const popover = vi.spyOn(popoverModule, 'MapPinPopover');
   onTestFinished(() => popover.mockRestore());
-  renderThemed(<MapCanvas locations={[location({ lat: 10, lon: 20 })]} initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }} focusFingerprint={null} onFocusConsumed={vi.fn()} onOpenPreview={vi.fn()} onOpenPhoto={vi.fn()} />);
-  const originalPin = screen.getByTestId('map-pin');
+  renderThemed(<MapCanvas locations={[location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 0, lon: 10 }), location({ fingerprint: 'fp-2', fileName: 'two.mp4', lat: 0, lon: 18 })]} initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 4 }} focusFingerprint={null} onFocusConsumed={vi.fn()} onOpenPreview={vi.fn()} onOpenPhoto={vi.fn()} />);
+  const originalPin = screen.getByLabelText('one.mp4');
   fireEvent.click(originalPin);
   expect(screen.getByTestId('map-pin-popover')).toBeDefined();
-  fireEvent.click(screen.getByTestId('map-zoom-in'));
+  fireEvent.click(screen.getByTestId('map-zoom-out'));
   expect(originalPin.isConnected).toBe(false);
   const props = z.object({
     anchor: z.object({ x: z.number(), y: z.number() }).nullable(),
@@ -466,7 +467,8 @@ it('keeps the non-modal popover anchored across zoom and closes on close button 
   fireEvent.click(screen.getByTestId('map-pin-close'));
   expect(screen.queryByTestId('map-pin-popover')).toBeNull();
 
-  fireEvent.click(screen.getByTestId('map-pin'));
+  fireEvent.click(screen.getByTestId('map-zoom-in'));
+  fireEvent.click(screen.getByLabelText('one.mp4'));
   expect(screen.getByTestId('map-pin-popover')).toBeDefined();
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(screen.queryByTestId('map-pin-popover')).toBeNull();
@@ -817,6 +819,73 @@ describe('MapCanvas keyboard focus', () => {
     expect(screen.getAllByTestId('map-pin')).toHaveLength(2);
   });
 
+  const at = (x: number, y: number, fileName: string) =>
+    location({ fingerprint: `fp-${fileName}`, fileName, ...unproject({ x, y }) });
+
+  const renderAt = (scale: number, locations: ReturnType<typeof location>[]) => {
+    renderThemed(
+      <MapCanvas
+        locations={locations}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    return screen.getByTestId('map-canvas');
+  };
+
+  it('never hands the focus of a split group to another group that lands in the same grid cell', () => {
+    const canvas = renderAt(1, [
+      at(0.48, 0.48, 'a.mp4'), at(0.55, 0.55, 'b.mp4'), at(0.275, 0.275, 'c.mp4'), at(0.276, 0.276, 'd.mp4'),
+    ]);
+    const focused = screen.getAllByTestId('map-cluster')
+      .find((group) => Number.parseFloat(group.style.left) > 300);
+    if (focused === undefined) throw new Error('Expected the central group');
+    act(() => {
+      focused.focus();
+    });
+
+    pressActiveKey('+');
+
+    expect(screen.getByLabelText('a.mp4')).toBeDefined();
+    expect(screen.getByTestId('map-cluster')).not.toBe(focused);
+    expect(document.activeElement).toBe(canvas);
+  });
+
+  it.each([['first', 0.525, 0.55], ['last', 0.55, 0.525]])('moves focus to the map when a focused group only loses its %s file', (_name, lone, pair) => {
+    const canvas = renderAt(2, [
+      at(lone, 0.51, 'lone.mp4'), at(pair, 0.51, 'pair-a.mp4'), at(pair, 0.511, 'pair-b.mp4'),
+    ]);
+    const trio = screen.getByTestId('map-cluster');
+    expect(trio.textContent).toBe('3');
+    act(() => {
+      trio.focus();
+    });
+
+    pressActiveKey('+');
+
+    expect(screen.getByLabelText('lone.mp4')).toBeDefined();
+    expect(screen.getByTestId('map-cluster').textContent).toBe('2');
+    expect(document.activeElement).toBe(canvas);
+  });
+
+  it('keeps focus on the same pin through a zoom, even when another pin takes over its grid cell', () => {
+    renderAt(1, [at(0.52, 0.52, 'focused.mp4'), at(0.26, 0.26, 'other.mp4')]);
+    const pin = screen.getByLabelText('focused.mp4');
+    act(() => {
+      pin.focus();
+    });
+
+    pressActiveKey('+');
+
+    expect(screen.getByLabelText('focused.mp4')).toBe(pin);
+    expect(document.activeElement).toBe(pin);
+    pressActiveKey('-');
+    expect(document.activeElement).toBe(pin);
+  });
+
   it('does not take focus from an element outside the map when markers are removed', () => {
     const Harness = () => {
       const [items, setItems] = useState([location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 0, lon: 10 })]);
@@ -853,7 +922,10 @@ describe('MapCanvas keyboard focus', () => {
 
   it('does not take focus from a zoom button, the pin popover, or an unfocused page when markers are removed', () => {
     const Harness = () => {
-      const [items, setItems] = useState([location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 10, lon: 20 })]);
+      const [items, setItems] = useState([
+        location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 0, lon: 10 }),
+        location({ fingerprint: 'fp-2', fileName: 'two.mp4', lat: 0, lon: 18 }),
+      ]);
       return (
         <>
           <button type="button" data-testid="clear-pins" onClick={() => setItems([])}>Clear</button>
@@ -872,27 +944,32 @@ describe('MapCanvas keyboard focus', () => {
     const canvas = screen.getByTestId('map-canvas');
     expect(document.activeElement).not.toBe(canvas);
 
-    const firstPin = screen.getByTestId('map-pin');
     const zoomIn = screen.getByTestId('map-zoom-in');
+    const zoomOut = screen.getByTestId('map-zoom-out');
+    fireEvent.click(zoomIn);
+    const firstPin = screen.getByLabelText('one.mp4');
     act(() => {
       firstPin.focus();
-      zoomIn.focus();
+      zoomOut.focus();
     });
-    fireEvent.click(zoomIn);
+    fireEvent.click(zoomOut);
     expect(firstPin.isConnected).toBe(false);
-    expect(document.activeElement).toBe(zoomIn);
+    expect(document.activeElement).toBe(zoomOut);
 
-    const secondPin = screen.getByTestId('map-pin');
+    fireEvent.click(zoomIn);
+    const secondPin = screen.getByLabelText('one.mp4');
     fireEvent.click(secondPin);
     const closePopover = screen.getByTestId('map-pin-close');
     act(() => {
       closePopover.focus();
     });
-    fireEvent.click(screen.getByTestId('map-zoom-out'));
+    fireEvent.click(zoomOut);
     expect(secondPin.isConnected).toBe(false);
     expect(document.activeElement).toBe(closePopover);
 
-    const thirdPin = screen.getByTestId('map-pin');
+    fireEvent.click(closePopover);
+    fireEvent.click(zoomIn);
+    const thirdPin = screen.getByLabelText('one.mp4');
     act(() => {
       thirdPin.focus();
       thirdPin.blur();

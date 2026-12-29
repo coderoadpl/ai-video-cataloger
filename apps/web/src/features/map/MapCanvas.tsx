@@ -133,8 +133,10 @@ export const MapCanvas = ({
     }))),
     [locations],
   );
+  // Grid cell ids are reused by other files after a zoom, so markers are keyed by what they hold.
   const clusters = useMemo(() => visibleClusters(index, viewport).map((cluster) => ({
     ...cluster,
+    key: `${String(cluster.count)}:${cluster.items[0]?.id ?? cluster.id}`,
     hasApproximate: cluster.items.some((item) => item.approximate === true),
     tabIndex: cluster.x >= 0 && cluster.x <= viewport.width && cluster.y >= 0 && cluster.y <= viewport.height ? 0 : -1,
   })), [index, viewport]);
@@ -301,7 +303,7 @@ export const MapCanvas = ({
             ? Math.min(64, Math.max(6, (location.accuracyM ?? 0) / metersPerPixel(viewport, location.lat)))
             : 0;
           return (
-            <Box key={cluster.id} sx={{ position: 'absolute' }} style={{ left: cluster.x, top: cluster.y }}>
+            <Box key={cluster.key} sx={{ position: 'absolute' }} style={{ left: cluster.x, top: cluster.y }}>
               {approximate && (
                 <Box
                   aria-hidden="true"
@@ -348,7 +350,7 @@ export const MapCanvas = ({
         const clusterHasApproximate = cluster.hasApproximate;
         return (
           <ButtonBase
-            key={cluster.id}
+            key={cluster.key}
             data-testid="map-cluster"
             tabIndex={cluster.tabIndex}
             data-approximate={clusterHasApproximate}

@@ -1,6 +1,5 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SqliteGlobalCatalogStore } from '../../adapters/db/index.js';
@@ -77,8 +76,7 @@ const seedLocatedCatalog = async (workdir: string): Promise<void> => {
 };
 
 async function launch(workdir: string): Promise<Session> {
-  const userDataDir = mkdtempSync(join(tmpdir(), 'avc-map-userdata-'));
-  mkdirSync(userDataDir, { recursive: true });
+  const userDataDir = mkdtempSync(join(workdir, 'userdata-'));
 
   const app = await electron.launch({
     args: [ELECTRON_MAIN, `--user-data-dir=${userDataDir}`],
@@ -281,15 +279,28 @@ test.describe('Map surface', () => {
         return box !== null && svgWidth !== null && Math.abs(Number.parseFloat(svgWidth) - box.width) < 2;
       }).toBe(true);
 
-      await canvas.click({ position: { x: 5, y: 5 } });
-      await expect(canvas).toBeFocused();
-      for (let press = 0; press < 10; press += 1) {
-        await page.keyboard.press('Tab');
-        const focusedLabel = await canvas.locator(':focus').getAttribute('aria-label', { timeout: 500 }).catch(() => null);
-        if (focusedLabel === 'west.mp4') break;
-      }
-      await expect(westPin).toBeFocused();
+      const midPin = page.getByRole('button', { name: 'mid.mp4' });
+      const tabTo = async (pin: typeof westPin, name: string): Promise<void> => {
+        await canvas.click({ position: { x: 5, y: 5 } });
+        await expect(canvas).toBeFocused();
+        for (let press = 0; press < 10; press += 1) {
+          await page.keyboard.press('Tab');
+          const focusedLabel = await canvas.locator(':focus').getAttribute('aria-label', { timeout: 500 }).catch(() => null);
+          if (focusedLabel === name) break;
+        }
+        await expect(pin).toBeFocused();
+      };
 
+      await tabTo(midPin, 'mid.mp4');
+      const midBeforeZoom = await midPin.boundingBox();
+      await page.keyboard.press('-');
+      await expect.poll(async () => (await midPin.boundingBox())?.x).not.toBe(midBeforeZoom?.x);
+      await expect(midPin).toBeFocused();
+      await page.keyboard.press('+');
+      await expect.poll(async () => (await midPin.boundingBox())?.x).toBe(midBeforeZoom?.x);
+      await expect(midPin).toBeFocused();
+
+      await tabTo(westPin, 'west.mp4');
       let stepsAway = 0;
       for (; stepsAway < 40; stepsAway += 1) {
         if ((await westPin.count()) === 0) break;
