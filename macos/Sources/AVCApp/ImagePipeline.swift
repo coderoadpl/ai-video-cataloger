@@ -49,14 +49,35 @@ final class ImagePipeline: Sendable {
     private let decode: Decode
     private let cache = Cache()
     private let localQueue = OperationQueue.userInitiated(concurrency: max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
-    // A stalled network share may block its decoders; local thumbnails must not wait behind them.
-    private let remoteQueue = OperationQueue.userInitiated(concurrency: 3)
+    private struct FlightKey: Hashable {
+        let name: String
+        let maximumPixelSize: Int
+        let stamps: [FileStamp]
+    }
+    private struct Waiter {
+        let request: CancellableRequest
+        let number: UInt64
+        let continuation: CheckedContinuation<CGImage?, Never>
+    }
+    struct WorkHooks: Sendable {
+        var beforeCandidates: @Sendable () -> Void = {}
+        var beforeActiveCheck: @Sendable () -> Void = {}
+        var afterAbandon: @Sendable () -> Void = {}
+        var afterJoin: @Sendable () -> Void = {}
+    }
+    private struct RefreshResult {
+        let image: CGImage?
+        var tried: [FileStamp]?
+    }
+    private let hooks: WorkHooks
+    private let flights = Mutex<[FlightKey: [Waiter]]>([:])
+    private let volumeQueues = Mutex<[String: OperationQueue]>([:])
 
     init(
         home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits(),
-        decode: @escaping Decode = ImageDecoder.decode
+        decode: @escaping Decode = ImageDecoder.decode, hooks: WorkHooks = WorkHooks()
     ) {
-        (self.home, self.decode) = (home, decode)
+        (self.home, self.decode, self.hooks) = (home, decode, hooks)
         artwork = ArtworkResolver(home: home, mounts: mounts)
         cache.entries.totalCostLimit = limits.bytes
         cache.entries.countLimit = limits.images
@@ -73,19 +94,31 @@ final class ImagePipeline: Sendable {
     func image(for reference: ArtworkReference, size: ArtworkSize, maximumPixelSize: Int) async -> CGImage? {
         await load(
             key: Self.key(reference, size, maximumPixelSize), maximumPixelSize: maximumPixelSize,
+            resolvingOn: size == .original ? artwork.mountPath(of: reference) : nil,
             isCacheable: { size != .original || $0 == reference.originalPath },
             candidates: { [artwork] in artwork.candidates(for: reference, size: size) }
         )
     }
 
     func crop(at path: String, maximumPixelSize: Int) async -> CGImage? {
-        await load(key: path as NSString, maximumPixelSize: maximumPixelSize) { [artwork] in
+        await load(key: path as NSString, maximumPixelSize: maximumPixelSize, resolvingOn: artwork.mountPath(atPath: path)) { [artwork] in
             artwork.cropPath(path).map { [$0] } ?? []
         }
     }
 
+    private func enqueue(on volume: String?, _ action: @escaping @Sendable () -> Void) {
+        guard let volume else { localQueue.addOperation(action); return }
+        volumeQueues.withLock { queues in
+            if queues[volume] == nil {
+                queues = queues.filter { $0.value.operationCount > 0 }
+                queues[volume] = .userInitiated(concurrency: 3)
+            }
+            queues[volume]?.addOperation(action)
+        }
+    }
+
     private func load(
-        key: NSString, maximumPixelSize: Int,
+        key: NSString, maximumPixelSize: Int, resolvingOn volume: String? = nil,
         isCacheable: @escaping @Sendable (_ path: String) -> Bool = { _ in true },
         candidates: @escaping @Sendable () -> [String]
     ) async -> CGImage? {
@@ -93,44 +126,76 @@ final class ImagePipeline: Sendable {
         let request = CancellableRequest()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                localQueue.addOperation { [self] in
+                enqueue(on: volume) { [self] in
+                    guard request.isActive else { continuation.resume(returning: nil); return }
+                    hooks.beforeCandidates()
                     // Numbered here, not when queued, so that waiting in the queue does not make a new look at the files count as old.
                     let number = cache.begin()
-                    let paths = request.isActive ? candidates() : []
+                    let paths = candidates()
+                    let external = paths.first { !($0 == home.root || $0.hasPrefix(home.root + "/")) }
+                    let target = external.flatMap { artwork.mountPath(atPath: $0) }
                     let refresh: @Sendable () -> Void = { [self] in
-                        let image = request.isActive
-                            ? refreshedImage(name, request: number, from: paths, maximumPixelSize, isCacheable, while: { request.isActive })
-                            : nil
-                        continuation.resume(returning: image)
+                        guard request.isActive else { continuation.resume(returning: nil); return }
+                        if let cached = cache.entries.object(forKey: name as NSString), cached.isCurrent(for: paths) {
+                            cache.store(Entry(image: cached.image, tried: cached.tried, request: number), name: name)
+                            continuation.resume(returning: cached.image)
+                            return
+                        }
+                        let key = FlightKey(name: name, maximumPixelSize: maximumPixelSize, stamps: paths.map(FileStamp.init(path:)))
+                        let first = flights.withLock { flights in
+                            let first = flights[key] == nil
+                            flights[key, default: []].append(Waiter(request: request, number: number, continuation: continuation))
+                            return first
+                        }
+                        guard first else { return hooks.afterJoin() }
+                        var abandoned: [Waiter]?
+                        let result = refreshedImage(name, from: paths, maximumPixelSize, isCacheable, while: {
+                            hooks.beforeActiveCheck()
+                            let active = flights.withLock { flights in
+                                if flights[key]?.contains(where: { $0.request.isActive }) == true { return true }
+                                abandoned = flights.removeValue(forKey: key)
+                                return false
+                            }
+                            if !active { hooks.afterAbandon() }
+                            return active
+                        })
+                        let waiters: [Waiter]
+                        if let abandoned { waiters = abandoned } else {
+                            waiters = flights.withLock { flights in
+                                let waiters = flights.removeValue(forKey: key) ?? []
+                                if let image = result.image, let tried = result.tried,
+                                   let latest = (waiters.filter { $0.request.isActive }.map(\.number).max() ?? waiters.map(\.number).max()) {
+                                    cache.store(Entry(image: image, tried: tried, request: latest), name: name)
+                                }
+                                return waiters
+                            }
+                        }
+                        for waiter in waiters { waiter.continuation.resume(returning: waiter.request.isActive ? result.image : nil) }
                     }
-                    if paths.allSatisfy({ $0.hasPrefix(home.root) }) { refresh() } else { remoteQueue.addOperation(refresh) }
+                    // Candidate resolution can probe original files, so it too belongs to that volume's queue.
+                    if target == volume { refresh() } else { enqueue(on: target, refresh) }
                 }
             }
-        } onCancel: {
-            request.cancel()
-        }
+        } onCancel: { request.cancel() }
     }
 
     private func refreshedImage(
-        _ name: String, request: UInt64, from paths: [String], _ maximumPixelSize: Int,
+        _ name: String, from paths: [String], _ maximumPixelSize: Int,
         _ isCacheable: (_ path: String) -> Bool, while isActive: () -> Bool
-    ) -> CGImage? {
+    ) -> RefreshResult {
         let cached = cache.entries.object(forKey: name as NSString)
-        if let cached, cached.isCurrent(for: paths) {
-            cache.store(Entry(image: cached.image, tried: cached.tried, request: request), name: name)
-            return cached.image
-        }
+        if let cached, cached.isCurrent(for: paths) { return RefreshResult(image: cached.image, tried: cached.tried) }
         var tried: [FileStamp] = []
-        for path in paths where isActive() {
+        for path in paths {
+            guard isActive() else { return RefreshResult(image: nil) }
             let stamp = FileStamp(path: path)
             tried.append(stamp)
             guard stamp.exists, let image = decode(path, maximumPixelSize) else { continue }
-            guard isCacheable(path) else { return cached?.image ?? image }
-            guard zip(paths, tried).allSatisfy({ FileStamp(path: $0) == $1 }) else { return image }
-            cache.store(Entry(image: image, tried: tried, request: request), name: name)
-            return image
+            guard isCacheable(path) else { return RefreshResult(image: cached?.image ?? image) }
+            guard zip(paths, tried).allSatisfy({ FileStamp(path: $0) == $1 }) else { return RefreshResult(image: image) }
+            return RefreshResult(image: image, tried: tried)
         }
-        return cached?.image
+        return RefreshResult(image: cached?.image)
     }
 
     private static func key(_ reference: ArtworkReference, _ size: ArtworkSize, _ maximumPixelSize: Int) -> NSString {

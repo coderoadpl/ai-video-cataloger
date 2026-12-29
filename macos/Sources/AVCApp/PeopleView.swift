@@ -25,7 +25,7 @@ struct PeopleView: View {
     }
 }
 
-private struct PersonCell: View {
+struct PersonCell: View {
     private struct Trigger: Hashable {
         let path: String?
         let revision: ArtworkRevision
@@ -56,9 +56,11 @@ private struct PersonCell: View {
         }
         .contentShape(.rect)
         .task(id: Trigger(path: person.coverCropPath, revision: revision)) {
-            guard let path = person.coverCropPath else { return }
+            guard let path = person.coverCropPath else { face = nil; return }
             if face == nil { face = images.cachedCrop(at: path) }
-            face = await images.crop(at: path, maximumPixelSize: 192) ?? face
+            let loaded = await images.crop(at: path, maximumPixelSize: 192)
+            guard !Task.isCancelled else { return }
+            face = loaded ?? face
         }
     }
 }

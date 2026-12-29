@@ -50,6 +50,8 @@ public struct ArtworkResolver: Sendable {
         mounts().mountPath(ofPath: artwork.originalPath)
     }
 
+    public func mountPath(atPath path: String) -> String? { mounts().mountPath(ofPath: path) }
+
     public func originalPath(for artwork: ArtworkReference) -> String? {
         readablePath(artwork.originalPath)
     }

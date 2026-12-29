@@ -281,7 +281,7 @@ struct MapBrowserView: View {
 }
 
 @MainActor
-private enum Basemap {
+enum Basemap {
     private struct Land: Decodable {
         let polygons: [[[Double]]]
     }

@@ -177,6 +177,12 @@ and later while another process keeps writing.
   the catalog changes, a drive is connected or disconnected, or the window
   becomes active, and decodes only what changed. The cell shows the image it has
   until then, and keeps it when the file is gone.
+- Requests for the same image share one decode when they ask for the same size and see
+  the same version of every candidate file. Cancelling one leaves the work running for
+  the others, and an image that was already being decoded is cached even when nobody
+  waits for it any more.
+- A person card drops its picture when the cover is removed and keeps it when the file
+  cannot be read for a moment.
 - A visible cell without an image looks again every 3 seconds. This stops while
   its window is hidden or minimized, and the cell looks once when the window is
   back. A visible image is not polled, so an idle window keeps no disk busy: a
@@ -236,8 +242,9 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 - Artwork is looked up in the local catalog home first. If a local thumbnail
   exists, no other path is touched.
 - Artwork beside an original on a mounted share is checked and opened only by the
-  background decoder. Remote decoding has its own small queue, so a stalled share
-  cannot delay local thumbnails.
+  background decoder. Each mounted volume has its own queue of three operations for
+  these checks and for decoding, so a stalled share delays neither local thumbnails
+  nor other volumes.
 - Decoding uses `CGImageSource` thumbnails away from the main actor.
 
 Tests verify the first three with a recording file-system probe.

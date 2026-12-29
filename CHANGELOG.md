@@ -19,6 +19,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
 - Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.
 - Clear failed native map lists, refresh their counts, keep keyboard focus on a populated map cell, and prevent older image requests from overwriting newer cache entries.
+- Native person cards clear removed covers; image loads share matching work and isolate stalled volumes.
 
 ## [0.6.53] - 2026-12-26
 
