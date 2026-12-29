@@ -86,6 +86,65 @@ struct MapWindowTests {
         ["Photo", "Video"].flatMap { AccessibleElement.buttons($0, in: window) }
     }
 
+    private func listedRows(in window: NSWindow) -> Int? {
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first
+        }
+        return window.contentView.flatMap(table)?.numberOfRows
+    }
+
+    @Test func aFailedClusterListClearsItsRowsAndRetryUpdatesTheCount() async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let library = try #require(app.model.library)
+        let viewport = MapViewport(width: 900, height: 900)
+        let cluster = try #require(try await library.mapSnapshot(in: viewport).clusters.first)
+        var fails = false
+        var limit = 1
+        let window = HostedApp.host(ClusterListView(model: app.model, library: library, cluster: cluster, close: {}, loadFiles: { bounds in
+            if fails { throw Unreadable() }
+            return Array(try await library.mapFiles(in: bounds).prefix(limit))
+        }), width: 340)
+        defer { window.close() }
+        try await app.waitUntil("the list shows its current count and row") {
+            AccessibleElement.shows("1 file at this place", in: window) && listedRows(in: window) == 1
+        }
+        fails = true
+        await app.model.reload()
+        try await app.waitUntil("failed rows are removed") {
+            AccessibleElement.shows("Map Unavailable", in: window) && listedRows(in: window) == 0
+        }
+        #expect(AccessibleElement.shows("1 file at this place", in: window))
+        fails = false
+        limit = 0
+        try #require(AccessibleElement.buttons("Try Again", in: window).first).press()
+        try await app.waitUntil("retry clears the error") { !AccessibleElement.shows("Map Unavailable", in: window) }
+        #expect(AccessibleElement.shows("0 files at this place", in: window))
+        fails = true
+        await app.model.reload()
+        try await app.waitUntil("the list fails again") { AccessibleElement.shows("Map Unavailable", in: window) }
+        #expect(AccessibleElement.shows("0 files at this place", in: window))
+    }
+
+    @Test func anEmptyCellAfterResizeFocusesTheNearestRemainingCluster() async throws {
+        let app = try await appWithTwoPoints()
+        defer { app.close() }
+        let library = try #require(app.model.library)
+        let viewport = MapViewport(width: 900, height: 900)
+        let clusters = try await library.mapSnapshot(in: viewport).clusters
+        let chosen = try #require(clusters.first)
+        let empty = WorldPoint(x: chosen.center.x + 0.1, y: chosen.center.y)
+        let resized = MapViewport(width: 1300, height: 900)
+        let loaded = try await library.mapSnapshot(in: resized).clusters
+        try #require(!loaded.contains { $0.id == resized.cell(containing: empty) })
+        let nearest = loaded.min {
+            hypot($0.center.x - empty.x, $0.center.y - empty.y) < hypot($1.center.x - empty.x, $1.center.y - empty.y)
+        }
+        #expect(MapBrowserView.focusedCluster(near: empty, in: resized, clusters: loaded) == nearest)
+        #expect(MapBrowserView.focusedCluster(near: nil, in: resized, clusters: loaded) == nil)
+        #expect(MapBrowserView.focusedCluster(near: empty, in: resized, clusters: []) == nil)
+    }
+
     @Test func aFailedMapSaysSoAndRecovers() async throws {
         let app = try await HostedApp()
         defer { app.close() }
@@ -206,7 +265,7 @@ struct MapWindowTests {
         #expect(!model.isPreviewing)
     }
 
-    @Test func aBackgroundRefreshAddsPointsAndKeepsTheChosenOne() async throws {
+    @Test func aBackgroundRefreshAddsPointsWithoutClearingSelection() async throws {
         let app = try await appWithTwoPoints()
         defer { app.close() }
         let chosen = try await choosePointFromTheKeyboard(in: app)
@@ -228,7 +287,7 @@ struct MapWindowTests {
         try await expectSpacePreviews(chosen, in: app)
     }
 
-    @Test func aBackgroundRefreshRepairsAFailedMapAndKeepsTheChosenPoint() async throws {
+    @Test func aBackgroundRefreshRepairsAFailedMapWithoutClearingSelection() async throws {
         let app = try await appWithTwoPoints()
         defer { app.close() }
         let chosen = try await choosePointFromTheKeyboard(in: app)

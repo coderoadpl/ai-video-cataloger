@@ -65,7 +65,20 @@ struct MapBrowserView: View {
             .overlay { if let failure { unavailable(failure) } }
     }
 
-    private var focusedPoint: MapCluster.ID? { focusedPlace.map(snapshotViewport.cell(containing:)) }
+    private var focusedPoint: MapCluster.ID? {
+        guard let focusedPlace else { return nil }
+        let place = viewport.screenPoint(focusedPlace)
+        guard (0...viewport.width).contains(place.x), (0...viewport.height).contains(place.y) else { return nil }
+        return Self.focusedCluster(near: focusedPlace, in: snapshotViewport, clusters: viewport.visible(snapshot?.clusters ?? []))?.id
+    }
+
+    static func focusedCluster(near place: WorldPoint?, in viewport: MapViewport, clusters: [MapCluster]) -> MapCluster? {
+        guard let place else { return nil }
+        let cell = viewport.cell(containing: place)
+        return clusters.first { $0.id == cell } ?? clusters.min {
+            hypot($0.center.x - place.x, $0.center.y - place.y) < hypot($1.center.x - place.x, $1.center.y - place.y)
+        }
+    }
 
     private func load() async {
         do {
@@ -139,7 +152,8 @@ struct MapBrowserView: View {
 
     private func confirm(_ press: KeyPress, _ pressInPreview: () -> Bool) -> KeyPress.Result {
         guard !isShortcut(press) else { return .ignored }
-        let point = viewport.visible(snapshot?.clusters ?? []).first { $0.id == focusedPoint }
+        let focused = focusedPoint
+        let point = viewport.visible(snapshot?.clusters ?? []).first { $0.id == focused }
         if model.isPreviewing || point.map(isSelected) ?? false { return pressInPreview() ? .handled : .ignored }
         guard let point else { return .ignored }
         activate(point)
@@ -247,13 +261,14 @@ struct MapBrowserView: View {
         world.clip(to: Path(CGRect(x: origin.x, y: origin.y, width: viewport.worldSize, height: viewport.worldSize)))
         world.fill(land, with: .color(Color(nsColor: .controlBackgroundColor)))
         world.stroke(land, with: .color(.secondary.opacity(0.5)), lineWidth: 0.5)
+        let focused = isFocused ? focusedPoint : nil
         for cluster in snapshot?.clusters ?? [] {
             let center = viewport.screenPoint(cluster.center)
             let radius = Self.radius(cluster.count)
             let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
             context.fill(circle, with: .color(isSelected(cluster) ? .orange : .accentColor))
             context.stroke(circle, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
-            if isFocused, cluster.id == focusedPoint {
+            if cluster.id == focused {
                 let ring = Path(ellipseIn: circle.boundingRect.insetBy(dx: -4, dy: -4))
                 context.stroke(ring, with: .color(.accentColor), lineWidth: 3)
             }

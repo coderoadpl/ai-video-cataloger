@@ -131,6 +131,20 @@ final class HostedApp {
         }
     }
 
+    // While a press is held in one window, SwiftUI ignores clicks in every other window of the process.
+    // Not being async keeps other tests from running before the button is released.
+    func drag(from start: CGPoint, by distance: CGFloat, steps: Int) throws {
+        let moves = (1...steps).map { (NSEvent.EventType.leftMouseDragged, distance * CGFloat($0) / CGFloat(steps)) }
+        let events = try ([(.leftMouseDown, 0)] + moves + [(.leftMouseUp, distance)]).map { type, offset in
+            try #require(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: start.x + offset, y: start.y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        events.forEach(window.sendEvent)
+    }
+
     static func drawnColor(atTheCenterOf window: NSWindow) throws -> NSColor {
         let view = try #require(window.contentView)
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
