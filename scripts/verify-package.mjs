@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { checkFfmpegBundleGate, verifyNoticesAgainstManifest } from './ffmpeg-licence.mjs';
+import { checkFfmpegBundleGate, verifyNoticesAgainstManifest, verifyNoticesRuntimeVersions } from './ffmpeg-licence.mjs';
+import { verifyPackagedAppNotices } from './third-party-notices.mjs';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -140,8 +141,24 @@ try {
   } else {
     console.log('verify-package: bundled THIRD_PARTY_NOTICES.md matches manifest and includes IJG notice');
   }
+  const lockfileText = await readFile(path.join(repoRoot, 'pnpm-lock.yaml'), 'utf8');
+  const runtimeCheck = verifyNoticesRuntimeVersions(noticesText, lockfileText);
+  if (!runtimeCheck.ok) {
+    fail(`bundled THIRD_PARTY_NOTICES.md runtime versions disagree with pnpm-lock.yaml:\n  - ${runtimeCheck.problems.join('\n  - ')}`);
+  } else {
+    console.log('verify-package: bundled THIRD_PARTY_NOTICES.md runtime versions match pnpm-lock.yaml');
+  }
 } catch (error) {
   fail(`could not validate bundled THIRD_PARTY_NOTICES.md against manifest: ${error.message}`);
+}
+
+const thirdPartyReport = verifyPackagedAppNotices({ appPath, repoRoot });
+if (!thirdPartyReport.ok) {
+  fail(`bundled third-party notices failed verification:\n  - ${thirdPartyReport.problems.join('\n  - ')}`);
+} else {
+  console.log(
+    `verify-package: bundled third-party notices verified (${String(thirdPartyReport.componentCount)} packages, ${String(thirdPartyReport.assetCount)} non-npm asset(s), ${String(thirdPartyReport.discoveredBundlePackages.length)} packaged node_modules package(s))`,
+  );
 }
 
 try {

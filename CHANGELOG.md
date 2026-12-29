@@ -16,6 +16,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Added
 
+- Generate and enforce deterministic third-party licence notices (`THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`) from bundler module graphs and packaged runtime `node_modules` via `pnpm run notices:generate` and `pnpm run notices:check`, package them alongside the ONNX Runtime licence and third-party notices under `Contents/Resources/`, and verify the built bundle in `electron:package` and `verify:package`.
 - Enforce the LGPL-2.1+ FFmpeg/ffprobe licence gate (`scripts/ffmpeg-licence.mjs`) in `smoke`, `electron:package` (before DMG creation), and `verify:package`, and package `THIRD_PARTY_NOTICES.md` alongside the FFmpeg and dav1d licence texts.
 
 ### Changed

@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { assertFfmpegBundleGate } from './scripts/ffmpeg-licence.mjs';
 import { resolveMacSigning } from './scripts/mac-signing.mjs';
+import { checkRepoNotices } from './scripts/third-party-notices.mjs';
 
 const signing = resolveMacSigning(process.env);
 for (const warning of signing.warnings) console.warn(warning);
@@ -43,6 +44,10 @@ const config = {
       mode: 'unsigned',
       context: 'electron:package (beforePack)',
     });
+    const notices = checkRepoNotices({ repoRoot: context.packager.projectDir });
+    if (!notices.ok) {
+      throw new Error(`third-party notices gate failed in beforePack:\n  - ${notices.problems.join('\n  - ')}`);
+    }
   },
   afterPack: async (context) => {
     if (context.electronPlatformName !== 'darwin') return;
@@ -89,6 +94,18 @@ const config = {
     {
       from: 'THIRD_PARTY_NOTICES.md',
       to: 'THIRD_PARTY_NOTICES.md',
+    },
+    {
+      from: 'THIRD_PARTY_LICENSES.txt',
+      to: 'THIRD_PARTY_LICENSES.txt',
+    },
+    {
+      from: 'third-party/onnxruntime/LICENSE',
+      to: 'onnxruntime-licenses/LICENSE',
+    },
+    {
+      from: 'third-party/onnxruntime/ThirdPartyNotices.txt',
+      to: 'onnxruntime-licenses/ThirdPartyNotices.txt',
     },
     {
       from: 'node_modules/electron/dist/LICENSE',
