@@ -277,6 +277,7 @@ const CATALOG_SIDEBAR_STATE: CatalogState = {
   select: noop,
   selectKey: noop,
   revealKey: noop,
+  settleReveal: noop,
   followRename: noop,
   isLoading: false,
   isError: false,

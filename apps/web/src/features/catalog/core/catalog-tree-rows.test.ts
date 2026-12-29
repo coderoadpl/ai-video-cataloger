@@ -118,6 +118,17 @@ describe('buildTreeRows', () => {
     expect(rows[2]).toMatchObject({ kind: 'status', variant: 'loading' });
   });
 
+  it.each([
+    ['loading', { isLoading: true, isError: false, error: null }],
+    ['error', { isLoading: false, isError: true, error: new Error('scan failed') }],
+  ] as const)('emits a %s status row for a root folder that has no videos yet', (variant, rootLoad) => {
+    const root = node({ path: '/drive', name: 'drive', relativePath: '', depth: 0 });
+    const input = { root, isExpanded: alwaysExpanded, loadedFolder: noLoaded, rootLoad };
+
+    expect(buildTreeRows({ ...input, rootVideos: [] })[1]).toMatchObject({ kind: 'status', variant, error: rootLoad.error });
+    expect(buildTreeRows({ ...input, rootVideos: [makeVideo('/drive/a.mp4')] }).map((row) => row.kind)).toEqual(['folder', 'video']);
+  });
+
   it('shows exact folder header counts derived from loaded videos', () => {
     const root = node({
       path: '/drive',

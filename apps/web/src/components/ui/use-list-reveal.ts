@@ -80,7 +80,7 @@ const readVerticalPadding = (element: HTMLElement): { top: number; bottom: numbe
 type RevealStatus =
   | { phase: 'idle' }
   | { phase: 'pending'; token: number }
-  | { phase: 'revealed'; token: number; key: string; lastViewportHeight: number; lastRowTop: number }
+  | { phase: 'revealed'; token: number; key: string; lastViewportHeight: number; lastRowTop: number; lastRowBottom: number }
   | { phase: 'done'; token: number };
 
 interface UseWindowedListRevealOptions {
@@ -88,6 +88,7 @@ interface UseWindowedListRevealOptions {
   overscan?: number;
   revealRequest: ListRevealRequest | null;
   findRowIndex: (key: string) => number;
+  onRevealSettled?: ((token: number) => void) | undefined;
 }
 
 export const useWindowedListReveal = ({
@@ -95,6 +96,7 @@ export const useWindowedListReveal = ({
   overscan = 6,
   revealRequest,
   findRowIndex,
+  onRevealSettled,
 }: UseWindowedListRevealOptions) => {
   const {
     range,
@@ -114,8 +116,13 @@ export const useWindowedListReveal = ({
     const status = statusRef.current;
     if (status.phase === 'pending' || status.phase === 'revealed') {
       statusRef.current = { phase: 'done', token: status.token };
+      onRevealSettled?.(status.token);
     }
-  }, []);
+  }, [onRevealSettled]);
+
+  const releaseRevealed = useCallback(() => {
+    if (statusRef.current.phase === 'revealed') cancelActiveReveal();
+  }, [cancelActiveReveal]);
 
   const containerRef = useCallback((element: HTMLElement | null) => {
     setWindowedContainer(element);
@@ -136,10 +143,18 @@ export const useWindowedListReveal = ({
       return;
     }
     if (Math.abs(currentScrollTop - lastScrollTopRef.current) > 0.5) {
+      const element = event.currentTarget;
+      const padding = readVerticalPadding(element);
+      const contentHeight = padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom;
+      const maxScrollTop = Math.max(0, contentHeight - element.clientHeight);
+      // The browser clamps the offset itself once the list grows or its content gets shorter.
+      const clampedByBrowser =
+        lastScrollTopRef.current > maxScrollTop + SCROLL_EPSILON &&
+        Math.abs(currentScrollTop - maxScrollTop) <= SCROLL_EPSILON;
       lastScrollTopRef.current = currentScrollTop;
-      cancelActiveReveal();
+      if (!clampedByBrowser) cancelActiveReveal();
     }
-  }, [cancelActiveReveal, onWindowedScroll]);
+  }, [cancelActiveReveal, offsets, onWindowedScroll]);
 
   const onWheel = useCallback(() => {
     cancelActiveReveal();
@@ -186,7 +201,7 @@ export const useWindowedListReveal = ({
     if (status.phase === 'done') return;
 
     if (status.phase === 'revealed' && (status.key !== revealRequest.key || targetIndex < 0)) {
-      statusRef.current = { phase: 'done', token: status.token };
+      cancelActiveReveal();
       return;
     }
 
@@ -196,20 +211,25 @@ export const useWindowedListReveal = ({
 
     const padding = readVerticalPadding(element);
     const rowTop = padding.top + (offsets[targetIndex] ?? 0);
+    const rowBottom = padding.top + (offsets[targetIndex + 1] ?? 0);
     const layoutUnchanged =
       status.phase === 'revealed' &&
       effectiveViewportHeight >= status.lastViewportHeight &&
-      rowTop === status.lastRowTop;
+      rowTop === status.lastRowTop &&
+      rowBottom === status.lastRowBottom;
     if (!layoutUnchanged) {
       const nextScrollTop = computeRevealScrollTop({
         rowTop,
-        rowBottom: padding.top + (offsets[targetIndex + 1] ?? 0),
+        rowBottom,
         viewportHeight: effectiveViewportHeight,
         scrollTop: element.scrollTop,
         totalContentHeight: padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom,
         mode: status.phase === 'pending' ? 'reveal' : 'keep-visible',
       });
       if (nextScrollTop !== null) applyProgrammaticScroll(element, nextScrollTop);
+      if (status.phase === 'pending' && typeof element.scrollIntoView === 'function') {
+        element.scrollIntoView({ block: 'nearest' });
+      }
     }
     statusRef.current = {
       phase: 'revealed',
@@ -217,11 +237,13 @@ export const useWindowedListReveal = ({
       key: revealRequest.key,
       lastViewportHeight: effectiveViewportHeight,
       lastRowTop: rowTop,
+      lastRowBottom: rowBottom,
     };
-  }, [elementRef, offsets, revealRequest, syncScrollTop, targetIndex, viewportHeight]);
+  }, [cancelActiveReveal, elementRef, offsets, revealRequest, syncScrollTop, targetIndex, viewportHeight]);
 
   return {
     range,
+    releaseRevealed,
     containerProps: {
       ref: containerRef,
       onScroll,

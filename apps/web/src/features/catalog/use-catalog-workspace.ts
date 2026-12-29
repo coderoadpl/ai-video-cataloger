@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AnalyzeScope } from '../../components/ui/ScopeAnalyzeToolbar.js';
-import { flattenTreeVideos, followRenamedKey, keyOf } from './index.web.js';
+import { parentDir } from '../../lib/media-url.js';
+import { flattenTreeVideos, folderTrail, followRenamedKey, keyOf, type CatalogVideo } from './index.web.js';
 import { useCatalog } from './use-catalog.js';
 import { useCatalogTree } from './use-catalog-tree.js';
 import { useCatalogVideoRegistry } from './use-catalog-video-registry.js';
@@ -14,8 +15,7 @@ export const useCatalogWorkspace = (folder: string | null) => {
   const videoRegistry = useCatalogVideoRegistry();
   const [scope, setScope] = useScopePreference(folder);
   const { selectKey, revealKey, followRename } = catalog;
-  const followRenamedSelection = followRename;
-  const selected = useMemo(() => {
+  const listed = useMemo(() => {
     if (catalog.selectedVideo !== null) return catalog.selectedVideo;
     if (catalog.selectedKey === null) return null;
     const fromTree = tree.root === null
@@ -23,6 +23,18 @@ export const useCatalogWorkspace = (folder: string | null) => {
       : flattenTreeVideos(tree.root).find((video) => keyOf(video) === catalog.selectedKey) ?? null;
     return fromTree ?? videoRegistry.lookup(catalog.selectedKey);
   }, [catalog.selectedVideo, catalog.selectedKey, tree.root, videoRegistry]);
+
+  const [renamed, setRenamed] = useState<{ key: string; video: CatalogVideo } | null>(null);
+  const selected = listed ?? (renamed !== null && renamed.key === catalog.selectedKey ? renamed.video : null);
+  const selectionRef = useRef({ key: catalog.selectedKey, video: selected });
+  useEffect(() => {
+    selectionRef.current = { key: catalog.selectedKey, video: selected };
+  }, [catalog.selectedKey, selected]);
+  const followRenamedSelection = useCallback((oldPath: string, newPath: string) => {
+    const { key, video } = selectionRef.current;
+    if (key === oldPath && video !== null) setRenamed({ key: newPath, video });
+    followRename(oldPath, newPath);
+  }, [followRename]);
 
   const selectedSnapshotRef = useRef<{ path: string; contentHash: string | null } | null>(null);
   useEffect(() => {
@@ -49,6 +61,12 @@ export const useCatalogWorkspace = (folder: string | null) => {
   const showTree = effectiveScope === 'tree';
   const treePendingCount = Math.max(0, tree.videoTotal - tree.processedTotal);
   const treeCanAnalyze = tree.videoTotal > tree.processedTotal || tree.hasUnknownPending;
-  return { catalog, tree, videoRegistry, selected, selectKey, revealKey, followRenamedSelection, setScope,
+  const listsFolderOf = useCallback((path: string): boolean => {
+    const parent = parentDir(path);
+    if (parent === folder) return true;
+    return showTree && tree.root !== null && folderTrail(tree.root, parent) !== null;
+  }, [folder, showTree, tree.root]);
+  const highlightedKey = selected === null ? catalog.selectedKey : keyOf(selected);
+  return { catalog: { ...catalog, selectedKey: highlightedKey }, tree, videoRegistry, selected, selectKey, revealKey, listsFolderOf, followRenamedSelection, setScope,
     subfolderVideoCount, treeScopeAvailable, effectiveScope, showTree, treePendingCount, treeCanAnalyze };
 };

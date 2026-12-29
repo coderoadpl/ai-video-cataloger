@@ -29,6 +29,7 @@ interface VideoListProps {
   videos: readonly CatalogVideo[];
   selectedKey: string | null;
   revealRequest?: ListRevealRequest | null | undefined;
+  onRevealSettled?: ((token: number) => void) | undefined;
   analyzingPath: string | null;
   isLoading: boolean;
   isError: boolean;
@@ -141,6 +142,7 @@ export const VideoList = ({
   videos,
   selectedKey,
   revealRequest = null,
+  onRevealSettled,
   analyzingPath,
   isLoading,
   isError,
@@ -162,6 +164,7 @@ export const VideoList = ({
     rowHeights,
     revealRequest,
     findRowIndex,
+    onRevealSettled,
   });
 
   if (isLoading) {

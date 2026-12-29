@@ -19,6 +19,7 @@ export interface CatalogState {
   select: (video: CatalogVideo) => void;
   selectKey: (key: string) => void;
   revealKey: (key: string) => void;
+  settleReveal: (token: number) => void;
   followRename: (oldKey: string, newKey: string) => void;
   isLoading: boolean;
   isError: boolean;
@@ -68,6 +69,10 @@ export const useCatalog = (folder: string | null): CatalogState => {
     setRevealRequest({ key, token: revealTokenRef.current });
   }, []);
 
+  const settleReveal = useCallback((token: number) => {
+    setRevealRequest((current) => (current?.token === token ? null : current));
+  }, []);
+
   const followRename = useCallback((oldKey: string, newKey: string) => {
     setSelectedKey((current) => (current === oldKey ? newKey : current));
     setRevealRequest((current) =>
@@ -85,6 +90,7 @@ export const useCatalog = (folder: string | null): CatalogState => {
     select,
     selectKey,
     revealKey,
+    settleReveal,
     followRename,
     isLoading: videos.length === 0 && (cached.isLoading || scan.isLoading),
     isError: videos.length === 0 && scan.isError,

@@ -275,6 +275,7 @@ interface WorkspaceHarnessApi {
   revealKey: (key: string) => void;
   followRenamedSelection: (oldPath: string, newPath: string) => void;
   setFolder: (folder: string | null) => void;
+  setShowTree: (showTree: boolean) => void;
 }
 
 const WorkspaceHarness = ({
@@ -285,6 +286,7 @@ const WorkspaceHarness = ({
   onReady: (api: WorkspaceHarnessApi) => void;
 }) => {
   const [folder, setFolder] = useState<string | null>(initialFolder);
+  const [showTree, setShowTree] = useState(false);
   const workspace = useCatalogWorkspace(folder);
   const { revealKey, followRenamedSelection } = workspace;
   useEffect(() => {
@@ -292,15 +294,20 @@ const WorkspaceHarness = ({
       revealKey,
       followRenamedSelection,
       setFolder,
+      setShowTree,
     });
   }, [followRenamedSelection, onReady, revealKey]);
   return (
-    <CatalogSidebar
-      folder={folder}
-      catalog={workspace.catalog}
-      showTree={false}
-      registerVideos={workspace.videoRegistry.register}
-    />
+    <>
+      <output data-testid="details-path">{workspace.selected?.path ?? 'none'}</output>
+      <CatalogSidebar
+        folder={folder}
+        catalog={workspace.catalog}
+        tree={workspace.tree}
+        showTree={showTree}
+        registerVideos={workspace.videoRegistry.register}
+      />
+    </>
   );
 };
 
@@ -367,7 +374,7 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
       expect(row).not.toBeNull();
       return row;
     });
-    expect(targetRow?.className).toContain('Mui-selected');
+    expect(targetRow?.className ?? '').toContain('Mui-selected');
 
     const list = screen.getByRole('list');
     expectRowVisible(list, 19 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
@@ -462,7 +469,7 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
           const videos = [...makeVideoSeries(FOLDER, 18), makeVideo(`${FOLDER}/z-renamed.mp4`)];
           return HttpResponse.json({ ok: true, data: makeScanData(FOLDER, videos) });
         }
-        const videos = [...makeVideoSeries(FOLDER, 19), makeVideo(`${FOLDER}/zz-later.mp4`)];
+        const videos = [...makeVideoSeries(FOLDER, 24), makeVideo(`${FOLDER}/zz-later.mp4`)];
         return HttpResponse.json({ ok: true, data: makeScanData(FOLDER, videos) });
       }),
     );
@@ -487,7 +494,7 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
 
     await waitFor(() => {
       const row = document.querySelector('[data-testid="video-item"][data-video-filename="z-renamed.mp4"]');
-      expect(row?.className).toContain('Mui-selected');
+      expect(row?.className ?? '').toContain('Mui-selected');
     });
     expectRowVisible(list, 18 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
 
@@ -499,7 +506,8 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
     });
     phase = 'renamed-after';
     await queryClient.invalidateQueries({ queryKey: actions.scan({ folder: FOLDER }).queryKey.slice(0, 1) });
-    await waitFor(() => expect(list.scrollTop).toBe(64));
+    await waitFor(() => expect(screen.getByTestId('details-path').textContent).toBe(`${FOLDER}/zz-later.mp4`));
+    expect(list.scrollTop).toBe(64);
 
     fireEvent.click(await screen.findByText('v-00.mp4'));
     list.scrollTop = 120;
@@ -535,9 +543,107 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
 
     await waitFor(() => {
       const row = document.querySelector('[data-testid="video-item"][data-video-filename="v-19.mp4"]');
-      expect(row?.className).toContain('Mui-selected');
+      expect(row?.className ?? '').toContain('Mui-selected');
     });
     expectRowVisible(screen.getByRole('list'), 19 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
+  });
+
+  it('does not pull the user back when the tree replaces the list after a manual scroll', async () => {
+    stubCollectionAndCommon([]);
+    server.use(
+      http.get('/api/scan', () => HttpResponse.json({ ok: true, data: makeScanData(FOLDER, makeVideoSeries(FOLDER, 20)) })),
+    );
+    let api: WorkspaceHarnessApi | null = null;
+    renderThemed(<WorkspaceHarness initialFolder={FOLDER} onReady={(next) => { api = next; }} />);
+    await screen.findByText('v-00.mp4');
+
+    act(() => {
+      api?.revealKey(`${FOLDER}/v-18.mp4`);
+    });
+    const list = screen.getByRole('list');
+    expect(list.scrollTop).toBeGreaterThan(0);
+    act(() => {
+      api?.setShowTree(true);
+    });
+    const treeList = await screen.findByTestId('catalog-tree-scroll');
+    expectRowVisible(treeList, FOLDER_ROW_HEIGHT + 18 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
+
+    fireEvent.wheel(treeList, { deltaY: -400 });
+    act(() => {
+      api?.setShowTree(false);
+    });
+    expect(screen.getByRole('list').scrollTop).toBe(0);
+  });
+
+  it('keeps the details of a renamed video open until the rescan lists its new name', async () => {
+    let renamed = false;
+    server.use(
+      http.get('/api/scan', () => {
+        const videos = makeVideoSeries(FOLDER, 5);
+        if (renamed) videos[1] = makeVideo(`${FOLDER}/better-name.mp4`);
+        return HttpResponse.json({ ok: true, data: makeScanData(FOLDER, videos) });
+      }),
+    );
+    let api: WorkspaceHarnessApi | null = null;
+    const { queryClient } = renderThemed(
+      <WorkspaceHarness initialFolder={FOLDER} onReady={(next) => { api = next; }} />,
+    );
+    fireEvent.click(await screen.findByText('v-01.mp4'));
+
+    act(() => {
+      api?.followRenamedSelection(`${FOLDER}/v-01.mp4`, `${FOLDER}/better-name.mp4`);
+    });
+    expect(screen.getByTestId('details-path').textContent).toBe(`${FOLDER}/v-01.mp4`);
+    expect(document.querySelector('[data-video-filename="v-01.mp4"]')?.className).toContain('Mui-selected');
+
+    renamed = true;
+    await queryClient.invalidateQueries({ queryKey: actions.scan({ folder: FOLDER }).queryKey.slice(0, 1) });
+    await waitFor(() => expect(screen.getByTestId('details-path').textContent).toBe(`${FOLDER}/better-name.mp4`));
+  });
+
+  it('opens the folder of an original that lives outside the current one', async () => {
+    window.localStorage.setItem('avc.mode', 'analysis');
+    window.localStorage.setItem('avc.analysisMedia', 'videos');
+    mockFolderBridge(FOLDER);
+    const elsewhere = '/archive/2024';
+    const duplicate = makeVideo(`${FOLDER}/copy.mp4`, { duplicate: { canonicalPath: `${elsewhere}/v-17.mp4` } });
+    stubCollectionAndCommon([]);
+    server.use(
+      http.get('/api/scan', ({ request }) => {
+        const folder = new URL(request.url).searchParams.get('folder') ?? '';
+        const videos = folder === elsewhere ? makeVideoSeries(elsewhere, 20) : [duplicate];
+        return HttpResponse.json({ ok: true, data: makeScanData(folder, videos) });
+      }),
+    );
+    renderThemed(<IndexRoute />);
+
+    fireEvent.click(await screen.findByText('copy.mp4'));
+    fireEvent.click(await screen.findByTestId('duplicate-canonical-button'));
+
+    await waitFor(() => {
+      const row = document.querySelector('[data-testid="video-item"][data-video-filename="v-17.mp4"]');
+      expect(row?.className ?? '').toContain('Mui-selected');
+    });
+    expectRowVisible(screen.getByRole('list'), 17 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
+  });
+
+  it('reports a failed scan in the tree instead of an empty root folder', async () => {
+    stubCollectionAndCommon([]);
+    server.use(
+      http.get('/api/scan', ({ request }) => (
+        new URL(request.url).searchParams.get('cached') === 'true'
+          ? HttpResponse.json({ ok: true, data: makeScanData(FOLDER, []) })
+          : HttpResponse.json({ ok: false, error: { code: 'internal', message: 'disk unplugged' } }, { status: 500 })
+      )),
+    );
+    let api: WorkspaceHarnessApi | null = null;
+    renderThemed(<WorkspaceHarness initialFolder={FOLDER} onReady={(next) => { api = next; }} />);
+    act(() => {
+      api?.setShowTree(true);
+    });
+
+    await screen.findByTestId('catalog-tree-scroll');
+    expect((await screen.findByRole('alert')).textContent).not.toBe('');
   });
 
   it('clears a waiting reveal request when the folder changes', async () => {
@@ -604,10 +710,10 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
     // Row 0 is the root folder header (40px); video index 18 sits below it.
     expectRowVisible(treeList, FOLDER_ROW_HEIGHT + 18 * VIDEO_ROW_HEIGHT, VIDEO_ROW_HEIGHT);
     const targetRow = document.querySelector('[data-testid="video-item"][data-video-filename="v-18.mp4"]');
-    expect(targetRow?.className).toContain('Mui-selected');
+    expect(targetRow?.className ?? '').toContain('Mui-selected');
   });
 
-  it('scrolls CatalogTree once an expanded subfolder loads the requested video', async () => {
+  it('expands the collapsed subfolder that holds the requested video and scrolls to it', async () => {
     const rootVideos = makeVideoSeries('/drive', 6);
     const subVideos = makeVideoSeries('/drive/sub', 10);
     const targetPath = '/drive/sub/v-08.mp4';
@@ -655,13 +761,9 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
     );
 
     const treeList = screen.getByTestId('catalog-tree-scroll');
-    expect(treeList.scrollTop).toBe(0);
-
-    fireEvent.click(screen.getByTestId('folder-row'));
-
     await waitFor(() => {
       const targetRow = document.querySelector('[data-testid="video-item"][data-video-filename="v-08.mp4"]');
-      expect(targetRow?.className).toContain('Mui-selected');
+      expect(targetRow?.className ?? '').toContain('Mui-selected');
     });
     // Root header (40) + 6 root videos (6*96) + sub header (40) + 8 subfolder videos (8*96).
     const expectedOffset = FOLDER_ROW_HEIGHT + 6 * VIDEO_ROW_HEIGHT + FOLDER_ROW_HEIGHT + 8 * VIDEO_ROW_HEIGHT;

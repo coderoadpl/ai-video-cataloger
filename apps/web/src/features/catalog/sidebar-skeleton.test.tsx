@@ -18,6 +18,7 @@ const baseCatalog = (overrides: Partial<CatalogState> = {}): CatalogState => ({
   select: vi.fn(),
   selectKey: vi.fn(),
   revealKey: vi.fn(),
+  settleReveal: vi.fn(),
   followRename: vi.fn(),
   isLoading: false,
   isError: false,

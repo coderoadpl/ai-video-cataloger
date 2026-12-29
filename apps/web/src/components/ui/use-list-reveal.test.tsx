@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   computeRevealScrollTop,
@@ -21,18 +21,22 @@ const makeRows = (count: number, height = 96): HarnessRow[] =>
 const Harness = ({
   rows,
   revealRequest,
+  onRevealSettled,
 }: {
   rows: readonly HarnessRow[];
   revealRequest: ListRevealRequest | null;
+  onRevealSettled?: (token: number) => void;
 }) => {
   const rowHeights = rows.map((row) => row.height);
-  const { range, containerProps } = useWindowedListReveal({
+  const { range, containerProps, releaseRevealed } = useWindowedListReveal({
     rowHeights,
     revealRequest,
     findRowIndex: (key) => rows.findIndex((row) => row.key === key),
+    onRevealSettled,
   });
   return (
     <div data-testid="reveal-list" {...containerProps}>
+      <button type="button" onClick={releaseRevealed}>release</button>
       <div style={{ height: range.totalHeight }}>
         {rows.slice(range.start, range.end).map((row) => (
           <button type="button" key={row.key} data-testid="reveal-row" data-row-key={row.key}>
@@ -395,6 +399,77 @@ describe('useWindowedListReveal', () => {
     rerender(<Harness rows={allRows} revealRequest={{ key: targetKey, token: 1 }} />);
 
     expect(list.scrollTop).toBe(40);
+  });
+
+  it('keeps following the row after the browser clamps the offset of a list that grew', () => {
+    const rows = makeRows(20);
+    render(<Harness rows={rows} revealRequest={{ key: '/videos/v-19.mp4', token: 1 }} />);
+    const list = screen.getByTestId('reveal-list');
+    fireEvent.scroll(list);
+
+    list.scrollTop = 20 * 96 - 413;
+    act(() => {
+      layout.setViewportHeight(413);
+      layout.triggerResize();
+    });
+    fireEvent.scroll(list);
+    act(() => {
+      layout.setViewportHeight(385);
+      layout.triggerResize();
+    });
+
+    expect(list.scrollTop + 385).toBeGreaterThanOrEqual(20 * 96);
+  });
+
+  it('keeps the whole row visible when the revealed row grows', () => {
+    const targetKey = '/videos/v-03.mp4';
+    const rows = makeRows(20);
+    const { rerender } = render(<Harness rows={rows} revealRequest={{ key: targetKey, token: 1 }} />);
+    const list = screen.getByTestId('reveal-list');
+    expect(list.scrollTop).toBe(0);
+
+    const grownRows = rows.map((row) => (row.key === targetKey ? { ...row, height: 120 } : row));
+    rerender(<Harness rows={grownRows} revealRequest={{ key: targetKey, token: 1 }} />);
+
+    expect(list.scrollTop + 385).toBeGreaterThanOrEqual(3 * 96 + 120);
+  });
+
+  it('stops following a revealed row once released, but keeps a waiting request', () => {
+    const allRows = makeRows(60);
+    const indexedRows = allRows.filter((_, index) => index % 5 === 0);
+    const { rerender } = render(<Harness rows={[]} revealRequest={{ key: '/videos/v-15.mp4', token: 1 }} />);
+    const list = screen.getByTestId('reveal-list');
+    fireEvent.click(screen.getByText('release'));
+
+    rerender(<Harness rows={allRows} revealRequest={{ key: '/videos/v-15.mp4', token: 1 }} />);
+    const revealedAt = list.scrollTop;
+    expect(revealedAt).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByText('release'));
+    rerender(<Harness rows={[...makeRows(3), ...indexedRows, ...allRows]} revealRequest={{ key: '/videos/v-15.mp4', token: 1 }} />);
+    expect(list.scrollTop).toBe(revealedAt);
+  });
+
+  it('reports the request as settled when the user scrolls, not when the row is revealed', () => {
+    const onRevealSettled = vi.fn();
+    render(<Harness rows={makeRows(20)} revealRequest={{ key: '/videos/v-15.mp4', token: 7 }} onRevealSettled={onRevealSettled} />);
+    const list = screen.getByTestId('reveal-list');
+    fireEvent.scroll(list);
+    expect(onRevealSettled).not.toHaveBeenCalled();
+
+    fireEvent.wheel(list, { deltaY: 40 });
+    expect(onRevealSettled).toHaveBeenCalledExactlyOnceWith(7);
+  });
+
+  it('brings the list itself into view when an outer container was scrolled', () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
+    try {
+      render(<Harness rows={makeRows(20)} revealRequest={{ key: '/videos/v-01.mp4', token: 1 }} />);
+      expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
   });
 
   it('scrolls again on a second request for the same key', () => {
