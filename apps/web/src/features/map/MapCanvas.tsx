@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, ButtonBase, IconButton, useTheme } from '@mui/material';
 
 import basemap from './basemap/land-110m.json' with { type: 'json' };
-import { buildSpatialIndex, fitViewport, panViewport, project, toScreen, unitBounds, unwrapRing, visibleClusters, worldSizePx, zoomViewport, type MapCluster, type Viewport } from './core/index.js';
+import { buildSpatialIndex, fitViewport, panViewport, project, toScreen, unitBounds, unwrapRing, visibleClusters, wheelZoomFactor, worldSizePx, zoomViewport, zoomViewportAtScreenPoint, type MapCluster, type Viewport } from './core/index.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { MapPinPopover } from './MapPinPopover.js';
 import type { CatalogLocation } from './use-catalog-locations.js';
@@ -142,11 +142,15 @@ export const MapCanvas = ({
         return;
       }
       event.preventDefault();
-      zoomAtCenter(event.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR);
+      const factor = wheelZoomFactor(event);
+      if (factor === 1) return;
+      const rect = node.getBoundingClientRect();
+      const screenPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      setViewport((current) => zoomViewportAtScreenPoint(current, factor, screenPoint));
     };
     node.addEventListener('wheel', handleWheel, { passive: false });
     return () => node.removeEventListener('wheel', handleWheel);
-  }, [zoomAtCenter]);
+  }, []);
 
   const resetView = useCallback(() => {
     setViewport(fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX));
