@@ -262,10 +262,51 @@ describe('checkFfmpegBundleGate (Mach-O, symlink, manifest, file inventory, and 
     // A manifest built with a different clang/SDK toolchain must still pass the release gate.
     const crossHostDir = copyVendorTree();
     const crossManifest = JSON.parse(readFileSync(path.join(crossHostDir, 'manifest.json'), 'utf8'));
-    crossManifest.toolchain = { clangVersion: 'Apple clang version 17.0.0', sdkVersion: '15.5' };
+    crossManifest.toolchain = { clangVersion: 'Apple clang version 17.0.0', sdkName: 'macosx', sdkVersion: '15.5' };
     crossManifest.buildKey = 'b'.repeat(64);
     writeFileSync(path.join(crossHostDir, 'manifest.json'), `${JSON.stringify(crossManifest, null, 2)}\n`, 'utf8');
     expect(checkFfmpegBundleGate({ ffmpegDir: crossHostDir, mode: 'unsigned' }).ok).toBe(true);
+
+    // Recorded size mismatches, empty/incomplete audit counts, wrong deploymentTarget, and wrong sdkName must be refused.
+    const mutateBundle = (mutate) => {
+      const dir = copyVendorTree();
+      const manifestPath = path.join(dir, 'manifest.json');
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      mutate(manifest);
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+      return dir;
+    };
+
+    const badFileSizeDir = mutateBundle((m) => {
+      m.files['build-ffmpeg.mjs'].size += 1;
+    });
+    expect(checkFfmpegBundleGate({ ffmpegDir: badFileSizeDir, mode: 'unsigned' }).reasons.join('\n')).toContain('size mismatch');
+
+    const badBinSizeDir = mutateBundle((m) => {
+      m.binaries.ffmpeg.size = 1;
+    });
+    expect(checkFfmpegBundleGate({ ffmpegDir: badBinSizeDir, mode: 'unsigned' }).reasons.join('\n')).toContain('size mismatch');
+    expect(checkFfmpegBundleGate({ ffmpegDir: badBinSizeDir, mode: 'signed' }).reasons.join('\n')).toContain('smaller than Mach-O content');
+
+    const emptyCountsDir = mutateBundle((m) => {
+      m.sourceAudit.ffmpeg.countsByClass = {};
+    });
+    expect(checkFfmpegBundleGate({ ffmpegDir: emptyCountsDir, mode: 'unsigned' }).reasons.join('\n')).toContain('countsByClass must not be empty');
+
+    const incompleteCountsDir = mutateBundle((m) => {
+      m.sourceAudit.ffmpeg.countsByClass['lgpl-2.1-plus'] -= 1;
+    });
+    expect(checkFfmpegBundleGate({ ffmpegDir: incompleteCountsDir, mode: 'unsigned' }).reasons.join('\n')).toContain('countsByClass sum');
+
+    const badTargetDir = mutateBundle((m) => {
+      m.deploymentTarget = '15.0';
+    });
+    expect(checkFfmpegBundleGate({ ffmpegDir: badTargetDir, mode: 'unsigned' }).reasons.join('\n')).toContain('deploymentTarget mismatch');
+
+    const badSdkDir = mutateBundle((m) => {
+      m.toolchain.sdkName = 'iphoneos';
+    });
+    expect(checkFfmpegBundleGate({ ffmpegDir: badSdkDir, mode: 'unsigned' }).reasons.join('\n')).toContain('sdkName="macosx"');
   });
 });
 

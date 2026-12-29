@@ -164,6 +164,7 @@ export const checkFfmpegBundleGate = ({
       mode,
       expectedSha256: typeof binEntry?.sha256 === 'string' ? binEntry.sha256 : null,
       expectedMachoDigest: typeof binEntry?.machoContentSha256 === 'string' ? binEntry.machoContentSha256 : null,
+      expectedSize: typeof binEntry?.size === 'number' ? binEntry.size : null,
     });
     const outputReport = checkFfmpegBinaryOutput(binaryPath, tool, {
       expectedVersion: expectedRecipe.ffmpeg.version,
