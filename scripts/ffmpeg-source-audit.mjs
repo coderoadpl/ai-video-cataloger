@@ -48,21 +48,64 @@ export const ALLOWED_SPDX_IDENTIFIERS = Object.freeze(
   ]),
 );
 
-const SHORT_GPL_RE = /(?<![A-Za-z])A?GPL(?:v[23]\+?|[- ]?[23](?:\.0)?\+?)?\b/i;
+// Shared licence patterns used by both the comment prefilter and the block classifier so they cannot drift.
+const SPDX_RE = /\bSPDX-License-Identifier\b/i;
+const LONG_AGPL_RE = /\bGNU\s+Affero\s+(?:General\s+)?Public\s+License\b/i;
+const SHORT_AGPL_RE =
+  /(?<![A-Za-z0-9_])AGPL(?:(?:\s+v?|-|v)?[23](?:\.0)?(?:\+|(?:-or-later|-only)\b)?)?(?![A-Za-z0-9_])/i;
+const LONG_GPL_RE = /\bGNU\s+(?:General\s+)?Public\s+License\b/i;
+const SHORT_GPL_RE =
+  /(?<![A-Za-z0-9_])GPL(?:(?:\s+v?|-|v)?[23](?:\.0)?(?:\+|(?:-or-later|-only)\b)?)?(?![A-Za-z0-9_])/i;
+const LONG_LGPL_RE = /\bGNU\s+(?:Lesser|Library)\s+(?:General\s+)?Public\s+License\b/i;
+const SHORT_LGPL_ANY_RE =
+  /(?<![A-Za-z0-9_])LGPL(?:(?:\s+v?|-|v)?[23](?:\.[01])?(?:\+|(?:-or-later|-only)\b)?)?(?![A-Za-z0-9_])/i;
+const SHORT_LGPL_2_RE =
+  /(?<![A-Za-z0-9_])LGPL(?:\s+v?|-|v)?2(?:\.[01])?(?:\+|(?:-or-later|-only)\b)?(?![A-Za-z0-9_])/i;
+const SHORT_LGPL_3_RE =
+  /(?<![A-Za-z0-9_])LGPL(?:\s+v?|-|v)?3(?:\.0)?(?:\+|(?:-or-later|-only)\b)?(?![A-Za-z0-9_])/i;
+const SHORT_LGPL_3_ONLY_RE = /(?<![A-Za-z0-9_])LGPL(?:\s+v?|-|v)?3(?:\.0)?(?:-only|\s+only)\b/i;
+const LONG_APACHE_RE = /\bApache\s+License\b/i;
+const SHORT_APACHE_RE = /\bApache[- ]2(?:\.0)?(?![A-Za-z0-9_])/i;
+const LONG_MPL_RE = /\bMozilla\s+Public\s+License\b/i;
+const SHORT_MPL_RE = /\bMPL(?:[- ]2\.0|v2(?:\.0)?)(?![A-Za-z0-9_])/i;
+const NONFREE_RE =
+  /\b(?:non-?commercial\s+use\b|not\s+for\s+commercial\b|proprietary\s+and\s+confidential\b|LicenseRef-)/i;
+const IJG_RE = /\bIndependent\s+JPEG\s+Group\b/i;
+const BSL10_RE = /\bBoost\s+Software\s+License\b/i;
+const ZLIB_RE =
+  /\bThis\s+software\s+is\s+provided\s+['"]as-is['"],\s+without\s+any\s+express\s+or\s+implied\s+warranty\b/i;
+const BSD_RE = /\bRedistribution\s+and\s+use\s+in\s+source\s+and\s+binary\s+forms\b/i;
+const MIT_RE = /\bPermission\s+is\s+hereby\s+granted,\s+free\s+of\s+charge\b/i;
+const ISC_RE = /\bPermission\s+to\s+use,\s+copy,\s+modify,\s+and(?:\/or)?\s+distribute\s+this\s+software\b/i;
 
-const NOTICE_HINT_RE =
-  /\b(?:GNU\s+(?:Affero\s+|Lesser\s+|Library\s+)?(?:General\s+)?Public\s+License\b|Boost\s+Software\s+License\b|Redistribution\s+and\s+use\s+in\s+source\s+and\s+binary\s+forms\b|Permission\s+is\s+hereby\s+granted,\s+free\s+of\s+charge\b|Permission\s+to\s+use,\s+copy,\s+modify,\s+and(?:\/or)?\s+distribute\s+this\s+software\b|Independent\s+JPEG\s+Group\b|This\s+software\s+is\s+provided\s+['"]as-is['"]|Apache\s+License\b|Mozilla\s+Public\s+License\b|SPDX-License-Identifier\b|LicenseRef-|non-?commercial\s+use\b|not\s+for\s+commercial\b|proprietary\s+and\s+confidential\b)|(?<![A-Za-z])A?GPL(?:v[23]\+?|[- ]?[23](?:\.0)?\+?)?\b/i;
+const NOTICE_HINT_RES = Object.freeze([
+  SPDX_RE,
+  LONG_AGPL_RE,
+  SHORT_AGPL_RE,
+  LONG_GPL_RE,
+  SHORT_GPL_RE,
+  LONG_LGPL_RE,
+  SHORT_LGPL_ANY_RE,
+  LONG_APACHE_RE,
+  SHORT_APACHE_RE,
+  LONG_MPL_RE,
+  SHORT_MPL_RE,
+  NONFREE_RE,
+  IJG_RE,
+  BSL10_RE,
+  ZLIB_RE,
+  BSD_RE,
+  MIT_RE,
+  ISC_RE,
+]);
+
+const hasNoticeHint = (normalized) => NOTICE_HINT_RES.some((re) => re.test(normalized));
 
 const asciiCompare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
 const toDirPrefix = (dirPath) => (dirPath.endsWith(path.sep) ? dirPath : `${dirPath}${path.sep}`);
 
-export const resolveAllowedSystemHeaderPrefixes = ({
-  sdkPath = null,
-  developerDir = null,
-  clangPath = null,
-  cltPath = '/Library/Developer/CommandLineTools',
-} = {}) => {
+export const resolveAllowedSystemHeaderPrefixes = ({ sdkPath = null, clangPath = null } = {}) => {
   const prefixes = new Set(['/usr/include/', '/System/Library/Frameworks/']);
   const addDir = (candidate) => {
     if (typeof candidate !== 'string' || candidate.trim().length === 0) return;
@@ -73,9 +116,7 @@ export const resolveAllowedSystemHeaderPrefixes = ({
     }
   };
 
-  addDir(cltPath);
   addDir(sdkPath);
-  addDir(developerDir);
   if (typeof clangPath === 'string' && clangPath.trim().length > 0) {
     const resolvedClang = path.resolve(clangPath.trim());
     addDir(path.resolve(path.dirname(resolvedClang), '..'));
@@ -86,19 +127,23 @@ export const resolveAllowedSystemHeaderPrefixes = ({
   return [...prefixes].sort(asciiCompare);
 };
 
-const captureTrimmed = (cmd, args) => {
-  const res = spawnSync(cmd, args, { encoding: 'utf8' });
+const captureTrimmed = (cmd, args, env) => {
+  const res = spawnSync(cmd, args, { encoding: 'utf8', env });
   if (res.error || res.status !== 0) return null;
   const out = res.stdout.trim();
   return out.length > 0 ? out : null;
 };
 
-export const detectAllowedSystemHeaderPrefixes = () =>
-  resolveAllowedSystemHeaderPrefixes({
-    sdkPath: captureTrimmed('/usr/bin/xcrun', ['--show-sdk-path']),
-    developerDir: captureTrimmed('/usr/bin/xcode-select', ['-p']),
-    clangPath: captureTrimmed('/usr/bin/xcrun', ['--find', 'clang']),
+export const detectAllowedSystemHeaderPrefixes = (env = process.env) => {
+  const probeEnv = {
+    PATH: '/usr/bin:/bin',
+    ...(env.DEVELOPER_DIR ? { DEVELOPER_DIR: env.DEVELOPER_DIR } : {}),
+  };
+  return resolveAllowedSystemHeaderPrefixes({
+    sdkPath: captureTrimmed('/usr/bin/xcrun', ['--sdk', 'macosx', '--show-sdk-path'], probeEnv),
+    clangPath: captureTrimmed('/usr/bin/xcrun', ['--sdk', 'macosx', '--find', 'clang'], probeEnv),
   });
+};
 
 // Tokenize C/assembly comments while skipping string and char literals so runtime text tables (like fftools/opt_common.c) are ignored.
 const extractCommentBlocks = (source, { allowSemicolon = false } = {}) => {
@@ -224,16 +269,11 @@ const classifyNoticeBlock = (blockText) => {
   }
 
   const normalized = normalizeCommentText(blockText);
-  const hasAgpl =
-    /\bGNU\s+Affero\s+(?:General\s+)?Public\s+License\b/i.test(normalized) ||
-    /(?<![A-Za-z])AGPL(?:v?3|[- ]?3(?:\.0)?)?\b/i.test(normalized);
-  if (hasAgpl) {
+  if (LONG_AGPL_RE.test(normalized) || SHORT_AGPL_RE.test(normalized)) {
     return { allowed: false, licenseClass: 'agpl', reason: 'AGPL notice is not permitted in an LGPL-2.1+ build', tags: [] };
   }
 
-  const hasGpl =
-    /\bGNU\s+(?:General\s+)?Public\s+License\b/i.test(normalized) || SHORT_GPL_RE.test(normalized);
-  if (hasGpl) {
+  if (LONG_GPL_RE.test(normalized) || SHORT_GPL_RE.test(normalized)) {
     return {
       allowed: false,
       licenseClass: 'gpl',
@@ -242,9 +282,7 @@ const classifyNoticeBlock = (blockText) => {
     };
   }
 
-  const hasNonfree =
-    /\b(?:non-?commercial\s+use|not\s+for\s+commercial|proprietary\s+and\s+confidential|LicenseRef-)\b/i.test(normalized);
-  if (hasNonfree) {
+  if (NONFREE_RE.test(normalized)) {
     return {
       allowed: false,
       licenseClass: 'nonfree',
@@ -253,7 +291,7 @@ const classifyNoticeBlock = (blockText) => {
     };
   }
 
-  if (/\bApache\s+License\b/i.test(normalized)) {
+  if (LONG_APACHE_RE.test(normalized) || SHORT_APACHE_RE.test(normalized)) {
     return {
       allowed: false,
       licenseClass: 'apache',
@@ -261,7 +299,7 @@ const classifyNoticeBlock = (blockText) => {
       tags: [],
     };
   }
-  if (/\bMozilla\s+Public\s+License\b/i.test(normalized)) {
+  if (LONG_MPL_RE.test(normalized) || SHORT_MPL_RE.test(normalized)) {
     return {
       allowed: false,
       licenseClass: 'mpl',
@@ -270,17 +308,12 @@ const classifyNoticeBlock = (blockText) => {
     };
   }
 
-  const hasLgplText =
-    /\bGNU\s+(?:Lesser|Library)\s+(?:General\s+)?Public\s+License\b/i.test(normalized) ||
-    /\bLGPL(?:v?[23](?:\.[01])?|[- ]?[23](?:\.[01])?)\b/i.test(normalized);
+  const hasLgplText = LONG_LGPL_RE.test(normalized) || SHORT_LGPL_ANY_RE.test(normalized);
   const hasLgpl21Or2 =
-    hasLgplText &&
-    (/\bversion\s+2(?:\.1)?\b/i.test(normalized) ||
-      /\bLGPL(?:v?2(?:\.1)?|[- ]?2(?:\.[01])?)(?:\+|(?:-or-later)|(?:-only))?\b/i.test(normalized));
+    hasLgplText && (/\bversion\s+2(?:\.1)?\b/i.test(normalized) || SHORT_LGPL_2_RE.test(normalized));
   const hasLgpl3Only =
-    hasLgplText &&
-    !hasLgpl21Or2 &&
-    (/\bversion\s+3\b/i.test(normalized) || /\bLGPL(?:v?3|[- ]?3(?:\.0)?)\b/i.test(normalized));
+    SHORT_LGPL_3_ONLY_RE.test(normalized) ||
+    (hasLgplText && !hasLgpl21Or2 && (/\bversion\s+3\b/i.test(normalized) || SHORT_LGPL_3_RE.test(normalized)));
 
   if (hasLgpl3Only) {
     return {
@@ -301,17 +334,13 @@ const classifyNoticeBlock = (blockText) => {
 
   const tags = new Set(spdxTags);
   if (hasLgpl21Or2) tags.add('lgpl-2.1-plus');
-  if (/\bIndependent\s+JPEG\s+Group\b/i.test(normalized)) tags.add('ijg');
-  const hasBsl10 = /\bBoost\s+Software\s+License\b/i.test(normalized);
+  if (IJG_RE.test(normalized)) tags.add('ijg');
+  const hasBsl10 = BSL10_RE.test(normalized);
   if (hasBsl10) tags.add('bsl-1.0');
-  if (/\bThis\s+software\s+is\s+provided\s+['"]as-is['"],\s+without\s+any\s+express\s+or\s+implied\s+warranty\b/i.test(normalized)) {
-    tags.add('zlib');
-  }
-  if (/\bRedistribution\s+and\s+use\s+in\s+source\s+and\s+binary\s+forms\b/i.test(normalized)) tags.add('bsd');
-  if (!hasBsl10 && /\bPermission\s+is\s+hereby\s+granted,\s+free\s+of\s+charge\b/i.test(normalized)) tags.add('mit');
-  if (/\bPermission\s+to\s+use,\s+copy,\s+modify,\s+and(?:\/or)?\s+distribute\s+this\s+software\b/i.test(normalized)) {
-    tags.add('isc');
-  }
+  if (ZLIB_RE.test(normalized)) tags.add('zlib');
+  if (BSD_RE.test(normalized)) tags.add('bsd');
+  if (!hasBsl10 && MIT_RE.test(normalized)) tags.add('mit');
+  if (ISC_RE.test(normalized)) tags.add('isc');
 
   if (tags.size === 0) {
     return { allowed: false, licenseClass: 'unknown', reason: 'unrecognized licence notice', tags: [] };
@@ -324,7 +353,7 @@ export const classifySourceNotice = (source, { component = 'ffmpeg', relPath = '
   const blocks = extractCommentBlocks(source, { allowSemicolon });
   const leadingBlocks = blocks.filter((block) => block.leading);
   const postCodeNoticeBlocks = blocks.filter(
-    (block) => !block.leading && NOTICE_HINT_RE.test(normalizeCommentText(block.text)),
+    (block) => !block.leading && hasNoticeHint(normalizeCommentText(block.text)),
   );
 
   if (leadingBlocks.length === 0) {
@@ -338,7 +367,7 @@ export const classifySourceNotice = (source, { component = 'ffmpeg', relPath = '
   }
 
   // Classify every leading block that carries a licence hint plus every post-code notice block independently.
-  const leadingHintBlocks = leadingBlocks.filter((block) => NOTICE_HINT_RE.test(normalizeCommentText(block.text)));
+  const leadingHintBlocks = leadingBlocks.filter((block) => hasNoticeHint(normalizeCommentText(block.text)));
   const blocksToEvaluate =
     leadingHintBlocks.length > 0 ? [...leadingHintBlocks, ...postCodeNoticeBlocks] : [...leadingBlocks, ...postCodeNoticeBlocks];
 
@@ -716,8 +745,13 @@ export const auditCompiledSources = ({
   dav1dStageDir,
   dav1dVersion,
   ninjaBin,
+  sdkPath = null,
+  clangPath = null,
 }) => {
-  const systemHeaderPrefixes = detectAllowedSystemHeaderPrefixes();
+  const systemHeaderPrefixes =
+    sdkPath !== null || clangPath !== null
+      ? resolveAllowedSystemHeaderPrefixes({ sdkPath, clangPath })
+      : detectAllowedSystemHeaderPrefixes();
   const ffmpegDeps = collectFfmpegCompiledFiles(ffmpegSrcDir, ffmpegBuildDir, {
     allowedExternalDirs: dav1dStageDir ? [dav1dStageDir] : [],
     systemHeaderPrefixes,
@@ -760,7 +794,12 @@ export const auditCompiledSources = ({
 
     for (const resource of nonDepResources) {
       const content = readFileSync(path.join(srcDir, resource.sourceRelPath), 'utf8');
-      if (/\bGNU\s+(?:Affero\s+)?(?:General\s+)?Public\s+License\b/i.test(content) || SHORT_GPL_RE.test(content)) {
+      if (
+        LONG_AGPL_RE.test(content) ||
+        SHORT_AGPL_RE.test(content) ||
+        LONG_GPL_RE.test(content) ||
+        SHORT_GPL_RE.test(content)
+      ) {
         violations.push(`${component}/${resource.sourceRelPath} [gpl]: GPL mention in non-dep resource`);
       } else {
         incrementCount(classCounts, 'bin2c-resource');
