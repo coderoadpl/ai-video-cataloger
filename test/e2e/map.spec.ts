@@ -1,6 +1,5 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SqliteGlobalCatalogStore } from '../../adapters/db/index.js';
@@ -77,8 +76,7 @@ const seedLocatedCatalog = async (workdir: string): Promise<void> => {
 };
 
 async function launch(workdir: string): Promise<Session> {
-  const userDataDir = mkdtempSync(join(tmpdir(), 'avc-map-userdata-'));
-  mkdirSync(userDataDir, { recursive: true });
+  const userDataDir = mkdtempSync(join(workdir, 'userdata-'));
 
   const app = await electron.launch({
     args: [ELECTRON_MAIN, `--user-data-dir=${userDataDir}`],
@@ -257,6 +255,79 @@ test.describe('Map surface', () => {
       expect(labels).not.toContain('mid.mp4');
       expect(await scrollOffset()).toEqual({ left: 0, top: 0 });
       expect(Math.abs((await centerX(westPin)) - westInPlace)).toBeLessThan(3);
+    } finally {
+      await session.app.close().catch(() => undefined);
+      await removeTempDir(workdir);
+    }
+  });
+
+  test('keeps keyboard control on the map when a focused pin pans out of view', async () => {
+    const workdir = makeEmptyWorkdir('map-keyboard-focus');
+    await seedLocatedCatalog(workdir);
+    const session = await launch(workdir);
+    const { page } = session;
+    try {
+      await page.getByTestId('mode-library').click();
+      await page.getByTestId('subnav-map').click();
+
+      const canvas = page.getByTestId('map-canvas');
+      const westPin = page.getByRole('button', { name: 'west.mp4' });
+      await expect(westPin).toBeVisible({ timeout: 20_000 });
+      await expect.poll(async () => {
+        const box = await canvas.boundingBox();
+        const svgWidth = await canvas.locator('> svg').getAttribute('width');
+        return box !== null && svgWidth !== null && Math.abs(Number.parseFloat(svgWidth) - box.width) < 2;
+      }).toBe(true);
+
+      const midPin = page.getByRole('button', { name: 'mid.mp4' });
+      const tabTo = async (pin: typeof westPin, name: string): Promise<void> => {
+        await canvas.click({ position: { x: 5, y: 5 } });
+        await expect(canvas).toBeFocused();
+        for (let press = 0; press < 10; press += 1) {
+          await page.keyboard.press('Tab');
+          const focusedLabel = await canvas.locator(':focus').getAttribute('aria-label', { timeout: 500 }).catch(() => null);
+          if (focusedLabel === name) break;
+        }
+        await expect(pin).toBeFocused();
+      };
+
+      await tabTo(midPin, 'mid.mp4');
+      const midBeforeZoom = await midPin.boundingBox();
+      if (midBeforeZoom === null) throw new Error('Expected mid.mp4 to have a visible bounding box');
+      await page.keyboard.press('-');
+      await expect.poll(async () => (await midPin.boundingBox())?.x).not.toBe(midBeforeZoom.x);
+      await expect(midPin).toBeFocused();
+      await page.keyboard.press('+');
+      await expect.poll(async () => (await midPin.boundingBox())?.x).toBe(midBeforeZoom.x);
+      await expect(midPin).toBeFocused();
+
+      await tabTo(westPin, 'west.mp4');
+      let stepsAway = 0;
+      for (; stepsAway < 40; stepsAway += 1) {
+        if ((await westPin.count()) === 0) break;
+        await page.keyboard.press('ArrowLeft');
+      }
+      expect(stepsAway).toBeGreaterThan(0);
+      await expect(westPin).toHaveCount(0);
+      await expect(canvas).toBeFocused();
+
+      for (let step = 0; step < stepsAway; step += 1) {
+        await page.keyboard.press('ArrowRight');
+      }
+      await expect(westPin).toBeVisible();
+      await expect(westPin).toHaveAttribute('tabindex', '0');
+
+      const canvasBox = await canvas.boundingBox();
+      const westBox = await westPin.boundingBox();
+      if (canvasBox === null || westBox === null) {
+        throw new Error('Expected map canvas and west.mp4 pin to have visible bounding boxes');
+      }
+      const westCenterX = westBox.x + westBox.width / 2;
+      const westCenterY = westBox.y + westBox.height / 2;
+      expect(westCenterX).toBeGreaterThanOrEqual(canvasBox.x);
+      expect(westCenterX).toBeLessThanOrEqual(canvasBox.x + canvasBox.width);
+      expect(westCenterY).toBeGreaterThanOrEqual(canvasBox.y);
+      expect(westCenterY).toBeLessThanOrEqual(canvasBox.y + canvasBox.height);
     } finally {
       await session.app.close().catch(() => undefined);
       await removeTempDir(workdir);

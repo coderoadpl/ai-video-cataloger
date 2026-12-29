@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
 import { Box, ButtonBase, IconButton, useTheme } from '@mui/material';
 
 import basemap from './basemap/land-110m.json' with { type: 'json' };
@@ -34,6 +34,12 @@ const worldCopyOffsetsPx = (viewport: Viewport): number[] => {
 const isControlTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest('button, [data-testid="map-pin-popover"]') !== null;
 
+const isFocusLost = (active: Element | null, formerMarker: Element, ownerDocument: Document): boolean =>
+  active === null
+  || active === ownerDocument.body
+  || active === ownerDocument.documentElement
+  || active === formerMarker;
+
 const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
 
 const metersPerPixel = (viewport: Viewport, lat: number): number => {
@@ -68,6 +74,13 @@ export const MapCanvas = ({
   const theme = useTheme();
   const dictionary = useDictionary();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const focusedMarkerRef = useRef<{ element: HTMLButtonElement; key: string; ids: ReadonlySet<string> } | null>(null);
+  const handleMarkerFocus = (event: FocusEvent<HTMLButtonElement>, { key, items }: { key: string; items: MapCluster['items'] }) => {
+    focusedMarkerRef.current = { element: event.currentTarget, key, ids: new Set(items.map((item) => item.id)) };
+  };
+  const handleMarkerBlur = useCallback((event: FocusEvent<HTMLButtonElement>) => {
+    if (focusedMarkerRef.current?.element === event.currentTarget) focusedMarkerRef.current = null;
+  }, []);
   const [size, setSize] = useState(FALLBACK_SIZE);
   const [viewport, setViewport] = useState<Viewport>(
     () => initialViewport ?? fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX),
@@ -120,12 +133,30 @@ export const MapCanvas = ({
     }))),
     [locations],
   );
+  // Grid cell ids are reused by other files after a zoom, so markers are keyed by what they hold.
+  // The order of files in a group depends on the whole catalog, hence the smallest id and not the first.
   const clusters = useMemo(() => visibleClusters(index, viewport).map((cluster) => ({
     ...cluster,
+    key: `${String(cluster.count)}:${cluster.items.reduce((least, { id }) => (id < least ? id : least), cluster.items[0]?.id ?? '')}`,
     hasApproximate: cluster.items.some((item) => item.approximate === true),
     tabIndex: cluster.x >= 0 && cluster.x <= viewport.width && cluster.y >= 0 && cluster.y <= viewport.height ? 0 : -1,
   })), [index, viewport]);
   const world = worldSizePx(viewport);
+
+  useLayoutEffect(() => {
+    const focusedMarker = focusedMarkerRef.current;
+    if (focusedMarker === null) return;
+    const { element, key, ids } = focusedMarker;
+    // The key only holds one file and the count, so a resize or a data refresh can swap the others.
+    const rendered = element.isConnected ? clusters.find((cluster) => cluster.key === key) : undefined;
+    if (rendered?.items.every((item) => ids.has(item.id)) === true) return;
+    focusedMarkerRef.current = null;
+    const container = containerRef.current;
+    if (container === null || !container.isConnected) return;
+    if (isFocusLost(container.ownerDocument.activeElement, element, container.ownerDocument)) {
+      container.focus({ preventScroll: true });
+    }
+  }, [clusters]);
 
   const byFingerprint = useMemo(() => new Map(locations.map((location) => [location.fingerprint, location] as const)), [locations]);
 
@@ -277,7 +308,7 @@ export const MapCanvas = ({
             ? Math.min(64, Math.max(6, (location.accuracyM ?? 0) / metersPerPixel(viewport, location.lat)))
             : 0;
           return (
-            <Box key={cluster.id} sx={{ position: 'absolute' }} style={{ left: cluster.x, top: cluster.y }}>
+            <Box key={cluster.key} sx={{ position: 'absolute' }} style={{ left: cluster.x, top: cluster.y }}>
               {approximate && (
                 <Box
                   aria-hidden="true"
@@ -297,6 +328,8 @@ export const MapCanvas = ({
                 data-approximate={approximate}
                 data-media={location.media}
                 aria-label={location.finalName ?? location.fileName}
+                onFocus={(event) => handleMarkerFocus(event, cluster)}
+                onBlur={handleMarkerBlur}
                 onClick={() => setSelectedFingerprint(location.fingerprint)}
                 sx={{
                   position: 'absolute',
@@ -322,11 +355,13 @@ export const MapCanvas = ({
         const clusterHasApproximate = cluster.hasApproximate;
         return (
           <ButtonBase
-            key={cluster.id}
+            key={cluster.key}
             data-testid="map-cluster"
             tabIndex={cluster.tabIndex}
             data-approximate={clusterHasApproximate}
             aria-label={dictionary.map.clusterLabel(cluster.count)}
+            onFocus={(event) => handleMarkerFocus(event, cluster)}
+            onBlur={handleMarkerBlur}
             onClick={() => handleClusterClick(cluster)}
             style={{ left: cluster.x - 16, top: cluster.y - 16 }}
             sx={{
