@@ -641,19 +641,37 @@ describe('MapCanvas wheel zoom', () => {
     expect(pinPosition('south-west.mp4')).toEqual(beforeB);
   });
 
-  it('leaves pins outside the view out of the tab order until they come back', () => {
-    const { canvas } = renderTwoPinCanvas();
+  it.each([
+    { away: 'ArrowLeft', back: 'ArrowRight', lat: 0, lon: -100 },
+    { away: 'ArrowRight', back: 'ArrowLeft', lat: 0, lon: 100 },
+    { away: 'ArrowUp', back: 'ArrowDown', lat: 60, lon: 0 },
+    { away: 'ArrowDown', back: 'ArrowUp', lat: -60, lon: 0 },
+  ])('leaves a pin and a group outside the view out of the tab order until they come back: $away', ({ away, back, lat, lon }) => {
+    renderThemed(
+      <MapCanvas
+        locations={[
+          location({ fingerprint: 'fp-pin', fileName: 'alone.mp4', lat: lat === 0 ? 20 : lat, lon: lon === 0 ? 40 : lon }),
+          location({ fingerprint: 'fp-group-a', fileName: 'group-a.mp4', lat: lat === 0 ? -20 : lat, lon: lon === 0 ? -40 : lon }),
+          location({ fingerprint: 'fp-group-b', fileName: 'group-b.mp4', lat: lat === 0 ? -20 : lat, lon: lon === 0 ? -40 : lon }),
+        ]}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const tabStops = () => [screen.getByTestId('map-pin').tabIndex, screen.getByTestId('map-cluster').tabIndex];
     const pan = (key: string) => {
-      for (let step = 0; step < 12; step += 1) fireEvent.keyDown(canvas, { key });
+      for (let step = 0; step < 2; step += 1) fireEvent.keyDown(screen.getByTestId('map-canvas'), { key });
     };
-    expect(screen.getByLabelText('north-east.mp4').tabIndex).toBe(0);
+    expect(tabStops()).toEqual([0, 0]);
 
-    pan('ArrowLeft');
-    expect(pinPosition('north-east.mp4').x).toBeLessThan(0);
-    expect(screen.getByLabelText('north-east.mp4').tabIndex).toBe(-1);
+    pan(away);
+    expect(tabStops()).toEqual([-1, -1]);
 
-    pan('ArrowRight');
-    expect(screen.getByLabelText('north-east.mp4').tabIndex).toBe(0);
+    pan(back);
+    expect(tabStops()).toEqual([0, 0]);
   });
 
   it('keeps the zoom button doubling around the map center', () => {
