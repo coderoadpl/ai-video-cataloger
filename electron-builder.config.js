@@ -1,6 +1,7 @@
 import { rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
+import { assertFfmpegBundleGate } from './scripts/ffmpeg-licence.mjs';
 import { resolveMacSigning } from './scripts/mac-signing.mjs';
 
 const signing = resolveMacSigning(process.env);
@@ -34,6 +35,15 @@ const config = {
     'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/**/*',
     'node_modules/onnxruntime-common/**/*',
   ],
+  beforePack: async (context) => {
+    if (context.electronPlatformName !== 'darwin') return;
+    const vendorDir = path.join(context.packager.projectDir, 'vendor', 'ffmpeg', 'darwin-arm64');
+    assertFfmpegBundleGate({
+      ffmpegDir: vendorDir,
+      mode: 'unsigned',
+      context: 'electron:package (beforePack)',
+    });
+  },
   afterPack: async (context) => {
     if (context.electronPlatformName !== 'darwin') return;
     const resources = path.join(
@@ -42,9 +52,28 @@ const config = {
       'Contents',
       'Resources',
     );
+    assertFfmpegBundleGate({
+      ffmpegDir: path.join(resources, 'ffmpeg'),
+      mode: 'unsigned',
+      context: 'electron:package (afterPack)',
+    });
     const cliNodeModules = path.join(resources, 'cli', 'node_modules');
     await rm(cliNodeModules, { recursive: true, force: true });
     await symlink(path.join('..', 'app.asar.unpacked', 'node_modules'), cliNodeModules);
+  },
+  afterSign: async (context) => {
+    if (context.electronPlatformName !== 'darwin') return;
+    const resources = path.join(
+      context.appOutDir,
+      `${context.packager.appInfo.productFilename}.app`,
+      'Contents',
+      'Resources',
+    );
+    assertFfmpegBundleGate({
+      ffmpegDir: path.join(resources, 'ffmpeg'),
+      mode: 'signed',
+      context: 'electron:package (afterSign)',
+    });
   },
   extraResources: [
     {
@@ -56,6 +85,18 @@ const config = {
       from: 'vendor/ffmpeg/darwin-arm64',
       to: 'ffmpeg',
       filter: ['**/*'],
+    },
+    {
+      from: 'THIRD_PARTY_NOTICES.md',
+      to: 'THIRD_PARTY_NOTICES.md',
+    },
+    {
+      from: 'node_modules/electron/dist/LICENSE',
+      to: 'electron-licenses/LICENSE',
+    },
+    {
+      from: 'node_modules/electron/dist/LICENSES.chromium.html',
+      to: 'electron-licenses/LICENSES.chromium.html',
     },
   ],
   mac: {
