@@ -421,6 +421,30 @@ describe('useWindowedListReveal', () => {
     expect(list.scrollTop + 385).toBeGreaterThanOrEqual(20 * 96);
   });
 
+  it.each([
+    ['in one-pixel steps after the reveal', true, [386, 387, 388]],
+    ['before the reveal scroll event arrives', false, [413]],
+  ])('keeps following the row when the list grows %s', (_label, revealScrollEventFirst, heights) => {
+    render(<Harness rows={makeRows(20)} revealRequest={{ key: '/videos/v-19.mp4', token: 1 }} />);
+    const list = screen.getByTestId('reveal-list');
+    if (revealScrollEventFirst) fireEvent.scroll(list);
+
+    for (const height of heights) {
+      list.scrollTop = 20 * 96 - height;
+      act(() => {
+        layout.setViewportHeight(height);
+        layout.triggerResize();
+      });
+      fireEvent.scroll(list);
+    }
+    act(() => {
+      layout.setViewportHeight(357);
+      layout.triggerResize();
+    });
+
+    expect(list.scrollTop + 357).toBeGreaterThanOrEqual(20 * 96);
+  });
+
   it('keeps the whole row visible when the revealed row grows', () => {
     const targetKey = '/videos/v-03.mp4';
     const rows = makeRows(20);
@@ -461,12 +485,17 @@ describe('useWindowedListReveal', () => {
     expect(onRevealSettled).toHaveBeenCalledExactlyOnceWith(7);
   });
 
-  it('brings the list itself into view when an outer container was scrolled', () => {
+  it('brings the list into view when asked to reveal, not again when a waiting row appears', () => {
     const scrollIntoView = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
     try {
-      render(<Harness rows={makeRows(20)} revealRequest={{ key: '/videos/v-01.mp4', token: 1 }} />);
+      const revealRequest = { key: '/videos/v-15.mp4', token: 1 };
+      const { rerender } = render(<Harness rows={makeRows(3)} revealRequest={revealRequest} />);
       expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
+
+      rerender(<Harness rows={makeRows(20)} revealRequest={revealRequest} />);
+      expect(screen.getByTestId('reveal-list').scrollTop).toBeGreaterThan(0);
+      expect(scrollIntoView).toHaveBeenCalledOnce();
     } finally {
       Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
     }

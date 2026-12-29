@@ -26,6 +26,9 @@ export const useCatalogWorkspace = (folder: string | null) => {
 
   const [renamed, setRenamed] = useState<{ key: string; video: CatalogVideo } | null>(null);
   const selected = listed ?? (renamed !== null && renamed.key === catalog.selectedKey ? renamed.video : null);
+  useEffect(() => {
+    if (renamed !== null && (listed !== null || renamed.key !== catalog.selectedKey)) setRenamed(null);
+  }, [catalog.selectedKey, listed, renamed]);
   const selectionRef = useRef({ key: catalog.selectedKey, video: selected });
   useEffect(() => {
     selectionRef.current = { key: catalog.selectedKey, video: selected };

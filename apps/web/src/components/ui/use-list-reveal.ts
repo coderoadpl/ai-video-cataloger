@@ -134,26 +134,20 @@ export const useWindowedListReveal = ({
     onWindowedScroll(event);
     const currentScrollTop = event.currentTarget.scrollTop;
     const expected = expectedProgrammaticScrollTopRef.current;
-    if (expected !== null) {
-      expectedProgrammaticScrollTopRef.current = null;
-      lastScrollTopRef.current = currentScrollTop;
-      if (Math.abs(currentScrollTop - expected) > SCROLL_EPSILON) {
-        cancelActiveReveal();
-      }
-      return;
-    }
-    if (Math.abs(currentScrollTop - lastScrollTopRef.current) > 0.5) {
-      const element = event.currentTarget;
-      const padding = readVerticalPadding(element);
-      const contentHeight = padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom;
-      const maxScrollTop = Math.max(0, contentHeight - element.clientHeight);
-      // The browser clamps the offset itself once the list grows or its content gets shorter.
-      const clampedByBrowser =
-        lastScrollTopRef.current > maxScrollTop + SCROLL_EPSILON &&
-        Math.abs(currentScrollTop - maxScrollTop) <= SCROLL_EPSILON;
-      lastScrollTopRef.current = currentScrollTop;
-      if (!clampedByBrowser) cancelActiveReveal();
-    }
+    const previousScrollTop = expected ?? lastScrollTopRef.current;
+    const tolerance = expected === null ? 0.5 : SCROLL_EPSILON;
+    expectedProgrammaticScrollTopRef.current = null;
+    lastScrollTopRef.current = currentScrollTop;
+    if (Math.abs(currentScrollTop - previousScrollTop) <= tolerance) return;
+
+    const element = event.currentTarget;
+    const padding = readVerticalPadding(element);
+    const contentHeight = padding.top + (offsets[offsets.length - 1] ?? 0) + padding.bottom;
+    const maxScrollTop = Math.max(0, contentHeight - element.clientHeight);
+    // The browser clamps the offset itself once the list grows or its content gets shorter.
+    const clampedByBrowser =
+      previousScrollTop > maxScrollTop && Math.abs(currentScrollTop - maxScrollTop) <= SCROLL_EPSILON;
+    if (!clampedByBrowser) cancelActiveReveal();
   }, [cancelActiveReveal, offsets, onWindowedScroll]);
 
   const onWheel = useCallback(() => {
@@ -196,6 +190,9 @@ export const useWindowedListReveal = ({
       statusRef.current = status;
       expectedProgrammaticScrollTopRef.current = null;
       lastScrollTopRef.current = element?.scrollTop ?? 0;
+      if (element !== null && typeof element.scrollIntoView === 'function') {
+        element.scrollIntoView({ block: 'nearest' });
+      }
     }
 
     if (status.phase === 'done') return;
@@ -227,9 +224,6 @@ export const useWindowedListReveal = ({
         mode: status.phase === 'pending' ? 'reveal' : 'keep-visible',
       });
       if (nextScrollTop !== null) applyProgrammaticScroll(element, nextScrollTop);
-      if (status.phase === 'pending' && typeof element.scrollIntoView === 'function') {
-        element.scrollIntoView({ block: 'nearest' });
-      }
     }
     statusRef.current = {
       phase: 'revealed',

@@ -575,12 +575,13 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
     expect(screen.getByRole('list').scrollTop).toBe(0);
   });
 
-  it('keeps the details of a renamed video open until the rescan lists its new name', async () => {
-    let renamed = false;
+  it('keeps the details of a renamed video open until the rescan, and drops them once the file is gone', async () => {
+    let phase: 'initial' | 'renamed' | 'deleted' = 'initial';
     server.use(
       http.get('/api/scan', () => {
         const videos = makeVideoSeries(FOLDER, 5);
-        if (renamed) videos[1] = makeVideo(`${FOLDER}/better-name.mp4`);
+        if (phase === 'renamed') videos[1] = makeVideo(`${FOLDER}/better-name.mp4`);
+        if (phase === 'deleted') videos.splice(1, 1);
         return HttpResponse.json({ ok: true, data: makeScanData(FOLDER, videos) });
       }),
     );
@@ -596,9 +597,13 @@ describe('Open in Analysis and canonical reveal scrolling', () => {
     expect(screen.getByTestId('details-path').textContent).toBe(`${FOLDER}/v-01.mp4`);
     expect(document.querySelector('[data-video-filename="v-01.mp4"]')?.className).toContain('Mui-selected');
 
-    renamed = true;
+    phase = 'renamed';
     await queryClient.invalidateQueries({ queryKey: actions.scan({ folder: FOLDER }).queryKey.slice(0, 1) });
     await waitFor(() => expect(screen.getByTestId('details-path').textContent).toBe(`${FOLDER}/better-name.mp4`));
+
+    phase = 'deleted';
+    await queryClient.invalidateQueries({ queryKey: actions.scan({ folder: FOLDER }).queryKey.slice(0, 1) });
+    await waitFor(() => expect(screen.getByTestId('details-path').textContent).toBe('none'));
   });
 
   it('opens the folder of an original that lives outside the current one', async () => {
