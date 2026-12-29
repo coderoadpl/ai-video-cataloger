@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, ButtonBase, IconButton, useTheme } from '@mui/material';
 
 import basemap from './basemap/land-110m.json' with { type: 'json' };
-import { buildSpatialIndex, fitViewport, panViewport, project, toScreen, unitBounds, unwrapRing, visibleClusters, worldSizePx, zoomViewport, type MapCluster, type Viewport } from './core/index.js';
+import { buildSpatialIndex, fitViewport, panViewport, project, toScreen, unitBounds, unwrapRing, visibleClusters, wheelZoomFactor, worldSizePx, zoomViewport, zoomViewportAtScreenPoint, type MapCluster, type Viewport } from './core/index.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { MapPinPopover } from './MapPinPopover.js';
 import type { CatalogLocation } from './use-catalog-locations.js';
@@ -121,7 +121,9 @@ export const MapCanvas = ({
     [locations],
   );
   const clusters = useMemo(() => visibleClusters(index, viewport).map((cluster) => ({
-    ...cluster, hasApproximate: cluster.items.some((item) => item.approximate === true),
+    ...cluster,
+    hasApproximate: cluster.items.some((item) => item.approximate === true),
+    tabIndex: cluster.x >= 0 && cluster.x <= viewport.width && cluster.y >= 0 && cluster.y <= viewport.height ? 0 : -1,
   })), [index, viewport]);
   const world = worldSizePx(viewport);
 
@@ -142,11 +144,15 @@ export const MapCanvas = ({
         return;
       }
       event.preventDefault();
-      zoomAtCenter(event.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR);
+      const factor = wheelZoomFactor(event);
+      if (factor === 1) return;
+      const rect = node.getBoundingClientRect();
+      const screenPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      setViewport((current) => zoomViewportAtScreenPoint(current, factor, screenPoint));
     };
     node.addEventListener('wheel', handleWheel, { passive: false });
     return () => node.removeEventListener('wheel', handleWheel);
-  }, [zoomAtCenter]);
+  }, []);
 
   const resetView = useCallback(() => {
     setViewport(fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX));
@@ -222,7 +228,7 @@ export const MapCanvas = ({
           if (!drag.moved) setSelectedFingerprint(null);
         }
       }}
-      sx={{ position: 'relative', flex: 1, minHeight: 320, outline: 'none', overflow: 'hidden', touchAction: 'none' }}
+      sx={{ position: 'relative', flex: 1, minHeight: 320, outline: 'none', overflow: 'clip', touchAction: 'none' }}
       data-testid="map-canvas"
     >
       <Box
@@ -244,8 +250,8 @@ export const MapCanvas = ({
             strokeWidth={1}
           />
         ))}
-        {worldCopyOffsetsPx(viewport).map((offsetPx) => (
-          <g key={offsetPx} transform={`translate(${offsetPx + viewport.width / 2 - viewport.centerX * world} ${viewport.height / 2 - viewport.centerY * world}) scale(${world})`}>
+        {worldCopyOffsetsPx(viewport).map((offsetPx, copy) => (
+          <g key={copy} transform={`translate(${offsetPx + viewport.width / 2 - viewport.centerX * world} ${viewport.height / 2 - viewport.centerY * world}) scale(${world})`}>
             {landPolygons.map((points, index) => (
               <polygon
                 key={index}
@@ -287,6 +293,7 @@ export const MapCanvas = ({
               )}
               <ButtonBase
                 data-testid="map-pin"
+                tabIndex={cluster.tabIndex}
                 data-approximate={approximate}
                 data-media={location.media}
                 aria-label={location.finalName ?? location.fileName}
@@ -317,6 +324,7 @@ export const MapCanvas = ({
           <ButtonBase
             key={cluster.id}
             data-testid="map-cluster"
+            tabIndex={cluster.tabIndex}
             data-approximate={clusterHasApproximate}
             aria-label={dictionary.map.clusterLabel(cluster.count)}
             onClick={() => handleClusterClick(cluster)}

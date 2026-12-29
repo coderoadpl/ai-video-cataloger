@@ -1,7 +1,7 @@
 import { type ReactElement } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse, delay } from 'msw';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -108,10 +108,10 @@ describe('MapView', () => {
       totalFiles: 5,
       locatedFiles: 5,
       locations: [
-        location({ fingerprint: 'a', lat: 50.02, lon: 10.005 }),
-        location({ fingerprint: 'b', lat: 50.02, lon: 10.025 }),
-        location({ fingerprint: 'c', lat: 50.035, lon: 10.005 }),
-        location({ fingerprint: 'd', lat: 50.035, lon: 10.025 }),
+        location({ fingerprint: 'a', lat: 50.035, lon: 10 }),
+        location({ fingerprint: 'b', lat: 50.035, lon: 10.02 }),
+        location({ fingerprint: 'c', lat: 50.05, lon: 10 }),
+        location({ fingerprint: 'd', lat: 50.05, lon: 10.02 }),
         location({ fingerprint: 'far', lat: 50.3, lon: 10.5 }),
       ],
     });
@@ -493,4 +493,199 @@ it('clamps MapPinPopover within the canvas bounds when a tall card opens near th
   expect(topPx).toBeGreaterThanOrEqual(12);
   expect(topPx + 320).toBeLessThanOrEqual(600 - 12);
   expect(popover.style.transform).toBe('translateX(-50%)');
+});
+
+describe('MapCanvas wheel zoom', () => {
+  const pinPosition = (label: string): { x: number; y: number } => {
+    const wrapper = screen.getByLabelText(label).parentElement;
+    if (wrapper === null) throw new Error(`Missing pin wrapper for ${label}`);
+    return {
+      x: Number.parseFloat(wrapper.style.left),
+      y: Number.parseFloat(wrapper.style.top),
+    };
+  };
+
+  const pinDistance = (first: { x: number; y: number }, second: { x: number; y: number }): number =>
+    Math.hypot(second.x - first.x, second.y - first.y);
+
+  const renderTwoPinCanvas = (offset = { left: 140, top: 90 }) => {
+    renderThemed(
+      <MapCanvas
+        locations={[
+          location({ fingerprint: 'fp-a', fileName: 'north-east.mp4', lat: 20, lon: 40 }),
+          location({ fingerprint: 'fp-b', fileName: 'south-west.mp4', lat: -20, lon: -40 }),
+        ]}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const canvas = screen.getByTestId('map-canvas');
+    const rectSpy = vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      x: offset.left,
+      y: offset.top,
+      left: offset.left,
+      top: offset.top,
+      right: offset.left + 800,
+      bottom: offset.top + 600,
+      width: 800,
+      height: 600,
+      toJSON: () => ({}),
+    });
+    onTestFinished(() => rectSpy.mockRestore());
+    return { canvas, offset };
+  };
+
+  it('zooms proportionally on a small wheel delta instead of doubling', () => {
+    const { canvas, offset } = renderTwoPinCanvas();
+    const beforeA = pinPosition('north-east.mp4');
+    const beforeB = pinPosition('south-west.mp4');
+    const beforeDist = pinDistance(beforeA, beforeB);
+
+    const event = new WheelEvent('wheel', {
+      deltaY: -50,
+      deltaMode: 0,
+      clientX: offset.left + 400,
+      clientY: offset.top + 300,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      canvas.dispatchEvent(event);
+    });
+
+    const afterDist = pinDistance(pinPosition('north-east.mp4'), pinPosition('south-west.mp4'));
+    expect(event.defaultPrevented).toBe(true);
+    expect(afterDist / beforeDist).toBeCloseTo(2 ** 0.1, 4);
+  });
+
+  it('keeps a pin under the pointer when the map container is offset in the window', () => {
+    const { canvas, offset } = renderTwoPinCanvas({ left: 220, top: 130 });
+    const beforeA = pinPosition('north-east.mp4');
+    const beforeB = pinPosition('south-west.mp4');
+    const beforeDist = pinDistance(beforeA, beforeB);
+
+    const event = new WheelEvent('wheel', {
+      deltaY: -200,
+      deltaMode: 0,
+      clientX: offset.left + beforeA.x,
+      clientY: offset.top + beforeA.y,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      canvas.dispatchEvent(event);
+    });
+
+    const afterA = pinPosition('north-east.mp4');
+    const afterB = pinPosition('south-west.mp4');
+    expect(afterA.x).toBeCloseTo(beforeA.x, 4);
+    expect(afterA.y).toBeCloseTo(beforeA.y, 4);
+    expect(pinDistance(afterA, afterB) / beforeDist).toBeCloseTo(2 ** 0.4, 4);
+  });
+
+  it('accumulates two wheel events in one batch while keeping the pin under the pointer', () => {
+    const { canvas, offset } = renderTwoPinCanvas({ left: 140, top: 90 });
+    const beforeA = pinPosition('north-east.mp4');
+    const beforeB = pinPosition('south-west.mp4');
+    const beforeDist = pinDistance(beforeA, beforeB);
+
+    act(() => {
+      canvas.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -100,
+        deltaMode: 0,
+        clientX: offset.left + beforeA.x,
+        clientY: offset.top + beforeA.y,
+        bubbles: true,
+        cancelable: true,
+      }));
+      canvas.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -150,
+        deltaMode: 0,
+        clientX: offset.left + beforeA.x,
+        clientY: offset.top + beforeA.y,
+        bubbles: true,
+        cancelable: true,
+      }));
+    });
+
+    const afterA = pinPosition('north-east.mp4');
+    const afterB = pinPosition('south-west.mp4');
+    expect(afterA.x).toBeCloseTo(beforeA.x, 4);
+    expect(afterA.y).toBeCloseTo(beforeA.y, 4);
+    expect(pinDistance(afterA, afterB) / beforeDist).toBeCloseTo(2 ** 0.5, 4);
+  });
+
+  it('changes nothing on a horizontal wheel scroll with deltaY 0', () => {
+    const { canvas, offset } = renderTwoPinCanvas();
+    const beforeA = pinPosition('north-east.mp4');
+    const beforeB = pinPosition('south-west.mp4');
+
+    const event = new WheelEvent('wheel', {
+      deltaX: 120,
+      deltaY: 0,
+      deltaMode: 0,
+      clientX: offset.left + beforeA.x,
+      clientY: offset.top + beforeA.y,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      canvas.dispatchEvent(event);
+    });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(pinPosition('north-east.mp4')).toEqual(beforeA);
+    expect(pinPosition('south-west.mp4')).toEqual(beforeB);
+  });
+
+  it.each([
+    { away: 'ArrowLeft', back: 'ArrowRight', lat: 0, lon: -100 },
+    { away: 'ArrowRight', back: 'ArrowLeft', lat: 0, lon: 100 },
+    { away: 'ArrowUp', back: 'ArrowDown', lat: 60, lon: 0 },
+    { away: 'ArrowDown', back: 'ArrowUp', lat: -60, lon: 0 },
+  ])('leaves a pin and a group outside the view out of the tab order until they come back: $away', ({ away, back, lat, lon }) => {
+    renderThemed(
+      <MapCanvas
+        locations={[
+          location({ fingerprint: 'fp-pin', fileName: 'alone.mp4', lat: lat === 0 ? 20 : lat, lon: lon === 0 ? 40 : lon }),
+          location({ fingerprint: 'fp-group-a', fileName: 'group-a.mp4', lat: lat === 0 ? -20 : lat, lon: lon === 0 ? -40 : lon }),
+          location({ fingerprint: 'fp-group-b', fileName: 'group-b.mp4', lat: lat === 0 ? -20 : lat, lon: lon === 0 ? -40 : lon }),
+        ]}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const tabStops = () => [screen.getByTestId('map-pin').tabIndex, screen.getByTestId('map-cluster').tabIndex];
+    const pan = (key: string) => {
+      for (let step = 0; step < 2; step += 1) fireEvent.keyDown(screen.getByTestId('map-canvas'), { key });
+    };
+    expect(tabStops()).toEqual([0, 0]);
+
+    pan(away);
+    expect(tabStops()).toEqual([-1, -1]);
+
+    pan(back);
+    expect(tabStops()).toEqual([0, 0]);
+  });
+
+  it('keeps the zoom button doubling around the map center', () => {
+    renderTwoPinCanvas();
+    const beforeA = pinPosition('north-east.mp4');
+    const beforeB = pinPosition('south-west.mp4');
+    const beforeDist = pinDistance(beforeA, beforeB);
+
+    fireEvent.click(screen.getByTestId('map-zoom-in'));
+
+    const afterA = pinPosition('north-east.mp4');
+    const afterB = pinPosition('south-west.mp4');
+    expect(pinDistance(afterA, afterB) / beforeDist).toBeCloseTo(2, 4);
+    expect((afterA.x + afterB.x) / 2).toBeCloseTo(400, 4);
+    expect((afterA.y + afterB.y) / 2).toBeCloseTo(300, 4);
+  });
 });

@@ -153,6 +153,7 @@ const stubLibrary = (folders: LibraryFacetsOutput['folders'], hiddenCount = 1) =
 
 describe('Library folder filter', () => {
   beforeEach(() => {
+    window.localStorage.clear();
     server.use(http.get('/api/config', () => HttpResponse.json({ ok: true, data: configResponse('en') })));
   });
 

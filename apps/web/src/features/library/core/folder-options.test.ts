@@ -69,6 +69,8 @@ describe('offeredLibraryFolders', () => {
   it('still applies the media filter for unselected folders while preserving the selected one', () => {
     const folders = [
       folder('f-video', 'Clips', '/video/Clips', { count: 2, media: 'video' }),
+      folder('f-other-video', 'Takes', '/video/Takes', { count: 2, media: 'video' }),
+      folder('f-unlabelled', 'Old', '/video/Old', { count: 2 }),
       folder('f-photo', 'Shots', '/photo/Shots', { count: 2, media: 'photo' }),
       folder('f-both', 'Mixed', '/mixed/Mixed', { count: 2, media: 'both' }),
     ];

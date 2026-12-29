@@ -100,6 +100,48 @@ describe('visibleClusters', () => {
     expect(new Set(allIds).size).toBe(110);
   });
 
+  it.each([
+    { name: 'a spread of pins', width: 800, height: 600, from: 200, to: 800, center: { lon: 10.1, lat: 48.04 },
+      items: Array.from({ length: 40 }, (_, index): LocatedItem => ({
+        id: `item-${String(index)}`, lon: 10 + (index % 8) * 0.03, lat: 48 + Math.floor(index / 8) * 0.02,
+      })) },
+    { name: 'a pin exactly on a grid line', width: 1000, height: 700, from: 3, to: 4.5, center: { lon: 0, lat: 0 },
+      items: [-0.001, 0, 0.001].map((lon): LocatedItem => ({ id: `item-${String(lon)}`, lon, lat: 0 })) },
+    { name: 'a grid line across a regrouping step', width: 1000, height: 560, from: 5.6, to: 5.7, center: { lon: 0, lat: 0 },
+      items: [-9.1, -0.001, 0, 0.001, 8.9].map((lon): LocatedItem => ({ id: `item-${String(lon)}`, lon, lat: 0 })) },
+  ])('regroups at most once per doubling and only splits groups during a smooth zoom in: $name', (scene) => {
+    const index = buildSpatialIndex(scene.items);
+    const center = project(scene.center);
+    const steps = Array.from({ length: 101 }, (_, step) =>
+      visibleClusters(index, {
+        width: scene.width, height: scene.height, scale: scene.from * (scene.to / scene.from) ** (step / 100),
+        centerX: center.x, centerY: center.y,
+      }).map((cluster) => cluster.items.map((item) => item.id).sort()));
+
+    let changes = 0;
+    steps.forEach((groups, step) => {
+      expect(groups.flat()).toHaveLength(scene.items.length);
+      const previous = steps[step - 1];
+      if (previous === undefined) return;
+      for (const group of groups) {
+        expect(previous.some((parent) => group.every((id) => parent.includes(id)))).toBe(true);
+      }
+      if (groups.length !== previous.length) changes += 1;
+    });
+    expect(changes).toBeLessThanOrEqual(Math.ceil(Math.log2(scene.to / scene.from)));
+  });
+
+  it('keeps grid cells between 39 and 80 pixels wide at every scale', () => {
+    for (const scale of [1, 1.4, 1.5, 100, 725, 4096]) {
+      const viewport = { width: 800, height: 600, scale, centerX: 0, centerY: 0.5 };
+      const pair = (gapPx: number): LocatedItem[] => [0, gapPx].map((offset) => ({
+        id: `pin-${String(offset)}`, lon: ((offset + 0.001) / (600 * scale)) * 360 - 180, lat: 0,
+      }));
+      expect(clusterItems(pair(39), viewport)).toHaveLength(1);
+      expect(clusterItems(pair(80), viewport)).toHaveLength(2);
+    }
+  });
+
   it('excludes points well outside the viewport once panned far away', () => {
     const items: LocatedItem[] = [
       { id: 'near', lon: 0, lat: 0 },
@@ -140,5 +182,74 @@ describe('visibleClusters', () => {
       expect(second?.count).toBe(first?.count);
       expect(second?.items.map((item) => item.id)).toEqual(first?.items.map((item) => item.id));
     }
+  });
+
+  it('never cuts a group at the edge of the visible range while panning', () => {
+    const items: LocatedItem[] = Array.from({ length: 3_600 }, (_, index) => ({
+      id: `item-${String(index)}`,
+      lon: -30 + (index % 60),
+      lat: -30 + Math.floor(index / 60),
+    }));
+    const index = buildSpatialIndex(items);
+    const start = { width: 400, height: 300, scale: 11, centerX: 0.5, centerY: 0.5 };
+    const membersById = new Map<string, string>();
+    let seenAgain = 0;
+
+    for (let step = 0; step < 40; step += 1) {
+      for (const cluster of visibleClusters(index, panViewport(start, step * 7, step * -5))) {
+        const members = cluster.items.map((item) => item.id).sort().join(',');
+        const known = membersById.get(cluster.id);
+        if (known !== undefined) seenAgain += 1;
+        expect(members).toBe(known ?? members);
+        membersById.set(cluster.id, members);
+      }
+    }
+
+    expect(seenAgain).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { name: 'left', column: 6, pinPx: 78.5, restPx: 0.5, edgePx: 78 },
+    { name: 'right', column: 6, pinPx: 0.5, restPx: 78.5, edgePx: 1 - 800 },
+  ])('keeps a pin in view when most of its group lies beyond the $name edge', ({ column, pinPx, restPx, edgePx }) => {
+    const scale = 1.414;
+    const world = 600 * scale;
+    const cell = 56 / (600 * 2 ** Math.round(Math.log2(scale)));
+    const at = (offsetPx: number, id: string): LocatedItem => ({
+      id, lon: (column * cell + offsetPx / world) * 360 - 180, lat: 0,
+    });
+    const items = [at(pinPx, 'in-view'), ...Array.from({ length: 18 }, (_, index) => at(restPx, `outside-${String(index)}`))];
+    const viewport = { width: 800, height: 600, scale, centerX: column * cell + (edgePx + 400) / world, centerY: 0.5 };
+
+    expect(clusterItems(items, viewport).map((cluster) => cluster.count)).toEqual([19]);
+  });
+
+  it('counts pins lying exactly on grid lines the same way wherever the view is', () => {
+    const scale = 22.624;
+    const world = 600 * scale;
+    const cell = 56 / (600 * 2 ** Math.round(Math.log2(scale)));
+    const items: LocatedItem[] = Array.from({ length: 200 }, (_, index) => [
+      { id: `line-${String(index)}`, lon: 0, lat: 0 },
+      { id: `inside-${String(index)}`, lon: 0, lat: 0 },
+    ]).flat();
+    const point = (item: LocatedItem, order: number) => ({
+      item, x: (Math.floor(order / 2) + (order % 2) * 0.5) * cell, y: 0.5,
+    });
+    const index = sortedSpatialIndex(items.map(point));
+    const countById = new Map<string, number>();
+
+    for (let line = 0; line < 200; line += 1) {
+      for (const nudge of [-1e-12, 0, 1e-12]) {
+        for (const edgePx of [-480, 480]) {
+          const viewport = { width: 800, height: 600, scale, centerX: line * cell + edgePx / world + nudge, centerY: 0.5 };
+          for (const cluster of visibleClusters(index, viewport)) {
+            expect(cluster.count).toBe(countById.get(cluster.id) ?? cluster.count);
+            countById.set(cluster.id, cluster.count);
+          }
+        }
+      }
+    }
+
+    expect(countById.size).toBeGreaterThan(0);
   });
 });

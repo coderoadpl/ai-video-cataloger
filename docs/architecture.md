@@ -975,8 +975,9 @@ query for tags/people (options carry counts), a free-text place `Autocomplete`
 (substring semantics, debounced), a single-select folder `Autocomplete` fed by
 the same folder facet (options carry per-folder counts, one folder active at a
 time; folders with no files are left out unless selected or the hidden view is
-active, and folders sharing a name carry the shortest part of their parent path
-that differs, computed in `core/folder-options.ts`), a date range with quick presets sourced from the year facet, and a
+active, and folders sharing a name carry the shortest trailing part of their
+parent path that tells them apart, computed in `core/folder-options.ts`),
+a date range with quick presets sourced from the year facet, and a
 three-state has-GPS toggle. Every chip label — including the has-GPS,
 date-range and folder chips — is built in `core/` from dictionary parts passed
 in, so no English string can leak out of the pure layer. The count header
