@@ -264,6 +264,52 @@ describe('Library folder filter', () => {
     expect(screen.queryByRole('option', { name: /2024\/trip/ })).toBeNull();
   });
 
+  it('updates the selected value and chip when the hidden view or the media filter changes which folders are offered', async () => {
+    stubLibrary([
+      { folderId: ID_1, displayName: 'Clips', currentPath: '/archive/2024/trip/Clips', online: true, count: 2, media: 'video' },
+      { folderId: ID_2, displayName: 'Clips', currentPath: '/archive/2025/trip/Clips', online: true, count: 0, media: 'video' },
+      { folderId: ID_3, displayName: 'Clips', currentPath: '/archive/2026/trip/Clips', online: true, count: 5, media: 'photo' },
+    ]);
+    renderThemed(<LibraryView active onOpenResult={vi.fn()} onGoToVideos={vi.fn()} />);
+    await screen.findAllByTestId('library-tile');
+    const expectLabel = async (label: string): Promise<void> => {
+      await waitFor(() => expect(folderInput().value).toBe(label));
+      expect(screen.getByTestId(`library-chip-folder:${ID_1}`).textContent).toBe(`Folder: ${label}`);
+    };
+
+    fireEvent.click(screen.getByTestId('library-media-video'));
+    fireEvent.mouseDown(folderInput());
+    fireEvent.click(await screen.findByRole('option', { name: 'Clips (2)' }));
+    await expectLabel('Clips');
+
+    fireEvent.click(screen.getByTestId('library-hidden-filter'));
+    await expectLabel('Clips — 2024/trip');
+    fireEvent.click(screen.getByTestId('library-hidden-filter'));
+    await expectLabel('Clips');
+
+    fireEvent.click(screen.getByTestId('library-media-all'));
+    await expectLabel('Clips — 2024/trip');
+    fireEvent.click(screen.getByTestId('library-media-video'));
+    await expectLabel('Clips');
+  });
+
+  it('keeps the stored label of a selected folder missing from the facets, without clashing with an offered namesake', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const facets = emptyFacets([
+      { folderId: ID_1, displayName: 'Clips', currentPath: '/media/Clips', online: true, count: 3 },
+    ]);
+    renderThemed(
+      <FilterBarHarness initialState={{ ...EMPTY_LIBRARY_FILTERS, folderId: ID_MISSING, folderLabel: 'Clips' }} facets={facets} />,
+    );
+
+    expect(folderInput().value).toBe('Clips');
+    fireEvent.mouseDown(folderInput());
+    expect(await screen.findByRole('option', { name: 'Clips (3)' })).toBeDefined();
+    expect(screen.getByRole('option', { name: 'Clips (0)' })).toBeDefined();
+    expect(consoleError.mock.calls.flat().join(' ')).not.toContain('same key');
+    consoleError.mockRestore();
+  });
+
   it('keeps an already selected folder that is missing from the facets working', async () => {
     const facets = emptyFacets([
       { folderId: ID_1, displayName: 'Active', currentPath: '/media/Active', online: true, count: 3 },

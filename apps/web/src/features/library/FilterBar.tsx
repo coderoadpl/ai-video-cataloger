@@ -299,6 +299,7 @@ const FilterBarView = ({
           filterOptions={limitedOptions}
           {...autocompleteText}
           getOptionLabel={labelOfFolder}
+          getOptionKey={(folderId) => folderId}
           renderOption={(props, folderId) => {
             const { key, ...optionProps } = props;
             const folder = foldersById.get(folderId);
