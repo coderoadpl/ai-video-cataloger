@@ -262,4 +262,63 @@ test.describe('Map surface', () => {
       await removeTempDir(workdir);
     }
   });
+
+  test('keeps keyboard control on the map when a focused pin pans out of view', async () => {
+    const workdir = makeEmptyWorkdir('map-keyboard-focus');
+    await seedLocatedCatalog(workdir);
+    const session = await launch(workdir);
+    const { page } = session;
+    try {
+      await page.getByTestId('mode-library').click();
+      await page.getByTestId('subnav-map').click();
+
+      const canvas = page.getByTestId('map-canvas');
+      const westPin = page.getByRole('button', { name: 'west.mp4' });
+      await expect(westPin).toBeVisible({ timeout: 20_000 });
+      await expect.poll(async () => {
+        const box = await canvas.boundingBox();
+        const svgWidth = await canvas.locator('> svg').getAttribute('width');
+        return box !== null && svgWidth !== null && Math.abs(Number.parseFloat(svgWidth) - box.width) < 2;
+      }).toBe(true);
+
+      await canvas.click({ position: { x: 5, y: 5 } });
+      await expect(canvas).toBeFocused();
+      for (let press = 0; press < 10; press += 1) {
+        await page.keyboard.press('Tab');
+        const focusedLabel = await canvas.locator(':focus').getAttribute('aria-label', { timeout: 500 }).catch(() => null);
+        if (focusedLabel === 'west.mp4') break;
+      }
+      await expect(westPin).toBeFocused();
+
+      let stepsAway = 0;
+      for (; stepsAway < 40; stepsAway += 1) {
+        if ((await westPin.count()) === 0) break;
+        await page.keyboard.press('ArrowLeft');
+      }
+      expect(stepsAway).toBeGreaterThan(0);
+      await expect(westPin).toHaveCount(0);
+      await expect(canvas).toBeFocused();
+
+      for (let step = 0; step < stepsAway; step += 1) {
+        await page.keyboard.press('ArrowRight');
+      }
+      await expect(westPin).toBeVisible();
+      await expect(westPin).toHaveAttribute('tabindex', '0');
+
+      const canvasBox = await canvas.boundingBox();
+      const westBox = await westPin.boundingBox();
+      if (canvasBox === null || westBox === null) {
+        throw new Error('Expected map canvas and west.mp4 pin to have visible bounding boxes');
+      }
+      const westCenterX = westBox.x + westBox.width / 2;
+      const westCenterY = westBox.y + westBox.height / 2;
+      expect(westCenterX).toBeGreaterThanOrEqual(canvasBox.x);
+      expect(westCenterX).toBeLessThanOrEqual(canvasBox.x + canvasBox.width);
+      expect(westCenterY).toBeGreaterThanOrEqual(canvasBox.y);
+      expect(westCenterY).toBeLessThanOrEqual(canvasBox.y + canvasBox.height);
+    } finally {
+      await session.app.close().catch(() => undefined);
+      await removeTempDir(workdir);
+    }
+  });
 });

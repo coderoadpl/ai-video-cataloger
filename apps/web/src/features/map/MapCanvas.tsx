@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
 import { Box, ButtonBase, IconButton, useTheme } from '@mui/material';
 
 import basemap from './basemap/land-110m.json' with { type: 'json' };
@@ -34,6 +34,12 @@ const worldCopyOffsetsPx = (viewport: Viewport): number[] => {
 const isControlTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest('button, [data-testid="map-pin-popover"]') !== null;
 
+const isFocusLost = (active: Element | null, detachedMarker: Element, ownerDocument: Document): boolean =>
+  active === null
+  || active === ownerDocument.body
+  || active === ownerDocument.documentElement
+  || active === detachedMarker;
+
 const EARTH_CIRCUMFERENCE_M = 40_075_016.686;
 
 const metersPerPixel = (viewport: Viewport, lat: number): number => {
@@ -68,6 +74,13 @@ export const MapCanvas = ({
   const theme = useTheme();
   const dictionary = useDictionary();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const focusedMarkerRef = useRef<HTMLButtonElement | null>(null);
+  const handleMarkerFocus = useCallback((event: FocusEvent<HTMLButtonElement>) => {
+    focusedMarkerRef.current = event.currentTarget;
+  }, []);
+  const handleMarkerBlur = useCallback((event: FocusEvent<HTMLButtonElement>) => {
+    if (focusedMarkerRef.current === event.currentTarget) focusedMarkerRef.current = null;
+  }, []);
   const [size, setSize] = useState(FALLBACK_SIZE);
   const [viewport, setViewport] = useState<Viewport>(
     () => initialViewport ?? fitViewport(unitBounds(locations.map((location) => project(location))), size.width, size.height, VIEWPORT_PADDING_PX),
@@ -126,6 +139,17 @@ export const MapCanvas = ({
     tabIndex: cluster.x >= 0 && cluster.x <= viewport.width && cluster.y >= 0 && cluster.y <= viewport.height ? 0 : -1,
   })), [index, viewport]);
   const world = worldSizePx(viewport);
+
+  useLayoutEffect(() => {
+    const focusedMarker = focusedMarkerRef.current;
+    if (focusedMarker === null || focusedMarker.isConnected) return;
+    focusedMarkerRef.current = null;
+    const container = containerRef.current;
+    if (container === null || !container.isConnected) return;
+    if (isFocusLost(container.ownerDocument.activeElement, focusedMarker, container.ownerDocument)) {
+      container.focus({ preventScroll: true });
+    }
+  });
 
   const byFingerprint = useMemo(() => new Map(locations.map((location) => [location.fingerprint, location] as const)), [locations]);
 
@@ -297,6 +321,8 @@ export const MapCanvas = ({
                 data-approximate={approximate}
                 data-media={location.media}
                 aria-label={location.finalName ?? location.fileName}
+                onFocus={handleMarkerFocus}
+                onBlur={handleMarkerBlur}
                 onClick={() => setSelectedFingerprint(location.fingerprint)}
                 sx={{
                   position: 'absolute',
@@ -327,6 +353,8 @@ export const MapCanvas = ({
             tabIndex={cluster.tabIndex}
             data-approximate={clusterHasApproximate}
             aria-label={dictionary.map.clusterLabel(cluster.count)}
+            onFocus={handleMarkerFocus}
+            onBlur={handleMarkerBlur}
             onClick={() => handleClusterClick(cluster)}
             style={{ left: cluster.x - 16, top: cluster.y - 16 }}
             sx={{

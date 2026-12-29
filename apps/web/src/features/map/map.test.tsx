@@ -1,7 +1,8 @@
-import { type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, delay } from 'msw';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -687,5 +688,257 @@ describe('MapCanvas wheel zoom', () => {
     expect(pinDistance(afterA, afterB) / beforeDist).toBeCloseTo(2, 4);
     expect((afterA.x + afterB.x) / 2).toBeCloseTo(400, 4);
     expect((afterA.y + afterB.y) / 2).toBeCloseTo(300, 4);
+  });
+});
+
+describe('MapCanvas keyboard focus', () => {
+  const pressActiveKey = (key: string) => {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key });
+  };
+
+  it('moves focus to the map container when a focused pin pans out of the rendered margin so arrow keys still pan', () => {
+    renderThemed(
+      <MapCanvas
+        locations={[location({ fingerprint: 'fp-left', fileName: 'left-edge.mp4', lat: 0, lon: -100 })]}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const canvas = screen.getByTestId('map-canvas');
+    const focusSpy = vi.spyOn(canvas, 'focus');
+    const pin = screen.getByTestId('map-pin');
+    act(() => {
+      pin.focus();
+    });
+    expect(document.activeElement).toBe(pin);
+
+    pressActiveKey('ArrowLeft');
+    expect(pin.isConnected).toBe(true);
+    expect(document.activeElement).toBe(pin);
+
+    let steps = 1;
+    while (screen.queryByTestId('map-pin') !== null && steps < 10) {
+      pressActiveKey('ArrowLeft');
+      steps += 1;
+    }
+
+    expect(pin.isConnected).toBe(false);
+    expect(screen.queryByTestId('map-pin')).toBeNull();
+    expect(document.activeElement).toBe(canvas);
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    for (let step = 0; step < steps; step += 1) pressActiveKey('ArrowRight');
+    const returnedPin = screen.getByTestId('map-pin');
+    expect(returnedPin.tabIndex).toBe(0);
+  });
+
+  it('moves focus to the map container when a focused cluster splits on + or Enter', async () => {
+    const user = userEvent.setup();
+    const pair = [
+      location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 0, lon: 10 }),
+      location({ fingerprint: 'fp-2', fileName: 'two.mp4', lat: 0, lon: 18 }),
+    ];
+    const first = renderThemed(
+      <MapCanvas
+        locations={pair}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const canvas = screen.getByTestId('map-canvas');
+    const cluster = screen.getByTestId('map-cluster');
+    act(() => {
+      cluster.focus();
+    });
+
+    pressActiveKey('+');
+    expect(cluster.isConnected).toBe(false);
+    expect(screen.getAllByTestId('map-pin')).toHaveLength(2);
+    expect(document.activeElement).toBe(canvas);
+
+    pressActiveKey('-');
+    expect(screen.getByTestId('map-cluster')).toBeDefined();
+    first.unmount();
+
+    renderThemed(
+      <MapCanvas
+        locations={pair}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const enterCanvas = screen.getByTestId('map-canvas');
+    const enterCluster = screen.getByTestId('map-cluster');
+    act(() => {
+      enterCluster.focus();
+    });
+    await user.keyboard('{Enter}');
+    expect(enterCluster.isConnected).toBe(false);
+    expect(screen.getAllByTestId('map-pin')).toHaveLength(2);
+    expect(document.activeElement).toBe(enterCanvas);
+  });
+
+  it('moves focus to the map container when a focused pin merges into a cluster on -', () => {
+    renderThemed(
+      <MapCanvas
+        locations={[
+          location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 0, lon: 10 }),
+          location({ fingerprint: 'fp-2', fileName: 'two.mp4', lat: 0, lon: 18 }),
+        ]}
+        initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 4 }}
+        focusFingerprint={null}
+        onFocusConsumed={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onOpenPhoto={vi.fn()}
+      />,
+    );
+    const canvas = screen.getByTestId('map-canvas');
+    const pin = screen.getByLabelText('one.mp4');
+    act(() => {
+      pin.focus();
+    });
+    expect(document.activeElement).toBe(pin);
+
+    pressActiveKey('-');
+    expect(pin.isConnected).toBe(false);
+    expect(screen.getByTestId('map-cluster')).toBeDefined();
+    expect(document.activeElement).toBe(canvas);
+
+    pressActiveKey('+');
+    expect(screen.getAllByTestId('map-pin')).toHaveLength(2);
+  });
+
+  it('does not take focus from an element outside the map when markers are removed', () => {
+    const Harness = () => {
+      const [items, setItems] = useState([location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 0, lon: 10 })]);
+      return (
+        <>
+          <button type="button" data-testid="outside-button" onClick={() => setItems([])}>Outside</button>
+          <MapCanvas
+            locations={items}
+            initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+            focusFingerprint={null}
+            onFocusConsumed={vi.fn()}
+            onOpenPreview={vi.fn()}
+            onOpenPhoto={vi.fn()}
+          />
+        </>
+      );
+    };
+    renderThemed(<Harness />);
+    const canvas = screen.getByTestId('map-canvas');
+    const outside = screen.getByTestId('outside-button');
+    const pin = screen.getByTestId('map-pin');
+    act(() => {
+      pin.focus();
+      outside.focus();
+    });
+    expect(document.activeElement).toBe(outside);
+
+    fireEvent.click(outside);
+
+    expect(canvas.isConnected).toBe(true);
+    expect(pin.isConnected).toBe(false);
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it('does not take focus from a zoom button, the pin popover, or an unfocused page when markers are removed', () => {
+    const Harness = () => {
+      const [items, setItems] = useState([location({ fingerprint: 'fp-1', fileName: 'one.mp4', lat: 10, lon: 20 })]);
+      return (
+        <>
+          <button type="button" data-testid="clear-pins" onClick={() => setItems([])}>Clear</button>
+          <MapCanvas
+            locations={items}
+            initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+            focusFingerprint={null}
+            onFocusConsumed={vi.fn()}
+            onOpenPreview={vi.fn()}
+            onOpenPhoto={vi.fn()}
+          />
+        </>
+      );
+    };
+    renderThemed(<Harness />);
+    const canvas = screen.getByTestId('map-canvas');
+    expect(document.activeElement).not.toBe(canvas);
+
+    const firstPin = screen.getByTestId('map-pin');
+    const zoomIn = screen.getByTestId('map-zoom-in');
+    act(() => {
+      firstPin.focus();
+      zoomIn.focus();
+    });
+    fireEvent.click(zoomIn);
+    expect(firstPin.isConnected).toBe(false);
+    expect(document.activeElement).toBe(zoomIn);
+
+    const secondPin = screen.getByTestId('map-pin');
+    fireEvent.click(secondPin);
+    const closePopover = screen.getByTestId('map-pin-close');
+    act(() => {
+      closePopover.focus();
+    });
+    fireEvent.click(screen.getByTestId('map-zoom-out'));
+    expect(secondPin.isConnected).toBe(false);
+    expect(document.activeElement).toBe(closePopover);
+
+    const thirdPin = screen.getByTestId('map-pin');
+    act(() => {
+      thirdPin.focus();
+      thirdPin.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByTestId('clear-pins'));
+    expect(canvas.isConnected).toBe(true);
+    expect(thirdPin.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('keeps focus on a still-rendered marker when an unfocused marker is removed, and does not steal focus on remount', () => {
+    const Harness = () => {
+      const [remountKey, setRemountKey] = useState(0);
+      return (
+        <>
+          <button type="button" data-testid="remount-map" onClick={() => setRemountKey((value) => value + 1)}>Remount</button>
+          <MapCanvas
+            key={remountKey}
+            locations={[
+              location({ fingerprint: 'fp-left', fileName: 'left-edge.mp4', lat: 0, lon: -100 }),
+              location({ fingerprint: 'fp-center', fileName: 'center.mp4', lat: 0, lon: 0 }),
+            ]}
+            initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}
+            focusFingerprint={null}
+            onFocusConsumed={vi.fn()}
+            onOpenPreview={vi.fn()}
+            onOpenPhoto={vi.fn()}
+          />
+        </>
+      );
+    };
+    renderThemed(<Harness />);
+    const leftPin = screen.getByLabelText('left-edge.mp4');
+    const centerPin = screen.getByLabelText('center.mp4');
+    act(() => {
+      centerPin.focus();
+    });
+
+    for (let step = 0; step < 4; step += 1) pressActiveKey('ArrowLeft');
+    expect(leftPin.isConnected).toBe(false);
+    expect(centerPin.isConnected).toBe(true);
+    expect(document.activeElement).toBe(centerPin);
+
+    fireEvent.click(screen.getByTestId('remount-map'));
+    const remountedCanvas = screen.getByTestId('map-canvas');
+    expect(document.activeElement).not.toBe(remountedCanvas);
   });
 });
