@@ -293,11 +293,12 @@ test.describe('Map surface', () => {
 
       await tabTo(midPin, 'mid.mp4');
       const midBeforeZoom = await midPin.boundingBox();
+      if (midBeforeZoom === null) throw new Error('Expected mid.mp4 to have a visible bounding box');
       await page.keyboard.press('-');
-      await expect.poll(async () => (await midPin.boundingBox())?.x).not.toBe(midBeforeZoom?.x);
+      await expect.poll(async () => (await midPin.boundingBox())?.x).not.toBe(midBeforeZoom.x);
       await expect(midPin).toBeFocused();
       await page.keyboard.press('+');
-      await expect.poll(async () => (await midPin.boundingBox())?.x).toBe(midBeforeZoom?.x);
+      await expect.poll(async () => (await midPin.boundingBox())?.x).toBe(midBeforeZoom.x);
       await expect(midPin).toBeFocused();
 
       await tabTo(westPin, 'west.mp4');

@@ -856,7 +856,7 @@ describe('MapCanvas keyboard focus', () => {
 
   it.each([['left', 0.525, 0.55], ['right', 0.55, 0.525]])('moves focus to the map when a focused group only loses the file on its %s', (_side, lone, pair) => {
     const canvas = renderAt(2, [
-      at(lone, 0.51, 'lone.mp4'), at(pair, 0.51, 'pair-a.mp4'), at(pair, 0.511, 'pair-b.mp4'),
+      at(lone, 0.51, 'z-lone.mp4'), at(pair, 0.51, 'pair-a.mp4'), at(pair, 0.511, 'pair-b.mp4'),
     ]);
     const trio = screen.getByTestId('map-cluster');
     expect(trio.textContent).toBe('3');
@@ -866,7 +866,7 @@ describe('MapCanvas keyboard focus', () => {
 
     pressActiveKey('+');
 
-    expect(screen.getByLabelText('lone.mp4')).toBeDefined();
+    expect(screen.getByLabelText('z-lone.mp4')).toBeDefined();
     expect(screen.getByTestId('map-cluster').textContent).toBe('2');
     expect(document.activeElement).toBe(canvas);
   });
@@ -898,14 +898,14 @@ describe('MapCanvas keyboard focus', () => {
     expect(document.activeElement).toBe(canvas);
   });
 
-  it('moves focus to the map when a refresh swaps a file in the focused group, but not when it changes other pins', () => {
-    const [a, b, c, far] = [at(0.51, 0.5, 'a.mp4'), at(0.511, 0.5, 'b.mp4'), at(0.509, 0.5, 'c.mp4'), at(0.7, 0.5, 'far.mp4')];
+  it.each([0.2, 0.3, 0.7, 0.8])('moves focus to the map when a refresh swaps a file in the focused group, but not when it adds a pin at %s', (farX) => {
+    const [a, b, c, far, d] = [at(0.51, 0.5, 'a.mp4'), at(0.511, 0.5, 'b.mp4'), at(0.509, 0.5, 'c.mp4'), at(farX, 0.5, 'far.mp4'), at(0.512, 0.5, 'd.mp4')];
     const Harness = () => {
-      const [items, setItems] = useState([a, b]);
+      const [items, setItems] = useState([a, b, d]);
       return (
         <>
-          <button type="button" data-testid="add-far" onClick={() => setItems([a, b, far])}>Add</button>
-          <button type="button" data-testid="swap" onClick={() => setItems([c, b])}>Swap</button>
+          <button type="button" data-testid="add-far" onClick={() => setItems([a, b, d, far])}>Add</button>
+          <button type="button" data-testid="swap" onClick={() => setItems([a, c, d])}>Swap</button>
           <MapCanvas
             locations={items}
             initialViewport={{ width: 800, height: 600, centerX: 0.5, centerY: 0.5, scale: 2 }}

@@ -74,9 +74,9 @@ export const MapCanvas = ({
   const theme = useTheme();
   const dictionary = useDictionary();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const focusedMarkerRef = useRef<{ element: HTMLButtonElement; key: string; items: MapCluster['items'] } | null>(null);
+  const focusedMarkerRef = useRef<{ element: HTMLButtonElement; key: string; ids: ReadonlySet<string> } | null>(null);
   const handleMarkerFocus = (event: FocusEvent<HTMLButtonElement>, { key, items }: { key: string; items: MapCluster['items'] }) => {
-    focusedMarkerRef.current = { element: event.currentTarget, key, items };
+    focusedMarkerRef.current = { element: event.currentTarget, key, ids: new Set(items.map((item) => item.id)) };
   };
   const handleMarkerBlur = useCallback((event: FocusEvent<HTMLButtonElement>) => {
     if (focusedMarkerRef.current?.element === event.currentTarget) focusedMarkerRef.current = null;
@@ -134,9 +134,10 @@ export const MapCanvas = ({
     [locations],
   );
   // Grid cell ids are reused by other files after a zoom, so markers are keyed by what they hold.
+  // The order of files in a group depends on the whole catalog, hence the smallest id and not the first.
   const clusters = useMemo(() => visibleClusters(index, viewport).map((cluster) => ({
     ...cluster,
-    key: `${String(cluster.count)}:${cluster.items[0]?.id ?? cluster.id}`,
+    key: `${String(cluster.count)}:${cluster.items.reduce((least, { id }) => (id < least ? id : least), cluster.items[0]?.id ?? '')}`,
     hasApproximate: cluster.items.some((item) => item.approximate === true),
     tabIndex: cluster.x >= 0 && cluster.x <= viewport.width && cluster.y >= 0 && cluster.y <= viewport.height ? 0 : -1,
   })), [index, viewport]);
@@ -145,17 +146,17 @@ export const MapCanvas = ({
   useLayoutEffect(() => {
     const focusedMarker = focusedMarkerRef.current;
     if (focusedMarker === null) return;
-    const { element, key, items } = focusedMarker;
-    // The key only holds the first file and the count, so a resize or a data refresh can swap the others.
+    const { element, key, ids } = focusedMarker;
+    // The key only holds one file and the count, so a resize or a data refresh can swap the others.
     const rendered = element.isConnected ? clusters.find((cluster) => cluster.key === key) : undefined;
-    if (rendered?.items.every((item, position) => item.id === items[position]?.id) === true) return;
+    if (rendered?.items.every((item) => ids.has(item.id)) === true) return;
     focusedMarkerRef.current = null;
     const container = containerRef.current;
     if (container === null || !container.isConnected) return;
     if (isFocusLost(container.ownerDocument.activeElement, element, container.ownerDocument)) {
       container.focus({ preventScroll: true });
     }
-  });
+  }, [clusters]);
 
   const byFingerprint = useMemo(() => new Map(locations.map((location) => [location.fingerprint, location] as const)), [locations]);
 

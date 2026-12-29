@@ -20,7 +20,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
 - Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.
 - Scale map wheel and trackpad pinch zoom smoothly with scroll delta around the pointer instead of doubling around the center, ignore horizontal wheel events, keep pin groups steady while zooming, and keep the map in place when Tab moves between pins, skipping those outside the view.
-- Keep keyboard control on the map: a focused pin keeps focus while zooming instead of passing it to another pin, and focus moves to the map when the focused pin leaves the view or the focused group changes.
+- Keep keyboard control on the map: a focused pin keeps focus while zooming instead of passing it to another pin, and focus moves to the map when the focused pin or group leaves the view, splits, merges or gets other files.
 - Clear failed native map lists, refresh their counts, keep keyboard focus on a populated map cell, and prevent older image requests from overwriting newer cache entries.
 - Native person cards clear removed covers; image loads share matching work and isolate stalled volumes.
 - Keep the Analysis sidebar loading until the filesystem scan finishes when no cached videos exist yet, and show a failed scan as an error in both the list and the folder tree.
