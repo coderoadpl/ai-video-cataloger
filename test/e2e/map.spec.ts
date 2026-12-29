@@ -132,7 +132,7 @@ test.describe('Map surface', () => {
 
       await expect.poll(async () => {
         const canvasBox = await canvas.boundingBox();
-        const svgWidth = await canvas.locator('svg').getAttribute('width');
+        const svgWidth = await canvas.locator('> svg').getAttribute('width');
         if (canvasBox === null || svgWidth === null) return false;
         return Math.abs(Number.parseFloat(svgWidth) - canvasBox.width) < 2;
       }).toBe(true);
