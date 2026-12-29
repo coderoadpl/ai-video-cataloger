@@ -8,12 +8,12 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -23,7 +23,6 @@ import { availableParallelism, homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { setTimeout as sleepMs } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { auditCompiledSources } from './ffmpeg-source-audit.mjs';
@@ -31,7 +30,8 @@ import { computeMachoArm64ContentDigest } from './macho-digest.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SCRIPTS_DIR = path.dirname(SCRIPT_PATH);
-const REPO_ROOT = path.resolve(SCRIPTS_DIR, '..');
+const RAW_REPO_ROOT = path.resolve(SCRIPTS_DIR, '..');
+const REPO_ROOT = existsSync(RAW_REPO_ROOT) ? realpathSync(RAW_REPO_ROOT) : RAW_REPO_ROOT;
 const SOURCE_AUDIT_SCRIPT_PATH = path.join(SCRIPTS_DIR, 'ffmpeg-source-audit.mjs');
 const MACHO_DIGEST_SCRIPT_PATH = path.join(SCRIPTS_DIR, 'macho-digest.mjs');
 
@@ -186,7 +186,7 @@ export const checkRegularFile = (filePath, label, { executable = false } = {}) =
 export const checkFfmpegBinaryFile = (
   binaryPath,
   expectedTool,
-  { mode = 'unsigned', expectedSha256 = null, expectedMachoDigest = null } = {},
+  { mode = 'unsigned', expectedSha256 = null, expectedMachoDigest = null, expectedSize = null } = {},
 ) => {
   const label = `${expectedTool} (${binaryPath || 'empty path'})`;
   if (typeof binaryPath !== 'string' || binaryPath.trim().length === 0) {
@@ -204,11 +204,19 @@ export const checkFfmpegBinaryFile = (
 
   const reasons = [];
   if (mode === 'unsigned') {
+    if (expectedSize !== null && fileCheck.size !== expectedSize) {
+      reasons.push(`${label}: size mismatch (got ${String(fileCheck.size)}, expected ${String(expectedSize)})`);
+    }
     if (expectedSha256 !== null && macho.fileSha256 !== expectedSha256) {
       reasons.push(`${label}: SHA-256 digest mismatch (got ${macho.fileSha256}, expected ${expectedSha256})`);
     }
   } else if (mode === 'signed') {
     if (!macho.signed) reasons.push(`${label}: expected a signed Mach-O binary after signing`);
+    if (expectedSize !== null && expectedSize < macho.contentEnd) {
+      reasons.push(
+        `${label}: recorded size (${String(expectedSize)}) is smaller than Mach-O content (${String(macho.contentEnd)})`,
+      );
+    }
   } else {
     reasons.push(`${label}: unknown verification mode "${String(mode)}"`);
   }
@@ -277,14 +285,41 @@ const run = (command, args, options = {}) => {
   return result;
 };
 
-export const detectToolchain = () => {
-  const clangOut = run('/usr/bin/clang', ['--version'], { capture: true }).stdout;
-  const clangVersion = clangOut.split(/\r?\n/)[0]?.trim() ?? '';
-  const sdkVersion = run('/usr/bin/xcrun', ['--show-sdk-version'], { capture: true }).stdout.trim();
-  if (!clangVersion || !sdkVersion) {
-    throw new Error('Could not determine macOS clang or SDK version');
+const macosxProbeEnv = (env = process.env) => ({
+  PATH: '/usr/bin:/bin',
+  ...(env.DEVELOPER_DIR ? { DEVELOPER_DIR: env.DEVELOPER_DIR } : {}),
+});
+
+export const detectMacosSdk = (env = process.env) => {
+  const probeEnv = macosxProbeEnv(env);
+  const sdkPath = run('/usr/bin/xcrun', ['--sdk', 'macosx', '--show-sdk-path'], {
+    capture: true,
+    env: probeEnv,
+  }).stdout.trim();
+  const sdkVersion = run('/usr/bin/xcrun', ['--sdk', 'macosx', '--show-sdk-version'], {
+    capture: true,
+    env: probeEnv,
+  }).stdout.trim();
+  const clangPath = run('/usr/bin/xcrun', ['--sdk', 'macosx', '--find', 'clang'], {
+    capture: true,
+    env: probeEnv,
+  }).stdout.trim();
+  if (!sdkPath || !sdkVersion || !clangPath) {
+    throw new Error('Could not determine macOS SDK path, version, or clang via xcrun --sdk macosx');
   }
-  return { clangVersion, sdkVersion };
+  return { sdkName: 'macosx', sdkPath, sdkVersion, clangPath };
+};
+
+export const detectToolchain = (env = process.env, macosSdk = detectMacosSdk(env)) => {
+  const clangOut = run(macosSdk.clangPath, ['--version'], {
+    capture: true,
+    env: { ...macosxProbeEnv(env), SDKROOT: macosSdk.sdkPath },
+  }).stdout;
+  const clangVersion = clangOut.split(/\r?\n/)[0]?.trim() ?? '';
+  if (!clangVersion) {
+    throw new Error('Could not determine macOS clang version');
+  }
+  return { clangVersion, sdkName: macosSdk.sdkName, sdkVersion: macosSdk.sdkVersion };
 };
 
 export const computeBuildKey = ({
@@ -362,6 +397,11 @@ export const validateFfmpegManifest = (
   if (manifest.platform !== expectedRecipe.platform || manifest.arch !== expectedRecipe.arch) {
     reasons.push(`manifest: target mismatch (got ${String(manifest.platform)}-${String(manifest.arch)}, expected ${expectedRecipe.platform}-${expectedRecipe.arch})`);
   }
+  if (manifest.deploymentTarget !== expectedRecipe.deploymentTarget) {
+    reasons.push(
+      `manifest: deploymentTarget mismatch (got ${String(manifest.deploymentTarget ?? 'missing')}, expected ${expectedRecipe.deploymentTarget})`,
+    );
+  }
   if (manifest.recipeHash !== expectedRecipeHash) {
     reasons.push(`manifest: stale recipeHash (got ${String(manifest.recipeHash ?? 'missing')}, expected ${expectedRecipeHash})`);
   }
@@ -373,13 +413,15 @@ export const validateFfmpegManifest = (
   if (
     typeof manifest.toolchain?.clangVersion !== 'string' ||
     manifest.toolchain.clangVersion.trim().length === 0 ||
+    manifest.toolchain?.sdkName !== 'macosx' ||
     typeof manifest.toolchain?.sdkVersion !== 'string' ||
     manifest.toolchain.sdkVersion.trim().length === 0
   ) {
-    reasons.push('manifest: toolchain.clangVersion and toolchain.sdkVersion must be non-empty strings');
+    reasons.push('manifest: toolchain must include non-empty clangVersion, sdkVersion, and sdkName="macosx"');
   } else if (
     expectedToolchain !== null &&
     (manifest.toolchain.clangVersion !== expectedToolchain.clangVersion ||
+      manifest.toolchain.sdkName !== expectedToolchain.sdkName ||
       manifest.toolchain.sdkVersion !== expectedToolchain.sdkVersion)
   ) {
     reasons.push('manifest: toolchain does not match current host');
@@ -412,19 +454,57 @@ export const validateFfmpegManifest = (
 
   for (const component of ['ffmpeg', 'dav1d']) {
     const auditEntry = manifest.sourceAudit?.[component];
+    const countsObj = auditEntry?.countsByClass;
     if (
       auditEntry === null ||
       typeof auditEntry !== 'object' ||
-      typeof auditEntry.sourceFileCount !== 'number' ||
+      !Number.isInteger(auditEntry.sourceFileCount) ||
       auditEntry.sourceFileCount <= 0 ||
-      auditEntry.countsByClass === null ||
-      typeof auditEntry.countsByClass !== 'object'
+      !Number.isInteger(auditEntry.buildGeneratedFileCount) ||
+      auditEntry.buildGeneratedFileCount < 0 ||
+      !Number.isInteger(auditEntry.nonDepResourceCount) ||
+      auditEntry.nonDepResourceCount < 0 ||
+      countsObj === null ||
+      typeof countsObj !== 'object' ||
+      Array.isArray(countsObj)
     ) {
       reasons.push(`manifest: sourceAudit.${component} is missing or invalid`);
     } else {
-      for (const [cls, count] of Object.entries(auditEntry.countsByClass)) {
-        if (DISALLOWED_SOURCE_CLASSES.has(cls) && Number(count) > 0) {
-          reasons.push(`manifest: sourceAudit.${component} contains disallowed class "${cls}" (${String(count)})`);
+      const entries = Object.entries(countsObj);
+      if (entries.length === 0) {
+        reasons.push(`manifest: sourceAudit.${component}.countsByClass must not be empty`);
+      } else {
+        let sum = 0;
+        let countsValid = true;
+        for (const [cls, count] of entries) {
+          if (!Number.isInteger(count) || count < 0) {
+            reasons.push(`manifest: sourceAudit.${component}.countsByClass["${cls}"] must be a non-negative integer`);
+            countsValid = false;
+            continue;
+          }
+          sum += count;
+          if (DISALLOWED_SOURCE_CLASSES.has(cls) && count > 0) {
+            reasons.push(`manifest: sourceAudit.${component} contains disallowed class "${cls}" (${String(count)})`);
+          }
+        }
+        const expectedTotal =
+          auditEntry.sourceFileCount + auditEntry.buildGeneratedFileCount + auditEntry.nonDepResourceCount;
+        if (countsValid && sum !== expectedTotal) {
+          reasons.push(
+            `manifest: sourceAudit.${component}.countsByClass sum (${String(sum)}) does not equal file count total (${String(expectedTotal)})`,
+          );
+        }
+        const recordedGenerated = countsObj['build-generated'] ?? 0;
+        if (countsValid && recordedGenerated !== auditEntry.buildGeneratedFileCount) {
+          reasons.push(
+            `manifest: sourceAudit.${component} build-generated count (${String(recordedGenerated)}) does not match buildGeneratedFileCount (${String(auditEntry.buildGeneratedFileCount)})`,
+          );
+        }
+        const recordedResources = countsObj['bin2c-resource'] ?? 0;
+        if (countsValid && recordedResources !== auditEntry.nonDepResourceCount) {
+          reasons.push(
+            `manifest: sourceAudit.${component} bin2c-resource count (${String(recordedResources)}) does not match nonDepResourceCount (${String(auditEntry.nonDepResourceCount)})`,
+          );
         }
       }
     }
@@ -494,6 +574,9 @@ export const validateFfmpegManifest = (
         reasons.push(check.reason);
         continue;
       }
+      if (check.size !== entry.size) {
+        reasons.push(`${relPath}: size mismatch (got ${String(check.size)}, expected ${String(entry.size)})`);
+      }
       const actualSha = sha256FileSync(fullPath);
       if (actualSha !== entry.sha256) {
         reasons.push(`${relPath}: SHA-256 mismatch (got ${actualSha}, expected ${entry.sha256})`);
@@ -522,6 +605,7 @@ const isOutputUpToDate = (outputDir, expectedRecipeHash, expectedBuildKey, expec
       mode: 'unsigned',
       expectedSha256: entry.sha256,
       expectedMachoDigest: entry.machoContentSha256,
+      expectedSize: entry.size,
     });
     if (!binCheck.ok) return false;
   }
@@ -563,74 +647,66 @@ const downloadVerified = async (url, destination, expectedSha256) => {
   }
 };
 
-const isPidAlive = (pid) => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-};
-
-// Publish the lock file atomically via hard link after writing the PID so a crash can never leave an empty lock file.
-export const withPublishLock = async (outputDir, fn) => {
-  const lockPath = `${outputDir}.publish-lock`;
-  const tempLockPath = `${lockPath}.tmp-${String(process.pid)}-${randomBytes(6).toString('hex')}`;
+// Swap a complete staging directory into place without lock files; losing a concurrent publish race is harmless when the winner satisfies the same recipe.
+export const publishDirectory = (stagingOut, outputDir, { isWinnerAcceptable = () => false } = {}) => {
   mkdirSync(path.dirname(outputDir), { recursive: true });
-  writeFileSync(tempLockPath, `${String(process.pid)}\n`, 'utf8');
-  const deadline = Date.now() + 60_000;
-
-  try {
-    while (true) {
-      try {
-        linkSync(tempLockPath, lockPath);
-        break;
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error;
-        let ownerPid = NaN;
-        try {
-          ownerPid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
-        } catch (readError) {
-          if (readError?.code === 'ENOENT') continue;
-        }
-        if (!Number.isInteger(ownerPid) || !isPidAlive(ownerPid)) {
-          rmSync(lockPath, { force: true });
-          continue;
-        }
-        if (Date.now() > deadline) {
-          throw new Error(`Timed out waiting for publish lock ${lockPath}`);
-        }
-        await sleepMs(100);
-      }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      renameSync(stagingOut, outputDir);
+      return;
+    } catch (error) {
+      if (error?.code !== 'EEXIST' && error?.code !== 'ENOTEMPTY') throw error;
     }
-  } finally {
-    rmSync(tempLockPath, { force: true });
-  }
 
-  try {
-    return await fn();
-  } finally {
-    rmSync(lockPath, { force: true });
+    const backupDir = `${outputDir}.old-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
+    let movedOld = false;
+    try {
+      renameSync(outputDir, backupDir);
+      movedOld = true;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+
+    try {
+      renameSync(stagingOut, outputDir);
+      if (movedOld) rmSync(backupDir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {
+        if (movedOld) rmSync(backupDir, { recursive: true, force: true });
+        if (isWinnerAcceptable()) return;
+        continue;
+      }
+      if (movedOld && !existsSync(outputDir)) {
+        try {
+          renameSync(backupDir, outputDir);
+        } catch {
+          // Another publisher already populated outputDir.
+        }
+      }
+      throw error;
+    }
   }
+  throw new Error(`Could not publish ${outputDir} after repeated concurrent rename races`);
 };
 
 const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 
 // Inject prefix maps in a PATH compiler wrapper rather than ./configure flags so local paths never enter FFMPEG_CONFIGURATION.
-const writeCompilerWrapper = (binDir, prefixMaps) => {
+const writeCompilerWrapper = (binDir, clangPath, prefixMaps) => {
   const mapFlags = prefixMaps
     .map(([from, to]) => `-ffile-prefix-map=${shellQuote(`${from}=${to}`)}`)
     .join(' ');
+  const quotedClang = shellQuote(clangPath);
   const wrapperPath = path.join(binDir, 'clang');
   const script = [
     '#!/bin/sh',
     'for arg in "$@"; do',
     '  if [ "$arg" = "-c" ]; then',
-    `    exec /usr/bin/clang ${mapFlags} "$@"`,
+    `    exec ${quotedClang} ${mapFlags} "$@"`,
     '  fi',
     'done',
-    'exec /usr/bin/clang "$@"',
+    `exec ${quotedClang} "$@"`,
     '',
   ].join('\n');
   writeFileSync(wrapperPath, script, 'utf8');
@@ -900,7 +976,88 @@ const verifyConfiguredHeaders = (ffmpegBuild) => {
   }
 };
 
-const verifyBuiltBinary = (binaryPath, forbiddenSubstrings) => {
+const safeRealpath = (targetPath) => {
+  const resolved = path.resolve(targetPath);
+  return existsSync(resolved) ? realpathSync(resolved) : resolved;
+};
+
+export const resolveScratchBaseDir = (rawBaseDir) => {
+  const raw = path.resolve(rawBaseDir);
+  mkdirSync(raw, { recursive: true });
+  return { raw, canonical: realpathSync(raw) };
+};
+
+export const buildPathHygieneConfig = ({
+  rawBaseScratchDir,
+  baseScratchDir,
+  runDir,
+  dav1dSrc,
+  ffmpegSrc,
+  dav1dBuild,
+  ffmpegBuild,
+  rawRepoRoot = RAW_REPO_ROOT,
+  repoRoot = REPO_ROOT,
+  rawHomeDir = homedir(),
+  homeDir = safeRealpath(rawHomeDir),
+}) => {
+  const prefixMaps = [];
+  const seenPrefixes = new Set();
+  const addPrefixMap = (from, to) => {
+    if (typeof from !== 'string' || from.length === 0 || seenPrefixes.has(from)) return;
+    seenPrefixes.add(from);
+    prefixMaps.push([from, to]);
+  };
+
+  addPrefixMap(dav1dSrc, '/src/dav1d');
+  addPrefixMap(ffmpegSrc, '/src/ffmpeg');
+  addPrefixMap(dav1dBuild, '/build/dav1d');
+  addPrefixMap(ffmpegBuild, '/build/ffmpeg');
+  addPrefixMap(runDir, '/build');
+  addPrefixMap(baseScratchDir, '/build');
+  addPrefixMap(rawBaseScratchDir, '/build');
+  addPrefixMap(repoRoot, '/workspace');
+  addPrefixMap(rawRepoRoot, '/workspace');
+
+  const forbiddenChecks = [];
+  const seenNeedles = new Set();
+  const addForbidden = (kind, needle) => {
+    if (typeof needle !== 'string' || needle.length <= 1 || seenNeedles.has(needle)) return;
+    seenNeedles.add(needle);
+    forbiddenChecks.push({ kind, needle });
+  };
+
+  addForbidden('run directory', runDir);
+  addForbidden('scratch base directory', baseScratchDir);
+  addForbidden('scratch base directory', rawBaseScratchDir);
+  addForbidden('repository root', repoRoot);
+  addForbidden('repository root', rawRepoRoot);
+  addForbidden('home directory', homeDir);
+  addForbidden('home directory', rawHomeDir);
+  for (const candidateHome of [homeDir, rawHomeDir]) {
+    if (typeof candidateHome !== 'string' || candidateHome.length === 0) continue;
+    const parent = path.dirname(candidateHome);
+    if (parent !== '/' && parent !== '.' && parent.length > 1) {
+      addForbidden('home parent directory', `${parent}/`);
+    }
+  }
+  addForbidden('Homebrew prefix', '/opt/homebrew');
+
+  return { prefixMaps, forbiddenChecks };
+};
+
+export const findForbiddenPathMatches = (extractedStrings, forbiddenChecks) => {
+  const matchedKinds = [];
+  const seenKinds = new Set();
+  for (const { kind, needle } of forbiddenChecks) {
+    if (needle.length > 0 && extractedStrings.includes(needle) && !seenKinds.has(kind)) {
+      seenKinds.add(kind);
+      matchedKinds.push(kind);
+    }
+  }
+  return matchedKinds;
+};
+
+const verifyBuiltBinary = (binaryPath, forbiddenChecks) => {
   const macho = computeMachoArm64ContentDigest(binaryPath);
   if (!macho.ok) {
     throw new Error(`${path.basename(binaryPath)} failed Mach-O arm64 validation: ${macho.reason}`);
@@ -920,10 +1077,10 @@ const verifyBuiltBinary = (binaryPath, forbiddenSubstrings) => {
   }
 
   const extractedStrings = run('/usr/bin/strings', ['-a', binaryPath], { capture: true }).stdout;
-  const leaked = forbiddenSubstrings.filter((needle) => needle.length > 0 && extractedStrings.includes(needle));
-  if (leaked.length > 0) {
+  const leakedKinds = findForbiddenPathMatches(extractedStrings, forbiddenChecks);
+  if (leakedKinds.length > 0) {
     throw new Error(
-      `${path.basename(binaryPath)} contains forbidden local path strings (${String(leaked.length)} match(es))`,
+      `${path.basename(binaryPath)} contains forbidden local path strings (${String(leakedKinds.length)} match(es): ${leakedKinds.join(', ')})`,
     );
   }
 
@@ -953,7 +1110,8 @@ export const buildFfmpeg = async ({
   }
 
   const recipeFiles = getRecipeFileDigests();
-  const toolchain = detectToolchain();
+  const macosSdk = detectMacosSdk();
+  const toolchain = detectToolchain(process.env, macosSdk);
   const expectedRecipeHash = computeRecipeHash(FFMPEG_BUILD_RECIPE, recipeFiles);
   const expectedBuildKey = computeBuildKey({ recipe: FFMPEG_BUILD_RECIPE, recipeFiles, toolchain });
 
@@ -965,7 +1123,7 @@ export const buildFfmpeg = async ({
   }
 
   const startedAt = Date.now();
-  const baseScratchDir = path.resolve(
+  const { raw: rawBaseScratchDir, canonical: baseScratchDir } = resolveScratchBaseDir(
     process.env.AVC_FFMPEG_BUILD_DIR || path.join(tmpdir(), 'avc-ffmpeg-build'),
   );
   const downloadsDir = path.join(baseScratchDir, 'downloads');
@@ -1009,15 +1167,16 @@ export const buildFfmpeg = async ({
 
     removeGplFilesAndPatch(ffmpegSrc);
 
-    const clangWrapper = writeCompilerWrapper(binDir, [
-      [dav1dSrc, '/src/dav1d'],
-      [ffmpegSrc, '/src/ffmpeg'],
-      [dav1dBuild, '/build/dav1d'],
-      [ffmpegBuild, '/build/ffmpeg'],
-      [runDir, '/build'],
-      [baseScratchDir, '/build'],
-      [REPO_ROOT, '/workspace'],
-    ]);
+    const { prefixMaps, forbiddenChecks } = buildPathHygieneConfig({
+      rawBaseScratchDir,
+      baseScratchDir,
+      runDir,
+      dav1dSrc,
+      ffmpegSrc,
+      dav1dBuild,
+      ffmpegBuild,
+    });
+    const clangWrapper = writeCompilerWrapper(binDir, macosSdk.clangPath, prefixMaps);
     writePkgConfigShim(binDir);
 
     const sanitizedPath = `${venvBin}:${binDir}:/usr/bin:/bin`;
@@ -1027,8 +1186,8 @@ export const buildFfmpeg = async ({
       TMPDIR: path.join(runDir, 'tmp'),
       TERM: 'dumb',
       MACOSX_DEPLOYMENT_TARGET: FFMPEG_BUILD_RECIPE.deploymentTarget,
+      SDKROOT: macosSdk.sdkPath,
       ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
-      ...(process.env.SDKROOT ? { SDKROOT: process.env.SDKROOT } : {}),
     };
     mkdirSync(baseEnv.TMPDIR, { recursive: true });
 
@@ -1077,6 +1236,8 @@ export const buildFfmpeg = async ({
       dav1dStageDir,
       dav1dVersion: FFMPEG_BUILD_RECIPE.dav1d.version,
       ninjaBin,
+      sdkPath: macosSdk.sdkPath,
+      clangPath: macosSdk.clangPath,
     });
 
     const builtFfmpeg = path.join(ffmpegStageDir, 'usr', 'local', 'bin', 'ffmpeg');
@@ -1085,17 +1246,9 @@ export const buildFfmpeg = async ({
       throw new Error('FFmpeg build finished without producing executable ffmpeg and ffprobe binaries');
     }
 
-    const forbiddenNeedles = [
-      runDir,
-      baseScratchDir,
-      REPO_ROOT,
-      homedir(),
-      '/opt/homebrew',
-      `${path.dirname(homedir())}/`,
-    ];
     console.log('build-ffmpeg: verifying linkage, path hygiene, Mach-O digest, and licence output');
-    verifyBuiltBinary(builtFfmpeg, forbiddenNeedles);
-    verifyBuiltBinary(builtFfprobe, forbiddenNeedles);
+    verifyBuiltBinary(builtFfmpeg, forbiddenChecks);
+    verifyBuiltBinary(builtFfprobe, forbiddenChecks);
 
     mkdirSync(path.join(stagingOut, 'licenses'), { recursive: true });
 
@@ -1180,20 +1333,9 @@ export const buildFfmpeg = async ({
     };
     writeFileSync(path.join(stagingOut, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
-    await withPublishLock(outputDir, async () => {
-      const backupDir = `${outputDir}.old-${String(process.pid)}-${randomBytes(4).toString('hex')}`;
-      if (existsSync(outputDir)) {
-        renameSync(outputDir, backupDir);
-      }
-      try {
-        renameSync(stagingOut, outputDir);
-      } catch (error) {
-        if (existsSync(backupDir) && !existsSync(outputDir)) {
-          renameSync(backupDir, outputDir);
-        }
-        throw error;
-      }
-      rmSync(backupDir, { recursive: true, force: true });
+    publishDirectory(stagingOut, outputDir, {
+      isWinnerAcceptable: () =>
+        isOutputUpToDate(outputDir, expectedRecipeHash, expectedBuildKey, recipeFiles, toolchain),
     });
 
     const elapsedS = ((Date.now() - startedAt) / 1000).toFixed(1);
