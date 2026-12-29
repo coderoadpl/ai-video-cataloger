@@ -36,6 +36,7 @@ import { useAnalysisNavigation } from './features/shell/use-analysis-navigation.
 import { useModePreference } from './features/shell/use-mode-preference.js';
 import { SettingsModal } from './features/settings/SettingsModal.js';
 import { AppLayout } from './AppLayout.js';
+import { parentDir } from './lib/media-url.js';
 import { useShell } from './features/shell/use-shell.js';
 import { useAnalysisDisabledReason } from './features/readiness/use-disabled-reason.js';
 
@@ -64,7 +65,7 @@ export const AppLayoutWorkspace = () => {
     isCheckingFolder: shell.isCheckingFolder,
   });
   const workspace = useCatalogWorkspace(shell.currentFolder);
-  const { catalog, tree, videoRegistry, selected, selectKey, followRenamedSelection, setScope,
+  const { catalog, tree, videoRegistry, selected, revealKey, listsFolderOf, followRenamedSelection, setScope,
     subfolderVideoCount, treeScopeAvailable, effectiveScope, showTree, treePendingCount, treeCanAnalyze } = workspace;
   useFolderWatch(shell.currentFolder, {
     photosActive: photosAnalysisActive,
@@ -95,10 +96,14 @@ export const AppLayoutWorkspace = () => {
   const scopedPendingCount = effectiveScope === 'tree' ? treePendingCount : processing.pendingCount;
 
   const { openInAnalysis, openPhotoInAnalysis } = useAnalysisNavigation({
-    currentFolder: shell.currentFolder, selectRecentFolder: shell.selectRecentFolder, selectKey,
+    currentFolder: shell.currentFolder, selectRecentFolder: shell.selectRecentFolder, revealKey,
     photosSelectFingerprint: photosAnalysis.selectFingerprint,
     setMode, mode, setAnalysisMedia, folderAcceptedToken: shell.folderAcceptedToken,
   });
+  const openOriginal = useCallback((path: string) => {
+    if (listsFolderOf(path)) revealKey(path);
+    else openInAnalysis(parentDir(path), path);
+  }, [listsFolderOf, openInAnalysis, revealKey]);
   const onOpenMapPreview = useCallback((location: CatalogLocation) => {
     const media = previewFromLocation(location);
     if (media !== null) setPreview(media);
@@ -184,9 +189,9 @@ export const AppLayoutWorkspace = () => {
       analyzing={analyzing}
       loading={shell.currentFolder !== null && selected === null && (catalog.isLoading || tree.isLoading)}
       folderOpen={shell.currentFolder !== null}
-      hasVideos={shell.currentFolder !== null && catalog.videos.length > 0}
+      hasVideos={shell.currentFolder !== null && (catalog.videos.length > 0 || catalog.isError)}
       onAnalyze={processing.analyze}
-      onNavigateToCanonical={catalog.selectKey}
+      onNavigateToCanonical={openOriginal}
       disabledReason={disabledReason}
       onTagSearch={(tag) => {
         setLibrarySeed({ kind: 'tag', tag });

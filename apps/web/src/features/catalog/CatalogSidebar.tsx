@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Box, Typography } from '@mui/material';
 
 import { type AnalysisMedia, AnalysisMediaToggle } from '../../components/ui/AnalysisMediaToggle.js';
@@ -53,6 +53,8 @@ export const CatalogSidebar = ({
   onAnalysisMediaChange = () => undefined,
 }: CatalogSidebarProps) => {
   const dictionary = useDictionary();
+  const { isLoading, isError, error } = catalog;
+  const rootLoad = useMemo(() => ({ isLoading, isError, error }), [isLoading, isError, error]);
 
   const header = (
     <>
@@ -130,6 +132,8 @@ export const CatalogSidebar = ({
             <VideoList
               videos={catalog.videos}
               selectedKey={catalog.selectedKey}
+              revealRequest={catalog.revealRequest}
+              onRevealSettled={catalog.settleReveal}
               analyzingPath={analyzingPath}
               isLoading={catalog.isLoading}
               isError={catalog.isError}
@@ -147,7 +151,10 @@ export const CatalogSidebar = ({
               <CatalogTree
                 root={treeRoot}
                 rootVideos={catalog.videos}
+                rootLoad={rootLoad}
                 selectedKey={catalog.selectedKey}
+                revealRequest={catalog.revealRequest}
+                onRevealSettled={catalog.settleReveal}
                 analyzingPath={analyzingPath}
                 thumbnailFailedPaths={catalog.thumbnailFailedPaths}
                 onSelect={catalog.select}

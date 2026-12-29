@@ -1,6 +1,6 @@
 import { buildCatalogTree, type CatalogTreeData, type CatalogTreeNode } from './catalog-tree-model.js';
 
-export { buildCatalogTree, flattenTreeVideos } from './catalog-tree-model.js';
+export { buildCatalogTree, flattenTreeVideos, folderTrail } from './catalog-tree-model.js';
 export type { CatalogTreeData, CatalogTreeNode } from './catalog-tree-model.js';
 export { buildTreeRows, countsFromVideos, folderNeedsFetch } from './catalog-tree-rows.js';
 export type {

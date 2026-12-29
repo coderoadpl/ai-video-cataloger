@@ -157,6 +157,105 @@ describe('catalog', () => {
     expect(screen.getByText(FOLDER)).toBeDefined();
   });
 
+  it('stays in the loading state when the cached scan is empty while the filesystem scan is still running', async () => {
+    let releaseScan: (() => void) | undefined;
+    const scanPending = new Promise<void>((resolve) => {
+      releaseScan = resolve;
+    });
+    server.use(
+      http.get('/api/scan', async ({ request }) => {
+        const cached = new URL(request.url).searchParams.get('cached') === 'true';
+        if (cached) return HttpResponse.json({ ok: true, data: makeScan([]) });
+        await scanPending;
+        return HttpResponse.json({
+          ok: true,
+          data: makeScan([makeVideo({ path: '/videos/from-disk.mp4' })]),
+        });
+      }),
+    );
+
+    const { queryClient } = renderThemed(<Harness folder={FOLDER} />);
+
+    const cachedKey = actions.scan({ folder: FOLDER, cached: true }).queryKey;
+    await waitFor(() => expect(queryClient.getQueryState(cachedKey)?.status).toBe('success'));
+    expect(screen.getByText('Scanning folder…')).toBeDefined();
+    expect(screen.queryByText('No videos found')).toBeNull();
+
+    releaseScan?.();
+    expect(await screen.findByText('from-disk.mp4')).toBeDefined();
+    expect(screen.queryByText('Scanning folder…')).toBeNull();
+  });
+
+  it('shows the empty state only after the filesystem scan finishes for an actually empty folder', async () => {
+    let releaseScan: (() => void) | undefined;
+    const scanPending = new Promise<void>((resolve) => {
+      releaseScan = resolve;
+    });
+    server.use(
+      http.get('/api/scan', async ({ request }) => {
+        const cached = new URL(request.url).searchParams.get('cached') === 'true';
+        if (cached) return HttpResponse.json({ ok: true, data: makeScan([]) });
+        await scanPending;
+        return HttpResponse.json({ ok: true, data: makeScan([]) });
+      }),
+    );
+
+    const { queryClient } = renderThemed(<Harness folder={FOLDER} />);
+
+    const cachedKey = actions.scan({ folder: FOLDER, cached: true }).queryKey;
+    await waitFor(() => expect(queryClient.getQueryState(cachedKey)?.status).toBe('success'));
+    expect(screen.getByText('Scanning folder…')).toBeDefined();
+    expect(screen.queryByText('No videos found')).toBeNull();
+
+    releaseScan?.();
+    expect(await screen.findByText('No videos found')).toBeDefined();
+  });
+
+  it('shows the scan error instead of an empty state when the cached scan is empty and the filesystem scan fails', async () => {
+    server.use(
+      http.get('/api/scan', ({ request }) => {
+        const cached = new URL(request.url).searchParams.get('cached') === 'true';
+        if (cached) return HttpResponse.json({ ok: true, data: makeScan([]) });
+        return HttpResponse.json(
+          { ok: false, error: { code: 'read_error', message: 'Disk offline' } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    renderThemed(<Harness folder={FOLDER} />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Disk offline');
+    expect(screen.queryByText('No videos found')).toBeNull();
+  });
+
+  it('keeps cached rows visible when the filesystem scan fails', async () => {
+    server.use(
+      http.get('/api/scan', ({ request }) => {
+        const cached = new URL(request.url).searchParams.get('cached') === 'true';
+        if (cached) {
+          return HttpResponse.json({
+            ok: true,
+            data: makeScan([makeVideo({ path: '/videos/cached-ok.mp4' })]),
+          });
+        }
+        return HttpResponse.json(
+          { ok: false, error: { code: 'read_error', message: 'Disk offline' } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    const { queryClient } = renderThemed(<Harness folder={FOLDER} />);
+
+    expect(await screen.findByText('cached-ok.mp4')).toBeDefined();
+    const scanKey = actions.scan({ folder: FOLDER, cached: false }).queryKey;
+    await waitFor(() => expect(queryClient.getQueryState(scanKey)?.status).toBe('error'));
+    expect(screen.getByText('cached-ok.mp4')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('shows the loading state, then the empty state for a folder with no videos', async () => {
     server.use(scanOk(makeScan([])));
 

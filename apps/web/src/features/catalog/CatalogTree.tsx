@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Alert, Box, Button, CircularProgress, List, ListItemButton, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 
@@ -12,8 +12,10 @@ import { actions, bridge } from '../../api.js';
 import { type Dictionary } from '../../i18n/dictionary.js';
 import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatAnalyzerError } from '../../lib/analyzer-error-message.js';
+import { parentDir } from '../../lib/media-url.js';
 import {
   buildTreeRows,
+  folderTrail,
   folderNeedsFetch,
   keyOf,
   type CatalogTreeNode,
@@ -28,12 +30,15 @@ import {
 import { DuplicateBadge } from '../../components/ui/DuplicateBadge.js';
 import { thumbnailLoading } from './VideoList.js';
 import { useThumbnailGeneration } from './use-thumbnail-generation.js';
-import { useWindowedList } from '../../components/ui/use-windowed-list.js';
+import { type ListRevealRequest, useWindowedListReveal } from '../../components/ui/use-list-reveal.js';
 
 interface CatalogTreeProps {
   root: CatalogTreeNode;
   rootVideos: readonly CatalogVideo[];
   selectedKey: string | null;
+  rootLoad?: Omit<LoadedFolder, 'videos'> | undefined;
+  revealRequest?: ListRevealRequest | null | undefined;
+  onRevealSettled?: ((token: number) => void) | undefined;
   analyzingPath: string | null;
   thumbnailFailedPaths?: ReadonlySet<string>;
   onSelect: (video: CatalogVideo) => void;
@@ -228,14 +233,14 @@ const FolderFetcher = ({
   return null;
 };
 
-export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thumbnailFailedPaths = EMPTY_FAILED, onSelect, registerVideos }: CatalogTreeProps) => {
+export const CatalogTree = ({ root, rootVideos, rootLoad, selectedKey, revealRequest = null, onRevealSettled, analyzingPath, thumbnailFailedPaths = EMPTY_FAILED, onSelect, registerVideos }: CatalogTreeProps) => {
   const dictionary = useDictionary();
   const revealMenu = useRevealContextMenu();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(['']));
   const [loaded, setLoaded] = useState<ReadonlyMap<string, LoadedFolder>>(() => new Map());
 
   const isExpanded = useCallback((relativePath: string) => expanded.has(relativePath), [expanded]);
-  const onToggle = useCallback((relativePath: string) => {
+  const toggleFolder = useCallback((relativePath: string) => {
     setExpanded((current) => {
       const next = new Set(current);
       if (next.has(relativePath)) next.delete(relativePath);
@@ -260,6 +265,19 @@ export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thum
       return next;
     });
   }, []);
+
+  const expandedForTokenRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (revealRequest === null || expandedForTokenRef.current === revealRequest.token) return;
+    const trail = folderTrail(root, parentDir(revealRequest.key));
+    if (trail === null) return;
+    expandedForTokenRef.current = revealRequest.token;
+    setExpanded((current) =>
+      trail.every((node) => current.has(node.relativePath))
+        ? current
+        : new Set([...current, ...trail.map((node) => node.relativePath)]),
+    );
+  }, [revealRequest, root]);
 
   const loadedFolder = useCallback((relativePath: string) => loaded.get(relativePath), [loaded]);
 
@@ -288,11 +306,24 @@ export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thum
   }, [fetchTargets, loaded]);
 
   const rows = useMemo(
-    () => buildTreeRows({ root, rootVideos, isExpanded, loadedFolder }),
-    [root, rootVideos, isExpanded, loadedFolder],
+    () => buildTreeRows({ root, rootVideos, rootLoad, isExpanded, loadedFolder }),
+    [root, rootVideos, rootLoad, isExpanded, loadedFolder],
   );
   const rowHeights = useMemo(() => rows.map(rowHeightOf), [rows]);
-  const { range, onScroll, containerRef } = useWindowedList(rowHeights);
+  const findRowIndex = useCallback(
+    (key: string) => rows.findIndex((row) => row.kind === 'video' && keyOf(row.video) === key),
+    [rows],
+  );
+  const { range, containerProps, releaseRevealed } = useWindowedListReveal({
+    rowHeights,
+    revealRequest,
+    findRowIndex,
+    onRevealSettled,
+  });
+  const onToggle = useCallback((relativePath: string) => {
+    releaseRevealed();
+    toggleFolder(relativePath);
+  }, [releaseRevealed, toggleFolder]);
 
   // The ffmpeg thumbnail queue drains every foreground request before any background one, so an
   // off-screen folder's burst would otherwise starve a visible row for minutes.
@@ -360,8 +391,7 @@ export const CatalogTree = ({ root, rootVideos, selectedKey, analyzingPath, thum
       <List
         dense
         disablePadding
-        ref={containerRef}
-        onScroll={onScroll}
+        {...containerProps}
         role="tree"
         aria-label={dictionary.batchToolbar.wholeTree}
         data-testid="catalog-tree-scroll"

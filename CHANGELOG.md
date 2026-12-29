@@ -21,6 +21,10 @@ release history jumps from `0.5.10` to `0.5.12`.
 - Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.
 - Clear failed native map lists, refresh their counts, keep keyboard focus on a populated map cell, and prevent older image requests from overwriting newer cache entries.
 - Native person cards clear removed covers; image loads share matching work and isolate stalled volumes.
+- Keep the Analysis sidebar loading until the filesystem scan finishes when no cached videos exist yet, and show a failed scan as an error in both the list and the folder tree.
+- Scroll the Analysis list or folder tree to the video opened from another view, expand the folder that holds it, and leave the list alone once the user scrolls.
+- Keep the opened video selected when it is not listed yet, instead of jumping back to the previously selected one.
+- "Go to original" opens the original's folder when it is outside the current one.
 
 ## [0.6.53] - 2026-12-26
 

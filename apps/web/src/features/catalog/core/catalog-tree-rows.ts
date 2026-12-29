@@ -54,6 +54,7 @@ export interface LoadedFolder {
 export interface BuildTreeRowsInput {
   root: CatalogTreeNode;
   rootVideos: readonly CatalogVideo[];
+  rootLoad?: Omit<LoadedFolder, 'videos'> | undefined;
   isExpanded: (relativePath: string) => boolean;
   loadedFolder: (relativePath: string) => LoadedFolder | undefined;
 }
@@ -87,18 +88,19 @@ const countsForFolder = (node: CatalogTreeNode, ownVideos: readonly CatalogVideo
   return { known: false, pending: 0, done: 0, duplicates: 0, videoCount: directVideoCountOf(node) };
 };
 
-export const buildTreeRows = ({ root, rootVideos, isExpanded, loadedFolder }: BuildTreeRowsInput): TreeRow[] => {
+export const buildTreeRows = ({ root, rootVideos, rootLoad, isExpanded, loadedFolder }: BuildTreeRowsInput): TreeRow[] => {
   const rows: TreeRow[] = [];
 
   const walk = (node: CatalogTreeNode, ancestorContinues: readonly boolean[], isLast: boolean): void => {
     const isRoot = node.relativePath === '';
     const expanded = isRoot ? isExpanded('') : isExpanded(node.relativePath);
-    const loaded = isRoot ? undefined : loadedFolder(node.relativePath);
+    const loaded = isRoot ? rootLoad : loadedFolder(node.relativePath);
+    const rootUnlisted = isRoot && rootVideos.length === 0 && (rootLoad?.isLoading === true || rootLoad?.isError === true);
     const ownVideos = isRoot
-      ? rootVideos
+      ? rootUnlisted ? undefined : rootVideos
       : node.videos.length > 0
         ? node.videos
-        : loaded?.videos;
+        : loadedFolder(node.relativePath)?.videos;
 
     rows.push({
       kind: 'folder',
@@ -120,7 +122,7 @@ export const buildTreeRows = ({ root, rootVideos, isExpanded, loadedFolder }: Bu
     const childDepth = node.depth + 1;
     const hasChildFolders = node.children.length > 0;
 
-    if (ownVideos === undefined && folderNeedsFetch(node)) {
+    if (rootUnlisted || (ownVideos === undefined && folderNeedsFetch(node))) {
       rows.push({
         kind: 'status',
         key: `status:${node.relativePath}`,

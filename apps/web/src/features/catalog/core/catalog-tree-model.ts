@@ -121,3 +121,16 @@ export const buildCatalogTree = (data: CatalogTreeData): CatalogTreeNode => {
 
   return finalize(root);
 };
+
+const isInsideFolder = (folder: string, path: string): boolean =>
+  path.startsWith(folder.endsWith('/') ? folder : `${folder}/`);
+
+export const folderTrail = (root: CatalogTreeNode, folderPath: string): readonly CatalogTreeNode[] | null => {
+  if (root.path === folderPath) return [root];
+  if (!isInsideFolder(root.path, folderPath)) return null;
+  for (const child of root.children) {
+    const trail = folderTrail(child, folderPath);
+    if (trail !== null) return [root, ...trail];
+  }
+  return null;
+};

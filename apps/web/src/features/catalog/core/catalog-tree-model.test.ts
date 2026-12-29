@@ -4,7 +4,7 @@ import type { z } from 'zod';
 
 import type { scanVideoSchema } from '@core/contract/index.js';
 
-import { buildCatalogTree, flattenTreeVideos, type CatalogTreeData } from './catalog-tree-model.js';
+import { buildCatalogTree, flattenTreeVideos, folderTrail, type CatalogTreeData } from './catalog-tree-model.js';
 
 type ScanVideo = z.output<typeof scanVideoSchema>;
 
@@ -79,5 +79,20 @@ describe('buildCatalogTree', () => {
       '/drive/top.mp4',
       '/drive/sub/inner.mp4',
     ]);
+  });
+});
+
+describe('folderTrail', () => {
+  const root = buildCatalogTree(data);
+
+  it('lists every folder from the root down to a nested one', () => {
+    expect(folderTrail(root, '/drive/a/b')?.map((node) => node.relativePath)).toEqual(['', 'a', 'a/b']);
+    expect(folderTrail(root, '/drive')?.map((node) => node.relativePath)).toEqual(['']);
+  });
+
+  it('returns null for folders outside the tree, including ones sharing a name prefix', () => {
+    expect(folderTrail(root, '/drive-2')).toBeNull();
+    expect(folderTrail(root, '/drive/a/bc')).toBeNull();
+    expect(folderTrail(root, '/other')).toBeNull();
   });
 });

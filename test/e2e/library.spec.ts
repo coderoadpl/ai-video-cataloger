@@ -225,6 +225,79 @@ const seedUnavailableVideo = async (workdir: string): Promise<{
   return { availableFingerprint, unavailableFingerprint };
 };
 
+const seedLongVideoFolder = async (workdir: string): Promise<{ lateName: string; middleName: string }> => {
+  const folderPath = join(workdir, 'long-folder');
+  const folderId = '90909090-9090-4090-8090-909090909090';
+  const timestamp = '2026-08-16T12:00:00.000Z';
+  const names = Array.from({ length: 60 }, (_, index) => `clip-${String(index).padStart(2, '0')}.mp4`);
+  const lateName = 'clip-55.mp4';
+  const middleName = 'clip-25.mp4';
+  mkdirSync(folderPath, { recursive: true });
+  names.forEach((name, index) => writeFileSync(join(folderPath, name), Buffer.from([index])));
+
+  const globalCatalog = new SqliteGlobalCatalogStore({ homeDirectory: isolatedHome(workdir) });
+  try {
+    expectResult(await globalCatalog.upsertFolder({
+      folderId,
+      currentPath: folderPath,
+      displayName: 'Long Folder',
+      firstSeenAt: timestamp,
+      lastSeenAt: timestamp,
+    }));
+    for (const fileName of [lateName, middleName]) {
+      expectResult(await globalCatalog.upsertFile({
+        fingerprint: fileName,
+        folderId,
+        fileName,
+        size: 1,
+        durationS: null,
+        width: null,
+        height: null,
+        gpsLat: null,
+        gpsLon: null,
+        processedAt: timestamp,
+        analyzer: 'harness',
+        model: 'claude-code',
+        missingAt: null,
+        capturedAt: timestamp,
+        capturedAtSource: 'container',
+        gpsSource: null,
+        gpsAccuracyM: null,
+        gpsIntervalKind: null,
+        gpsResolvedAt: null,
+        place: null,
+      }));
+      expectResult(await globalCatalog.upsertAnalysis({
+        fingerprint: fileName,
+        finalName: null,
+        description: `A clip named ${fileName}.`,
+        transcript: null,
+        language: 'en',
+        tags: [],
+      }));
+    }
+  } finally {
+    expectResult(await globalCatalog.dispose());
+  }
+
+  return { lateName, middleName };
+};
+
+const openInAnalysisFromCollection = async (page: Page, fileName: string): Promise<void> => {
+  await page.getByTestId('mode-library').click();
+  await page.getByTestId('subnav-collection').click();
+  const tile = page.locator(`[data-testid="library-tile"][data-fingerprint="${fileName}"]`);
+  await expect(tile).toBeVisible({ timeout: 20_000 });
+  await tile.click();
+  await page.getByTestId('library-media-viewer-open-analysis').click();
+};
+
+const expectRowSelectedInView = async (page: Page, fileName: string): Promise<void> => {
+  const row = page.locator(`[data-testid="video-item"][data-video-filename="${fileName}"]`);
+  await expect(row).toBeInViewport({ ratio: 1, timeout: 60_000 });
+  await expect(row).toHaveClass(/Mui-selected/);
+};
+
 async function launch(workdir: string): Promise<Session> {
   const userDataDir = mkdtempSync(join(tmpdir(), 'avc-library-userdata-'));
   mkdirSync(userDataDir, { recursive: true });
@@ -429,6 +502,30 @@ test.describe('Library: same-session visibility, search, and subtitled preview',
 
       await session.page.getByTestId('library-media-viewer-close').click();
       await expect(viewer).toHaveCount(0, { timeout: 15_000 });
+    } finally {
+      await session.app.close().catch(() => undefined);
+      await removeTempDir(workdir);
+    }
+  });
+
+  test('Open in Analysis scrolls a long list to the chosen video, also after another one was selected', async () => {
+    const workdir = makeEmptyWorkdir('library-open-in-analysis');
+    const { lateName, middleName } = await seedLongVideoFolder(workdir);
+    const session = await launch(workdir);
+    try {
+      await openInAnalysisFromCollection(session.page, lateName);
+      await expectRowSelectedInView(session.page, lateName);
+
+      await openInAnalysisFromCollection(session.page, middleName);
+      await expectRowSelectedInView(session.page, middleName);
+
+      const rows = session.page.getByTestId('video-item');
+      await rows.first().hover();
+      await session.page.mouse.wheel(0, -20_000);
+      await expect(session.page.locator('[data-testid="video-item"][data-video-filename="clip-00.mp4"]')).toBeInViewport();
+
+      await openInAnalysisFromCollection(session.page, middleName);
+      await expectRowSelectedInView(session.page, middleName);
     } finally {
       await session.app.close().catch(() => undefined);
       await removeTempDir(workdir);

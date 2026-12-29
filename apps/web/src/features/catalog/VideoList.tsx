@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useMemo, type MouseEvent, type ReactNode } from 'react';
 import { Box, Button, CircularProgress, List, ListItemButton, Typography } from '@mui/material';
 
 import { ApiError } from '@core/client/index.js';
@@ -12,7 +12,7 @@ import { useDictionary } from '../../i18n/use-dictionary.js';
 import { formatAnalyzerError } from '../../lib/analyzer-error-message.js';
 import { DuplicateBadge } from '../../components/ui/DuplicateBadge.js';
 import { type CatalogVideo, keyOf } from './core/index.js';
-import { useWindowedList } from '../../components/ui/use-windowed-list.js';
+import { type ListRevealRequest, useWindowedListReveal } from '../../components/ui/use-list-reveal.js';
 
 const EMPTY_FAILED: ReadonlySet<string> = new Set();
 const VIDEO_ROW_HEIGHT = 96;
@@ -28,6 +28,8 @@ const rowHeightOf = (video: CatalogVideo): number =>
 interface VideoListProps {
   videos: readonly CatalogVideo[];
   selectedKey: string | null;
+  revealRequest?: ListRevealRequest | null | undefined;
+  onRevealSettled?: ((token: number) => void) | undefined;
   analyzingPath: string | null;
   isLoading: boolean;
   isError: boolean;
@@ -139,6 +141,8 @@ const VideoRow = ({
 export const VideoList = ({
   videos,
   selectedKey,
+  revealRequest = null,
+  onRevealSettled,
   analyzingPath,
   isLoading,
   isError,
@@ -152,7 +156,16 @@ export const VideoList = ({
   const dictionary = useDictionary();
   const revealMenu = useRevealContextMenu();
   const rowHeights = useMemo(() => videos.map(rowHeightOf), [videos]);
-  const { range, onScroll, containerRef } = useWindowedList(rowHeights);
+  const findRowIndex = useCallback(
+    (key: string) => videos.findIndex((video) => keyOf(video) === key),
+    [videos],
+  );
+  const { range, containerProps } = useWindowedListReveal({
+    rowHeights,
+    revealRequest,
+    findRowIndex,
+    onRevealSettled,
+  });
 
   if (isLoading) {
     return (
@@ -201,8 +214,7 @@ export const VideoList = ({
     <List
       dense
       disablePadding
-      ref={containerRef}
-      onScroll={onScroll}
+      {...containerProps}
       sx={{
         p: 1,
         height: maxHeight === undefined ? '100%' : maxHeight,
