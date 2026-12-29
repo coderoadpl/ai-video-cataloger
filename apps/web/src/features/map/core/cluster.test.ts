@@ -100,26 +100,35 @@ describe('visibleClusters', () => {
     expect(new Set(allIds).size).toBe(110);
   });
 
-  it('regroups pins at most once per doubling and only splits them during a smooth zoom in', () => {
-    const items: LocatedItem[] = Array.from({ length: 40 }, (_, index) => ({
-      id: `item-${String(index)}`,
-      lon: 10 + (index % 8) * 0.03,
-      lat: 48 + Math.floor(index / 8) * 0.02,
-    }));
-    const index = buildSpatialIndex(items);
-    const center = project({ lon: 10.1, lat: 48.04 });
-    const groupsAt = (scale: number): string[] =>
-      visibleClusters(index, { width: 800, height: 600, scale, centerX: center.x, centerY: center.y })
-        .map((cluster) => cluster.items.map((item) => item.id).sort().join(','))
-        .sort();
+  it.each([
+    { name: 'a spread of pins', width: 800, height: 600, from: 200, to: 800, center: { lon: 10.1, lat: 48.04 },
+      items: Array.from({ length: 40 }, (_, index): LocatedItem => ({
+        id: `item-${String(index)}`, lon: 10 + (index % 8) * 0.03, lat: 48 + Math.floor(index / 8) * 0.02,
+      })) },
+    { name: 'a pin exactly on a grid line', width: 1000, height: 700, from: 3, to: 4.5, center: { lon: 0, lat: 0 },
+      items: [-0.001, 0, 0.001].map((lon): LocatedItem => ({ id: `item-${String(lon)}`, lon, lat: 0 })) },
+    { name: 'a grid line across a regrouping step', width: 1000, height: 560, from: 5.6, to: 5.7, center: { lon: 0, lat: 0 },
+      items: [-9.1, -0.001, 0, 0.001, 8.9].map((lon): LocatedItem => ({ id: `item-${String(lon)}`, lon, lat: 0 })) },
+  ])('regroups at most once per doubling and only splits groups during a smooth zoom in: $name', (scene) => {
+    const index = buildSpatialIndex(scene.items);
+    const center = project(scene.center);
+    const steps = Array.from({ length: 101 }, (_, step) =>
+      visibleClusters(index, {
+        width: scene.width, height: scene.height, scale: scene.from * (scene.to / scene.from) ** (step / 100),
+        centerX: center.x, centerY: center.y,
+      }).map((cluster) => cluster.items.map((item) => item.id).sort()));
 
-    const steps = Array.from({ length: 101 }, (_, step) => groupsAt(200 * 4 ** (step / 100)));
-    const changes = steps.filter((groups, step) => step > 0 && groups.join('|') !== steps[step - 1]?.join('|'));
-
-    expect(changes.length).toBeGreaterThan(0);
-    expect(changes.length).toBeLessThanOrEqual(2);
-    const counts = steps.map((groups) => groups.length);
-    expect(counts).toEqual([...counts].sort((left, right) => left - right));
+    let changes = 0;
+    steps.forEach((groups, step) => {
+      expect(groups.flat()).toHaveLength(scene.items.length);
+      const previous = steps[step - 1];
+      if (previous === undefined) return;
+      for (const group of groups) {
+        expect(previous.some((parent) => group.every((id) => parent.includes(id)))).toBe(true);
+      }
+      if (groups.length !== previous.length) changes += 1;
+    });
+    expect(changes).toBeLessThanOrEqual(Math.ceil(Math.log2(scene.to / scene.from)));
   });
 
   it('keeps grid cells between 39 and 80 pixels wide at every scale', () => {
@@ -197,5 +206,50 @@ describe('visibleClusters', () => {
     }
 
     expect(seenAgain).toBeGreaterThan(0);
+  });
+
+  it('keeps a pin in view when most of its group lies beyond the edge', () => {
+    const scale = 1.414;
+    const world = 600 * scale;
+    const cell = 56 / (600 * 2 ** Math.round(Math.log2(scale)));
+    const edge = 6 * cell;
+    const at = (screenX: number, id: string): LocatedItem => ({ id, lon: (edge + (screenX + 78) / world) * 360 - 180, lat: 0 });
+    const items = [at(0.5, 'in-view'), ...Array.from({ length: 18 }, (_, index) => at(-77.5, `outside-${String(index)}`))];
+    const viewport = { width: 800, height: 600, scale, centerX: edge + 478 / world, centerY: 0.5 };
+
+    const clusters = clusterItems(items, viewport);
+
+    expect(clusters.flatMap((cluster) => cluster.items.map((item) => item.id))).toContain('in-view');
+    const mirrored = clusterItems(items.map((item) => ({ ...item, lon: -item.lon })), { ...viewport, centerX: 1 - viewport.centerX });
+    expect(mirrored.flatMap((cluster) => cluster.items.map((item) => item.id))).toContain('in-view');
+  });
+
+  it('counts pins lying exactly on grid lines the same way wherever the view is', () => {
+    const scale = 22.624;
+    const world = 600 * scale;
+    const cell = 56 / (600 * 2 ** Math.round(Math.log2(scale)));
+    const items: LocatedItem[] = Array.from({ length: 200 }, (_, index) => [
+      { id: `line-${String(index)}`, lon: 0, lat: 0 },
+      { id: `inside-${String(index)}`, lon: 0, lat: 0 },
+    ]).flat();
+    const point = (item: LocatedItem, order: number) => ({
+      item, x: (Math.floor(order / 2) + (order % 2) * 0.5) * cell, y: 0.5,
+    });
+    const index = sortedSpatialIndex(items.map(point));
+    const countById = new Map<string, number>();
+
+    for (let line = 0; line < 200; line += 1) {
+      for (const nudge of [-1e-12, 0, 1e-12]) {
+        for (const edgePx of [-464, 464]) {
+          const viewport = { width: 800, height: 600, scale, centerX: line * cell + edgePx / world + nudge, centerY: 0.5 };
+          for (const cluster of visibleClusters(index, viewport)) {
+            expect(cluster.count).toBe(countById.get(cluster.id) ?? cluster.count);
+            countById.set(cluster.id, cluster.count);
+          }
+        }
+      }
+    }
+
+    expect(countById.size).toBeGreaterThan(0);
   });
 });

@@ -102,23 +102,26 @@ export const buildSpatialIndex = (items: readonly LocatedItem[]): SpatialIndex =
 );
 
 // Cells follow the nearest power-of-two scale, so a smooth zoom regroups pins once per doubling
-// instead of on every step, and zooming in only ever splits groups.
+// instead of on every step, and zooming in only ever splits groups. Deriving them from that scale
+// alone keeps them bit-identical between regroupings and exactly halved across one.
 const clusterCellSize = (viewport: Viewport, cellPx: number): number =>
-  (cellPx * viewport.scale) / (worldSizePx(viewport) * 2 ** Math.round(Math.log2(viewport.scale)));
+  cellPx / worldSizePx({ ...viewport, scale: 2 ** Math.round(Math.log2(viewport.scale)) });
 
-const clampToViewportRange = (
+const cellIndex = (coordinate: number, cell: number): number => Math.floor(coordinate / cell);
+
+const visibleCells = (
   viewport: Viewport,
-  overscanPx: number,
+  marginPx: number,
   cell: number,
-): { minX: number; minY: number; maxX: number; maxY: number } => {
+): { minColumn: number; minRow: number; maxColumn: number; maxRow: number } => {
   const world = worldSizePx(viewport);
-  const halfWidth = (viewport.width / 2 + overscanPx) / world;
-  const halfHeight = (viewport.height / 2 + overscanPx) / world;
+  const halfWidth = (viewport.width / 2 + marginPx) / world;
+  const halfHeight = (viewport.height / 2 + marginPx) / world;
   return {
-    minX: Math.floor((viewport.centerX - halfWidth) / cell) * cell,
-    minY: Math.floor((viewport.centerY - halfHeight) / cell) * cell,
-    maxX: Math.ceil((viewport.centerX + halfWidth) / cell) * cell,
-    maxY: Math.ceil((viewport.centerY + halfHeight) / cell) * cell,
+    minColumn: cellIndex(viewport.centerX - halfWidth, cell),
+    minRow: cellIndex(viewport.centerY - halfHeight, cell),
+    maxColumn: cellIndex(viewport.centerX + halfWidth, cell),
+    maxRow: cellIndex(viewport.centerY + halfHeight, cell),
   };
 };
 
@@ -133,16 +136,20 @@ export const visibleClusters = (
   options: VisibleClustersOptions = {},
 ): MapCluster[] => {
   const cell = clusterCellSize(viewport, options.cellPx ?? 56);
-  const overscanPx = options.overscanPx ?? 64;
-  const { minX, minY, maxX, maxY } = clampToViewportRange(viewport, overscanPx, cell);
+  // A group's centroid can sit a whole cell away from its pin in view, so the margin is never narrower.
+  const marginPx = Math.max(options.overscanPx ?? 64, Math.ceil(cell * worldSizePx(viewport)));
+  const { minColumn, minRow, maxColumn, maxRow } = visibleCells(viewport, marginPx, cell);
   const buckets = new Map<string, MapCluster>();
 
   const visit = (node: SpatialIndex): void => {
-    if (node === null || node.maxX < minX || node.minX >= maxX || node.maxY < minY || node.minY >= maxY) return;
+    if (node === null || cellIndex(node.maxX, cell) < minColumn || cellIndex(node.minX, cell) > maxColumn
+      || cellIndex(node.maxY, cell) < minRow || cellIndex(node.minY, cell) > maxRow) return;
     const point = node.point;
-    if (point.x >= minX && point.x < maxX && point.y >= minY && point.y < maxY) {
+    const column = cellIndex(point.x, cell);
+    const row = cellIndex(point.y, cell);
+    if (column >= minColumn && column <= maxColumn && row >= minRow && row <= maxRow) {
       const screen: UnitPoint = toScreen(point, viewport);
-      const id = `${Math.floor(point.x / cell)}:${Math.floor(point.y / cell)}`;
+      const id = `${column}:${row}`;
       const bucket = buckets.get(id) ?? { id, x: 0, y: 0, count: 0, items: [] };
       bucket.x += screen.x;
       bucket.y += screen.y;
@@ -157,7 +164,7 @@ export const visibleClusters = (
 
   return [...buckets.values()]
     .map((bucket): MapCluster => ({ ...bucket, x: bucket.x / bucket.count, y: bucket.y / bucket.count }))
-    .filter((bucket) => bucket.x >= -overscanPx && bucket.x <= viewport.width + overscanPx
-      && bucket.y >= -overscanPx && bucket.y <= viewport.height + overscanPx)
+    .filter((bucket) => bucket.x >= -marginPx && bucket.x <= viewport.width + marginPx
+      && bucket.y >= -marginPx && bucket.y <= viewport.height + marginPx)
     .sort((left, right) => left.id.localeCompare(right.id));
 };
