@@ -78,7 +78,7 @@ median/IQR spread, host load and JSON output; never fails on time alone):
 AVC_COLLECTION_BENCH=1 swift test --filter CollectionStressBenchmark
 ```
 
-Use `-c release` for release timings. Optional environment variables:
+Use `-c release -Xswiftc -enable-testing` for release timings. Optional environment variables:
 
 - `AVC_COLLECTION_BENCH_SCALES` — comma-separated item counts (default `1000,10000,100000`)
 - `AVC_COLLECTION_BENCH_REPS` — timed repetitions after one warm-up pass (default `5`)
