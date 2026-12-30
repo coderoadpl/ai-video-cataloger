@@ -614,3 +614,7 @@ Elastic License 2.0 — public source ("fair source"), not OSI open source.
 You may use, modify and build from source freely; you may not offer the app
 as a managed service or circumvent license-key functionality. See
 [LICENSE](LICENSE) and [ADR-0009](docs/decisions/0009-license-elv2-voiceink-model.md).
+
+Third-party components redistributed in the application bundle and their
+licence texts are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

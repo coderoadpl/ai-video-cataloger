@@ -1,15 +1,12 @@
 # Third-Party Notices
 
-> **Status: Skeleton — inventory not complete yet.**
->
-> This file records the third-party components redistributed in the macOS
-> application bundle (`AI Video Cataloger.app`). The bundled media binaries
-> (`FFmpeg` and `dav1d`) carry complete provenance, build configuration, source
-> patch, build recipe, and verbatim upstream licence texts packaged under
-> `Contents/Resources/ffmpeg/`. This inventory is not complete yet: full
-> verbatim licence texts and transitive copyright notices for bundled
-> JavaScript packages and ONNX Runtime sub-components have not been generated
-> or audited yet.
+This file inventories the third-party components redistributed in the macOS
+application bundle (`AI Video Cataloger.app`) and points to their verbatim
+licence texts and copyright notices packaged under `Contents/Resources/`. Full
+verbatim licence texts and copyright notices for all bundled JavaScript
+packages, copied runtime `node_modules` packages, and bundled third-party data
+and icon assets live in [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt)
+(packaged at `Contents/Resources/THIRD_PARTY_LICENSES.txt`).
 
 ## Bundled Media Binaries
 
@@ -65,7 +62,7 @@ software AV1 video decoding.
 - **Configuration:** `--prefix=/opt/dav1d --default-library=static --buildtype=release -Ddebug=false -Db_ndebug=true -Denable_tools=false -Denable_tests=false -Denable_examples=false -Denable_docs=false`
 - **Bundled licence texts:** `Contents/Resources/ffmpeg/licenses/dav1d-COPYING`, `Contents/Resources/ffmpeg/licenses/ffmpeg-additional-notices.txt`
 
-## Desktop Runtime and Native Modules (Skeleton Inventory)
+## Desktop Runtime and Native Modules
 
 - **Electron** (`41.10.7`, MIT) — desktop runtime. Electron's licence and
   Chromium/Node.js third-party notices are packaged at
@@ -74,32 +71,84 @@ software AV1 video decoding.
 - **ONNX Runtime** (`onnxruntime-node` `1.29.0`, `onnxruntime-common` `1.29.0`,
   MIT) — native `darwin-arm64` runtime binding in
   `Contents/Resources/app.asar.unpacked/node_modules/` (also reached by the
-  packaged CLI via `Contents/Resources/cli/node_modules`).
-  *Not yet complete: verbatim MIT licence text and ONNX Runtime third-party
-  sub-component notices are not included yet.*
+  packaged CLI via `Contents/Resources/cli/node_modules`). Verbatim ONNX
+  Runtime licence and third-party sub-component notices are packaged at
+  `Contents/Resources/onnxruntime-licenses/LICENSE` and
+  `Contents/Resources/onnxruntime-licenses/ThirdPartyNotices.txt`; both npm
+  packages are also included in [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt).
 
-## Bundled JavaScript Dependencies and Data Assets (Skeleton Inventory)
+## Bundled JavaScript Packages
 
-The renderer (`dist/web` inside `Contents/Resources/app.asar`), desktop
-main/preload (`dist-electron` inside `Contents/Resources/app.asar`), unbundled
-`node_modules` inside `Contents/Resources/app.asar`, and packaged CLI
-(`Contents/Resources/cli/index.js`) bundle or include code from the direct
-runtime dependencies declared in `package.json` and their transitive
-dependencies:
+<!-- BEGIN GENERATED: BUNDLED_PACKAGES -->
 
-- **MIT:** `react`, `react-dom`, `@mui/material`, `@emotion/react`,
-  `@emotion/styled`, `@tanstack/query-core`, `@tanstack/react-query`,
-  `@tanstack/react-router`, `@types/fluent-ffmpeg`, `commander`, `exifr`,
-  `fluent-ffmpeg`, `hono`, `zod`
-- **Apache-2.0:** `@opentelemetry/api`, `drizzle-orm`, `openai`
-- **Offline map geometry:** land polygon outlines derived at build time from
-  `world-atlas` (ISC) / Natural Earth (Public Domain) into
-  `apps/web/src/features/map/basemap/land-110m.json` and bundled into the
-  renderer (`dist/web`).
+The table below lists all 48 third-party JavaScript and runtime packages bundled into the renderer (`dist/web`), desktop main/preload (`dist-electron`), packaged CLI (`Contents/Resources/cli/index.js`), or copied into packaged `node_modules`, derived directly from bundler module graphs and packaging inputs. Full verbatim licence texts and copyright notices for every entry are in [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt) (packaged at `Contents/Resources/THIRD_PARTY_LICENSES.txt`).
 
-*Not yet complete: automated generation of full transitive dependency versions,
-copyright lines, and verbatim MIT/Apache-2.0/BSD/ISC licence texts for all
-bundled JavaScript packages has not been added yet.*
+| Package | Version | Licence | Shipped in | Copyright / Notice |
+| --- | --- | --- | --- | --- |
+| `@babel/runtime` | `7.29.7` | `MIT` | `renderer` | Copyright (c) 2014-present Sebastian McKenzie and other contributors |
+| `@emotion/cache` | `11.14.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/hash` | `0.9.2` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/is-prop-valid` | `1.4.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/memoize` | `0.9.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/react` | `11.14.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/serialize` | `1.3.3` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/sheet` | `1.4.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/styled` | `11.14.1` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/unitless` | `0.10.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/use-insertion-effect-with-fallbacks` | `1.2.0` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@emotion/utils` | `1.4.2` | `MIT` | `renderer` | Copyright (c) Emotion team and other contributors |
+| `@mui/material` | `9.2.0` | `MIT` | `renderer` | Copyright (c) 2014 Call-Em-All |
+| `@mui/private-theming` | `9.2.0` | `MIT` | `renderer` | Copyright (c) 2014 Call-Em-All |
+| `@mui/styled-engine` | `9.1.1` | `MIT` | `renderer` | Copyright (c) 2014 Call-Em-All |
+| `@mui/system` | `9.2.0` | `MIT` | `renderer` | Copyright (c) 2014 Call-Em-All |
+| `@mui/utils` | `9.2.0` | `MIT` | `renderer` | Copyright (c) 2014 Call-Em-All |
+| `@opentelemetry/api` | `1.9.1` | `Apache-2.0` | `cli`, `main`, `renderer` | See `THIRD_PARTY_LICENSES.txt` |
+| `@popperjs/core` | `2.11.8` | `MIT` | `renderer` | Copyright (c) 2019 Federico Zivolo |
+| `@tanstack/history` | `1.162.0` | `MIT` | `renderer` | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/query-core` | `5.101.2` | `MIT` | `renderer` | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/react-query` | `5.101.2` | `MIT` | `renderer` | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/react-router` | `1.170.17` | `MIT` | `renderer` | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/react-store` | `0.9.3` | `MIT` | `renderer` | Copyright (c) 2021 Tanner Linsley |
+| `@tanstack/router-core` | `1.171.14` | `MIT` | `renderer` | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/store` | `0.9.3` | `MIT` | `renderer` | Copyright (c) 2021 Tanner Linsley |
+| `async` | `0.2.10` | `MIT` | `cli`, `main` | Copyright (c) 2010 Caolan McMahon |
+| `clsx` | `2.1.1` | `MIT` | `renderer` | Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com) |
+| `commander` | `14.0.3` | `MIT` | `cli` | Copyright (c) 2011 TJ Holowaychuk <tj@vision-media.ca> |
+| `drizzle-orm` | `0.45.2` | `Apache-2.0` | `cli`, `main` | See `THIRD_PARTY_LICENSES.txt` |
+| `exifr` | `7.1.3` | `MIT` | `cli`, `main` | Copyright (c) 2020 Mike Kovařík, Mutiny.cz |
+| `fluent-ffmpeg` | `2.1.3` | `MIT` | `cli`, `main` | Copyright (c) 2011-2015 The fluent-ffmpeg contributors |
+| `hoist-non-react-statics` | `3.3.2` | `BSD-3-Clause` | `renderer` | Copyright (c) 2015, Yahoo! Inc. All rights reserved. |
+| `hono` | `4.12.34` | `MIT` | `cli`, `main` | Copyright (c) 2021 - present, Yusuke Wada and Hono contributors |
+| `isexe` | `2.0.0` | `ISC` | `cli`, `main` | Copyright (c) Isaac Z. Schlueter and Contributors |
+| `onnxruntime-common` | `1.29.0` | `MIT` | `node_modules` | Copyright (c) Microsoft Corporation |
+| `onnxruntime-node` | `1.29.0` | `MIT` | `node_modules` | Copyright (c) Microsoft Corporation |
+| `openai` | `6.46.0` | `Apache-2.0` | `cli`, `main` | Copyright 2026 OpenAI |
+| `react` | `19.2.7` | `MIT` | `renderer` | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| `react-dom` | `19.2.7` | `MIT` | `renderer` | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| `react-is` | `16.13.1` | `MIT` | `renderer` | Copyright (c) Facebook, Inc. and its affiliates. |
+| `react-is` | `19.2.7` | `MIT` | `renderer` | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| `react-transition-group` | `4.4.5` | `BSD-3-Clause` | `renderer` | Copyright (c) 2018, React Community |
+| `scheduler` | `0.27.0` | `MIT` | `renderer` | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| `stylis` | `4.2.0` | `MIT` | `renderer` | Copyright (c) 2016-present Sultan Tarimo |
+| `use-sync-external-store` | `1.6.0` | `MIT` | `renderer` | Copyright (c) Meta Platforms, Inc. and affiliates. |
+| `which` | `1.3.1` | `ISC` | `cli`, `main` | Copyright (c) Isaac Z. Schlueter and Contributors |
+| `zod` | `4.4.3` | `MIT` | `cli`, `main`, `preload`, `renderer` | Copyright (c) 2025 Colin McDonnell |
+
+<!-- END GENERATED: BUNDLED_PACKAGES -->
+
+## Bundled Third-Party Data and Icon Assets
+
+<!-- BEGIN GENERATED: BUNDLED_ASSETS -->
+
+| Asset | Version | Licence | Bundled source | Attribution / Source |
+| --- | --- | --- | --- | --- |
+| Google Material Icons (including adapted paths) | `inlined-svg` | `Apache-2.0` | `apps/web/src/components/ui/icons.tsx` | https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE |
+| World Atlas / Natural Earth 110m Land Basemap | `2.0.2` | `ISC (world-atlas); Public Domain (Natural Earth)` | `apps/web/src/features/map/basemap/land-110m.json` | world-atlas@2.0.2 (countries-110m.json, land object) |
+
+<!-- END GENERATED: BUNDLED_ASSETS -->
+
+No third-party font files or machine-learning model weights are bundled inside
+the application; the UI uses operating-system font stacks.
 
 ## Components Not Bundled in the Application
 
@@ -111,3 +160,33 @@ into the user's local application directory and are not redistributed inside the
 - Managed Ollama runtime and local LLM models
 - Local face recognition and pet recognition ONNX model packs
 - Offline places dataset
+
+## Scope and Limits
+
+- **Bundled inventory:** JavaScript and runtime packages are collected from
+  Rollup and esbuild bundler metadata (`dist/bundle-meta/`) for the renderer,
+  desktop main, desktop preload, and packaged CLI, combined with the runtime
+  packages copied into packaged `node_modules`. Development-only and test-only
+  dependencies that do not enter those outputs are excluded.
+- **Licence extraction and policy:** Licence texts and `NOTICE` files are read
+  from the installed package trees. Any package with a missing licence file, a
+  dual licence requiring selection, a copyleft or unknown licence,
+  `UNLICENSED`, or `SEE LICENSE IN` fails the check unless an explicit reviewed
+  entry with source and reason exists in
+  `scripts/third-party-notices.overrides.json`.
+- **Gate coverage:** `pnpm run notices:check` (run inside `pnpm run check`)
+  verifies that `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt` match
+  the current bundler module graphs and installed licence texts.
+  `pnpm run verify:package` verifies the built `.app` bundle directly: bundle
+  outputs inside `app.asar` and `Contents/Resources/cli/` match the audited
+  bundler SHA-256 digests, every packaged `node_modules` entry and native
+  library is accounted for, and every notice file under `Contents/Resources/`
+  is present and matches the expected output.
+- **Outside scope:** Optional runtimes, model packs, and datasets downloaded on
+  user request (listed above), dynamically linked macOS system libraries and
+  frameworks under `/System/Library/Frameworks/` and `/usr/lib/`, and
+  operating-system fonts are not redistributed in the bundle and are outside
+  this inventory. For prebuilt runtimes (Electron/Chromium/Node.js, ONNX
+  Runtime) and npm packages, automated checks rely on upstream package
+  manifests, licence files, and notice files rather than re-auditing every
+  individual upstream source file.

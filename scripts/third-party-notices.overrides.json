@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "packageOverrides": {
+    "async@0.2.10": {
+      "declaredLicense": null,
+      "chosenLicense": "MIT",
+      "licenseFile": "LICENSE",
+      "source": "node_modules/.pnpm/async@0.2.10/node_modules/async/package.json (legacy licenses array) and LICENSE",
+      "reason": "Legacy 2013 package.json uses deprecated licenses array [{type: MIT}] instead of an SPDX license field; installed LICENSE file is verbatim MIT (Copyright (c) 2010 Caolan McMahon)."
+    },
+    "drizzle-orm@0.45.2": {
+      "declaredLicense": "Apache-2.0",
+      "repoLicenseFile": "third-party/drizzle-orm/LICENSE",
+      "repoLicenseFileSha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "source": "https://raw.githubusercontent.com/drizzle-team/drizzle-orm/0.45.2/LICENSE",
+      "reason": "Published npm tarball declares Apache-2.0 in package.json but omits the LICENSE file; verbatim LICENSE is pinned from upstream tag 0.45.2."
+    },
+    "onnxruntime-common@1.29.0": {
+      "declaredLicense": "MIT",
+      "repoLicenseFile": "third-party/onnxruntime/LICENSE",
+      "repoLicenseFileSha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+      "source": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.29.0/LICENSE",
+      "reason": "Published npm tarball declares MIT in package.json but omits the LICENSE file; verbatim LICENSE is pinned from upstream microsoft/onnxruntime tag v1.29.0."
+    },
+    "onnxruntime-node@1.29.0": {
+      "declaredLicense": "MIT",
+      "repoLicenseFile": "third-party/onnxruntime/LICENSE",
+      "repoLicenseFileSha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+      "source": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.29.0/LICENSE",
+      "reason": "Published npm tarball declares MIT in package.json but omits LICENSE and ThirdPartyNotices.txt; both verbatim files are pinned from upstream microsoft/onnxruntime tag v1.29.0."
+    }
+  },
+  "externalNoticePackages": {
+    "onnxruntime-node": {
+      "version": "1.29.0",
+      "bundledPointers": [
+        "Contents/Resources/onnxruntime-licenses/LICENSE",
+        "Contents/Resources/onnxruntime-licenses/ThirdPartyNotices.txt"
+      ],
+      "packagedFiles": [
+        {
+          "fromRepo": "third-party/onnxruntime/LICENSE",
+          "to": "onnxruntime-licenses/LICENSE",
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        },
+        {
+          "fromRepo": "third-party/onnxruntime/ThirdPartyNotices.txt",
+          "to": "onnxruntime-licenses/ThirdPartyNotices.txt",
+          "sha256": "53d3fa5821ac016ac24dd35775c996efec86e2ae0841e9a3a5e146c0ae916845"
+        }
+      ]
+    }
+  },
+  "nonNpmAssets": [
+    {
+      "id": "material-icons-svg",
+      "name": "Google Material Icons (including adapted paths)",
+      "version": "inlined-svg",
+      "license": "Apache-2.0",
+      "repoAssetPath": "apps/web/src/components/ui/icons.tsx",
+      "repoLicenseFile": "third-party/material-icons/LICENSE",
+      "repoLicenseFileSha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "source": "https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE",
+      "reason": "Material Icons used in the inline SVG set include the unmodified image/camera (aperture), image/iso, action/search, image/image_not_supported, image/panorama and file/cloud_off paths. Adaptations include photo_camera (camera lens geometry), sync (shifted vertical position) and crop_portrait (taller portrait frame). This attribution covers Material artwork and its adaptations, not every path in the file."
+    },
+    {
+      "id": "offline-map-basemap",
+      "name": "World Atlas / Natural Earth 110m Land Basemap",
+      "version": "2.0.2",
+      "license": "ISC (world-atlas); Public Domain (Natural Earth)",
+      "repoAssetPath": "apps/web/src/features/map/basemap/land-110m.json",
+      "sourcePackage": "world-atlas",
+      "source": "world-atlas@2.0.2 (countries-110m.json, land object)",
+      "reason": "Pre-generated offline map land geometry derived from world-atlas 2.0.2 (ISC) and Natural Earth 1:110m public-domain data.",
+      "noticeText": "Derived from the land object in world-atlas 2.0.2 countries-110m.json (Natural Earth 1:110m Admin 0 country boundaries, Public Domain, https://www.naturalearthdata.com/)."
+    }
+  ],
+  "firstPartyAssets": [
+    {
+      "path": "package.json",
+      "reason": "First-party application manifest imported for runtime version metadata."
+    },
+    {
+      "path": "apps/web/public/compare-frame-1.svg",
+      "reason": "First-party geometric placeholder graphic for gallery/preview states."
+    },
+    {
+      "path": "apps/web/public/compare-frame-2.svg",
+      "reason": "First-party geometric placeholder graphic for gallery/preview states."
+    }
+  ]
+}

@@ -30,9 +30,11 @@ anything:
 - `pnpm run check` = typecheck + eslint (boundaries; the local plugin joins
   with the renderer phase) + dependency-cruiser + the renderer bundle build
   (`electron:build:renderer`, which refuses any Node builtin in the renderer
-  module graph) + vitest + `pnpm run visual` (Playwright screenshot comparison
-  against the baselines of the current `VISUAL_ENV`, as required by
-  [ADR-0005](docs/decisions/0005-visual-regression.md)(d) and (f)).
+  module graph) + `knip` + `doc-lint` + `privacy-lint` + `workflow-lint` +
+  `notices:check` (third-party notices and licence policy check against bundler
+  metadata and installed packages) + vitest + `pnpm run visual` (Playwright
+  screenshot comparison against the baselines of the current `VISUAL_ENV`, as
+  required by [ADR-0005](docs/decisions/0005-visual-regression.md)(d) and (f)).
 - `pnpm run smoke` = installed-tree check → lockfile lint → boot the real
   in-process app in a temp HOME/folder → drive doctor/scan/config/status
   through the CLI → assert envelope shapes and taxonomy exit codes.
@@ -140,9 +142,12 @@ no Dock icon and never steals keyboard focus from whoever is at the keyboard;
   skipped tests — every self-skip outside the runner's allowlist is a red run,
   so the people legs need both `E2E_FACES_SAMPLE_PHOTOS` and
   `E2E_FACES_PAIR_SAMPLES` set to run at all.
-- `pnpm run verify:package` = packaged-bundle shape check (single darwin
-  onnxruntime binding, no non-darwin artifacts); run it on the built bundle
-  before a release, also outside the normal gates.
+- `pnpm run verify:package` = packaged-bundle shape and licence verification
+  (single darwin onnxruntime binding, no non-darwin or unaccounted native/font/model
+  artifacts, LGPL FFmpeg/ffprobe gate, and bundled third-party notices and
+  licence texts verified against bundler metadata and `app.asar`/unpacked
+  packages); run it on the built bundle before a release, also outside the
+  normal gates.
 - `pnpm run qa:walkthrough` = scripted self-QA pass over the packaged app
   (launch, open folder, tree, analysis, search, settings, wizard) that captures
   one screenshot per step into a timestamped directory, with an isolated

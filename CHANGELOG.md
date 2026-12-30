@@ -16,14 +16,18 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Added
 
+- Generate and enforce deterministic third-party licence notices (`THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`) from bundler module graphs and packaged runtime `node_modules` via `pnpm run notices:generate` and `pnpm run notices:check`, package them alongside the ONNX Runtime licence and third-party notices under `Contents/Resources/`, and verify the built bundle in `electron:package` and `verify:package`.
 - Enforce the LGPL-2.1+ FFmpeg/ffprobe licence gate (`scripts/ffmpeg-licence.mjs`) in `smoke`, `electron:package` (before DMG creation), and `verify:package`, and package `THIRD_PARTY_NOTICES.md` alongside the FFmpeg and dav1d licence texts.
 
 ### Changed
 
+- Replace six inline icons with official Google Material Icon paths and identify the remaining camera, sync and portrait frame adaptations in the third-party notices.
+- Package only the runtime modules the app loads (`onnxruntime-node` and `onnxruntime-common`); other production dependencies are bundled or unused at runtime and are no longer copied into `app.asar`.
 - Build bundled LGPL-2.1+ FFmpeg (`8.1.4`) and `ffprobe` with static `libdav1d` (`1.6.0`) from official verified source tarballs via `pnpm run ffmpeg:build` into `vendor/ffmpeg/darwin-arm64/` and package them alongside their upstream licence texts, compiled-file notices, and build recipe under `Contents/Resources/ffmpeg/`. AVI files with TrueMotion 1 video are no longer decoded.
 
 ### Fixed
 
+- Reject missing, altered or additional runtime modules during packaging and identify the offline map topology source in the bundled notices.
 - Hide empty folders in the Collection folder filter and tell folders with the same name apart by the part of their path that differs.
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
 - Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.

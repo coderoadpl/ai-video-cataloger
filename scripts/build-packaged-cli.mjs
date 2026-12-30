@@ -3,6 +3,11 @@ import { spawn } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ESBUILD_TARGETS, writeEsbuildBundleMeta } from './bundle-meta.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const requireShim = [
   '#!/usr/bin/env node',
@@ -34,17 +39,14 @@ const stagedEntry = path.join(stageDir, 'index.js');
 
 await rm(stageDir, { recursive: true, force: true });
 await mkdir(stageDir, { recursive: true });
-await build({
-  entryPoints: ['apps/cli/src/main.ts'],
+const cliResult = await build({
+  ...ESBUILD_TARGETS.cli,
   outfile: stagedEntry,
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node22',
-  external: ['onnxruntime-node'],
+  metafile: true,
   banner: { js: requireShim },
   define: googleOAuthDefines,
 });
+writeEsbuildBundleMeta({ target: 'cli', metafile: cliResult.metafile, repoRoot });
 await writeFile(
   path.join(stageDir, 'package.json'),
   `${JSON.stringify({ type: 'module', main: 'index.js', bin: { 'ai-video-cataloger': 'index.js' } }, null, 2)}\n`,

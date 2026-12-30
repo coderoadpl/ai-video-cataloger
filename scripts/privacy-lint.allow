@@ -83,3 +83,9 @@ tasks/prd-gui-mvp.md:home-path
 tasks/prd-google-drive-backup.md:email
 # Synthetic database locations back the shared use-case test fakes.
 test/server/usecases/test-fakes.ts:home-path
+# Verbatim upstream package copyright lines (clsx, commander) include author emails.
+THIRD_PARTY_NOTICES.md:email
+# Verbatim third-party package licence texts include upstream author emails.
+THIRD_PARTY_LICENSES.txt:email
+# Verbatim upstream ONNX Runtime ThirdPartyNotices.txt includes third-party author emails.
+third-party/onnxruntime/ThirdPartyNotices.txt:email
