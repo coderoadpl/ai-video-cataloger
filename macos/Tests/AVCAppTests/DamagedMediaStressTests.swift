@@ -292,7 +292,7 @@ struct DamagedMediaStressTests {
         try await enteredDecode.wait()
 
         _ = try FileManager.default.replaceItemAt(thumbURL, withItemAt: replacementURL)
-        allowDecodeToFinish.release()
+        allowDecodeToFinish.openAll()
 
         let firstResult = try await firstTask.completed()
         #expect(firstResult?.width == 300)
@@ -329,7 +329,7 @@ struct DamagedMediaStressTests {
         try await entered.wait()
 
         _ = try FileManager.default.replaceItemAt(thumbURL, withItemAt: corruptURL)
-        finish.release()
+        finish.openAll()
         #expect(try await first.completed()?.width == 300)
         #expect(pipeline.cachedImage(for: ref, size: .grid, maximumPixelSize: 480) == nil)
         #expect(await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) == nil)

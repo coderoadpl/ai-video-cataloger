@@ -50,23 +50,19 @@ extension Task where Failure == Never {
 }
 
 final class BlockingGate: Sendable {
-    private let semaphore = DispatchSemaphore(value: 0)
+    private let group = DispatchGroup()
     private let opened = Atomic(false)
 
+    init() { group.enter() }
+
     func wait(sourceLocation: SourceLocation = #_sourceLocation) {
-        if opened.load(ordering: .sequentiallyConsistent) { return }
-        if semaphore.wait(timeout: .now() + .seconds(30)) == .timedOut {
+        if group.wait(timeout: .now() + .seconds(30)) == .timedOut {
             Issue.record("Blocking gate timed out before release", sourceLocation: sourceLocation)
         }
     }
 
-    func release(count: Int = 1) {
-        for _ in 0..<count { semaphore.signal() }
-    }
-
-    func openAll(maxWaiters: Int = 128) {
-        opened.store(true, ordering: .sequentiallyConsistent)
-        release(count: maxWaiters)
+    func openAll() {
+        if !opened.exchange(true, ordering: .sequentiallyConsistent) { group.leave() }
     }
 }
 
