@@ -58,31 +58,6 @@ private struct EphemeralDiskImage {
     func detachBestEffort() {
         _ = try? runHdiutil(["detach", "-quiet", mountPoint.path])
     }
-
-    private static func runHdiutil(_ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-        process.arguments = arguments
-        let stderr = Pipe()
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let text = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            throw HdiutilError(arguments: arguments, status: process.terminationStatus, stderr: text)
-        }
-    }
-
-    private func runHdiutil(_ arguments: [String]) throws {
-        try Self.runHdiutil(arguments)
-    }
-
-    struct HdiutilError: Error, CustomStringConvertible {
-        let arguments: [String]
-        let status: Int32
-        let stderr: String
-        var description: String { "hdiutil \(arguments.joined(separator: " ")) exited \(status): \(stderr)" }
-    }
 }
 
 private func writeSyntheticJPEG(to url: URL, width: Int, height: Int) throws {

@@ -289,12 +289,12 @@ struct DamagedMediaStressTests {
 
         let ref = ArtworkReference.photo(fingerprint: "replaced", originalPath: "", hasThumbnail: false, hasProxy: false)
         let firstTask = Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
-        await enteredDecode.wait()
+        try await enteredDecode.wait()
 
         _ = try FileManager.default.replaceItemAt(thumbURL, withItemAt: replacementURL)
         allowDecodeToFinish.release()
 
-        let firstResult = await firstTask.value
+        let firstResult = try await firstTask.completed()
         #expect(firstResult?.width == 300)
         #expect(pipeline.cachedImage(for: ref, size: .grid, maximumPixelSize: 480) == nil)
 
@@ -326,11 +326,11 @@ struct DamagedMediaStressTests {
 
         let ref = ArtworkReference.photo(fingerprint: "replaced-corrupt", originalPath: "", hasThumbnail: false, hasProxy: false)
         let first = Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
-        await entered.wait()
+        try await entered.wait()
 
         _ = try FileManager.default.replaceItemAt(thumbURL, withItemAt: corruptURL)
         finish.release()
-        #expect(await first.value?.width == 300)
+        #expect(try await first.completed()?.width == 300)
         #expect(pipeline.cachedImage(for: ref, size: .grid, maximumPixelSize: 480) == nil)
         #expect(await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) == nil)
 

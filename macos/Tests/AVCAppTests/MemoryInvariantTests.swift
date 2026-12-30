@@ -79,7 +79,9 @@ struct MemoryInvariantTests {
             await model.reloadCollection()
             let total = try #require(model.page?.total)
             while model.page?.nextCursor != nil {
-                await model.loadMoreIfNeeded(at: model.items.count - 1)
+                let previous = model.items.count
+                await model.loadMoreIfNeeded(at: previous - 1)
+                try #require(model.items.count > previous && model.items.count <= total)
             }
             #expect(model.items.count == total)
             #expect(Set(model.items.map(\.id)).count == total)

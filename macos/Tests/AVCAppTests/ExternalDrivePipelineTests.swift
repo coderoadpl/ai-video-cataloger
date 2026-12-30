@@ -142,10 +142,10 @@ struct ExternalDrivePipelineTests {
         }))
         defer { resumeAfterUnmount.openAll() }
         let midFlightTask = Task { await gatedPipeline.image(for: midFlightRef, size: .grid, maximumPixelSize: 480) }
-        await enteredBeforeCandidates.wait()
+        try await enteredBeforeCandidates.wait()
         isMounted.store(false, ordering: .sequentiallyConsistent)
         resumeAfterUnmount.openAll()
-        #expect(await midFlightTask.value == nil)
+        #expect(try await midFlightTask.completed() == nil)
         #expect(gatedPipeline.cachedImage(for: midFlightRef, size: .grid, maximumPixelSize: 480) == nil)
         isMounted.store(true, ordering: .sequentiallyConsistent)
         #expect(await gatedPipeline.image(for: midFlightRef, size: .grid, maximumPixelSize: 480)?.width == 480)
@@ -244,34 +244,22 @@ struct ExternalDrivePipelineTests {
         defer { stalledGate.openAll() }
 
         let stalledTasks = stalledPaths.map { url in Task { await pipeline.crop(at: url.path, maximumPixelSize: 200) } }
-        await stalledFull.wait()
+        try await stalledFull.wait()
 
-        let localResults = await withTaskGroup(of: Bool.self) { group in
-            for ref in localRefs {
-                group.addTask { await pipeline.image(for: ref, size: .preview, maximumPixelSize: 200) != nil }
-            }
-            var count = 0
-            for await ok in group where ok { count += 1 }
-            return count
+        let localTasks = localRefs.map { ref in
+            Task { await pipeline.image(for: ref, size: .preview, maximumPixelSize: 200) != nil }
         }
-        let healthyResults = await withTaskGroup(of: Bool.self) { group in
-            for url in healthyPaths {
-                group.addTask { await pipeline.crop(at: url.path, maximumPixelSize: 200) != nil }
-            }
-            var count = 0
-            for await ok in group where ok { count += 1 }
-            return count
+        let healthyTasks = healthyPaths.map { url in
+            Task { await pipeline.crop(at: url.path, maximumPixelSize: 200) != nil }
         }
-
-        #expect(localResults == localRefs.count)
-        #expect(healthyResults == healthyPaths.count)
+        for task in localTasks + healthyTasks { #expect(try await task.completed()) }
         #expect(stalledTracker.finished == 0)
         #expect(stalledTracker.peak == ImagePipeline.volumeConcurrency)
         #expect(healthyTracker.peak <= ImagePipeline.volumeConcurrency)
 
         for task in stalledTasks { task.cancel() }
         stalledGate.openAll()
-        for task in stalledTasks { _ = await task.value }
+        for task in stalledTasks { _ = try await task.completed() }
         #expect(stalledTracker.peak <= ImagePipeline.volumeConcurrency)
         #expect(pipeline.activeFlightCount == 0)
     }
@@ -306,26 +294,26 @@ struct ExternalDrivePipelineTests {
         }, hooks: .init(afterJoin: { joined.signal() }))
         defer { gate.openAll() }
 
-        let waiter2Completed = Atomic(false)
+        let waiter2Completed = AsyncLatch()
         let waiter1 = Task { await pipeline.crop(at: stalledFile.path, maximumPixelSize: 200) }
-        await started.wait()
+        try await started.wait()
 
         let waiter2 = Task {
             _ = await pipeline.crop(at: stalledFile.path, maximumPixelSize: 200)
-            waiter2Completed.store(true, ordering: .sequentiallyConsistent)
+            waiter2Completed.signal()
         }
-        await joined.wait()
+        try await joined.wait()
         waiter2.cancel()
 
         #expect(await pipeline.crop(at: healthyFile.path, maximumPixelSize: 200) != nil)
+        let completed = await waiter2Completed.reached(within: .seconds(2))
         withKnownIssue("ImagePipeline does not resume a cancelled flight waiter's continuation until the in-flight stalled decode returns") {
-            let completed = waiter2Completed.load(ordering: .sequentiallyConsistent)
             #expect(completed)
         }
 
         gate.openAll()
-        _ = await waiter1.value
-        await waiter2.value
+        _ = try await waiter1.completed()
+        try await waiter2.completed()
         #expect(pipeline.activeFlightCount == 0)
     }
 
@@ -356,12 +344,12 @@ struct ExternalDrivePipelineTests {
         let blockers = (0..<OriginalLookup.checksPerVolume).map { idx in
             Task { await OriginalLookup(patience: .seconds(60)).resolve(req("\(stalledVol)/b\(idx).jpg"), with: resolver) }
         }
-        await started.wait()
+        try await started.wait()
 
-        let queuedCompleted = Atomic(false)
+        let queuedCompleted = AsyncLatch()
         let queued = Task {
             await OriginalLookup(patience: .seconds(60)).resolve(req("\(stalledVol)/queued.jpg"), with: resolver)
-            queuedCompleted.store(true, ordering: .sequentiallyConsistent)
+            queuedCompleted.signal()
         }
         let queueDeadline = ContinuousClock.now + .seconds(15)
         while (OriginalLookup.queues.withLock { $0[stalledVol]?.operationCount ?? 0 }) < OriginalLookup.checksPerVolume + 1 {
@@ -374,28 +362,14 @@ struct ExternalDrivePipelineTests {
         await healthyLookup.resolve(req("\(healthyVol)/fast.jpg"), with: resolver)
         #expect(healthyLookup.path(for: req("\(healthyVol)/fast.jpg")) == "\(healthyVol)/fast.jpg")
 
+        let completed = await queuedCompleted.reached(within: .seconds(2))
         withKnownIssue("OriginalLookup does not resume a cancelled queued check's continuation until a slot on the stalled volume unblocks") {
-            let completed = queuedCompleted.load(ordering: .sequentiallyConsistent)
             #expect(completed)
         }
 
         for task in blockers { task.cancel() }
         gate.openAll()
-        for task in blockers { await task.value }
-        await queued.value
-    }
-
-    private func runHdiutil(_ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-        process.arguments = arguments
-        let stderr = Pipe()
-        process.standardError = stderr
-        try process.run()
-        process.waitUntilExit()
-        try #require(
-            process.terminationStatus == 0,
-            "hdiutil \(arguments.joined(separator: " ")) failed: \(String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))"
-        )
+        for task in blockers { try await task.completed() }
+        try await queued.completed()
     }
 }

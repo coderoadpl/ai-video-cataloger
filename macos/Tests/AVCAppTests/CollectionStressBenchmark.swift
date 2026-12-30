@@ -388,7 +388,9 @@ struct CollectionStressBenchmark {
             await model.reloadCollection()
             let total = try #require(model.page?.total)
             while model.page?.nextCursor != nil {
-                await model.loadMoreIfNeeded(at: model.items.count - 1)
+                let previous = model.items.count
+                await model.loadMoreIfNeeded(at: previous - 1)
+                try #require(model.items.count > previous && model.items.count <= total)
                 if model.items.count % 2_000 == 0 {
                     peak = max(peak, MemoryReading.current().physFootprintBytes)
                 }
@@ -456,7 +458,9 @@ struct CollectionStressBenchmark {
                     let chunkEnd = min(chunkStart + 24, refs.count)
                     await withTaskGroup(of: Void.self) { group in
                         for ref in refs[chunkStart..<chunkEnd] {
-                            group.addTask { _ = await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
+                            group.addTask {
+                                #expect(await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480)?.width == 480)
+                            }
                         }
                     }
                     if chunkStart % 240 == 0 {

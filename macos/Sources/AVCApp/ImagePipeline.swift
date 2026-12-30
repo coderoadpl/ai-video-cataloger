@@ -74,9 +74,12 @@ final class ImagePipeline: Sendable {
     }
     private let hooks: WorkHooks
     private let flights = Mutex<[FlightKey: [Waiter]]>([:])
-    let volumeQueues = Mutex<[String: OperationQueue]>([:])
+    private let volumeQueues = Mutex<[String: OperationQueue]>([:])
 
     var activeFlightCount: Int { flights.withLock(\.count) }
+    var hasPendingVolumeOperations: Bool {
+        volumeQueues.withLock { $0.values.contains { $0.operationCount > 0 } }
+    }
     var volumeQueueCount: Int { volumeQueues.withLock(\.count) }
 
     init(

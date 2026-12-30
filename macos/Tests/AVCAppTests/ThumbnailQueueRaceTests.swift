@@ -2,6 +2,7 @@
 @testable import AVCCore
 import AVCSynthetic
 import CoreGraphics
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -62,12 +63,12 @@ struct ThumbnailQueueRaceTests {
         defer { gate.openAll() }
 
         let tasks = (0..<64).map { _ in Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) } }
-        await started.wait()
-        await joined.wait()
+        try await started.wait()
+        try await joined.wait()
         gate.openAll()
 
         var images: [CGImage] = []
-        for task in tasks { images.append(try #require(await task.value)) }
+        for task in tasks { images.append(try #require(await task.completed())) }
         let first = try #require(images.first)
         #expect(images.allSatisfy { $0 === first })
         #expect(decodes.load(ordering: .sequentiallyConsistent) == 1)
@@ -105,12 +106,12 @@ struct ThumbnailQueueRaceTests {
         defer { releaseDamaged.openAll() }
 
         let tasks = (0..<10).map { _ in Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) } }
-        await enteredDamaged.wait()
-        await allJoined.wait()
+        try await enteredDamaged.wait()
+        try await allJoined.wait()
 
         for task in tasks { task.cancel() }
         releaseDamaged.openAll()
-        for task in tasks { #expect(await task.value == nil) }
+        for task in tasks { #expect(try await task.completed() == nil) }
 
         #expect(damagedCalls.load(ordering: .sequentiallyConsistent) == 1)
         #expect(proxyCalls.load(ordering: .sequentiallyConsistent) == 0)
@@ -133,13 +134,13 @@ struct ThumbnailQueueRaceTests {
             defer { gate.openAll() }
 
             let cancelled = Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
-            await started.wait()
+            try await started.wait()
             cancelled.cancel()
             let replacement = Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
             gate.openAll()
 
-            #expect(await cancelled.value == nil, "round \(round)")
-            #expect(await replacement.value?.width == 360, "round \(round)")
+            #expect(try await cancelled.completed() == nil, "round \(round)")
+            #expect(try await replacement.completed()?.width == 360, "round \(round)")
             #expect(pipeline.cachedImage(for: ref, size: .grid, maximumPixelSize: 480)?.width == 360, "round \(round)")
             #expect(pipeline.activeFlightCount == 0, "round \(round)")
         }
@@ -149,14 +150,16 @@ struct ThumbnailQueueRaceTests {
         let templateURL = scratch.file("scroll-template.jpg")
         try Originals.writeImage(to: templateURL, type: .jpeg, width: 240, height: 160)
         let templateBytes = try Data(contentsOf: templateURL)
-        let refs = try (0..<240).map { index -> ArtworkReference in
+        let windowSize = 16
+        let itemCount = max(240, 4 * (windowSize + ImagePipeline.localConcurrency))
+        let refs = try (0..<itemCount).map { index -> ArtworkReference in
             let name = "scroll-\(index)"
             try templateBytes.write(to: URL(fileURLWithPath: "\(home.photoThumbnails)/\(name).grid.jpg"))
             return .photo(fingerprint: name, originalPath: "", hasThumbnail: false, hasProxy: false)
         }
         let gate = BlockingGate()
         let tracker = ConcurrencyTracker()
-        let firstWave = AsyncLatch(count: ImagePipeline.localConcurrency)
+        let firstWave = AsyncLatch(count: min(windowSize, ImagePipeline.localConcurrency))
         let pipeline = ImagePipeline(home: home, mounts: { Self.localTable }, decode: { path, size in
             let count = tracker.enter()
             if count <= ImagePipeline.localConcurrency {
@@ -169,7 +172,6 @@ struct ThumbnailQueueRaceTests {
         })
         defer { gate.openAll() }
 
-        let windowSize = 16
         var activeTasks: [Task<CGImage?, Never>] = []
         var cancelledTasks: [Task<CGImage?, Never>] = []
         var sawFirstWave = false
@@ -183,16 +185,16 @@ struct ThumbnailQueueRaceTests {
                 Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
             }
             if !sawFirstWave {
-                await firstWave.wait()
+                try await firstWave.wait()
                 sawFirstWave = true
             }
         }
         gate.openAll()
 
         for task in activeTasks {
-            #expect(await task.value?.width == 240)
+            #expect(try await task.completed()?.width == 240)
         }
-        for task in cancelledTasks { _ = await task.value }
+        for task in cancelledTasks { #expect(try await task.completed() == nil) }
         #expect(tracker.peak <= ImagePipeline.localConcurrency)
         #expect(tracker.total <= windowSize + ImagePipeline.localConcurrency * 2)
         #expect(tracker.total < refs.count / 2)
@@ -244,14 +246,14 @@ struct ThumbnailQueueRaceTests {
         corruptMode.store(true, ordering: .sequentiallyConsistent)
 
         let refreshTask = Task { await pipeline.image(for: target, size: .grid, maximumPixelSize: 480) }
-        await enteredCorrupt.wait()
+        try await enteredCorrupt.wait()
         for filler in fillers {
             #expect(await pipeline.image(for: filler, size: .grid, maximumPixelSize: 480) != nil)
         }
         #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
 
         finishCorrupt.openAll()
-        #expect(await refreshTask.value?.width == 300)
+        #expect(try await refreshTask.completed()?.width == 300)
         #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
     }
 
@@ -272,7 +274,7 @@ struct ThumbnailQueueRaceTests {
         defer { fallbackGate.openAll() }
 
         let slowFallback = Task { await pipeline.image(for: target, size: .grid, maximumPixelSize: 480) }
-        await fallbackStarted.wait()
+        try await fallbackStarted.wait()
 
         let gridURL = URL(fileURLWithPath: "\(home.photoThumbnails)/stale-evict.grid.jpg")
         try Originals.writeImage(to: gridURL, type: .jpeg, width: 320, height: 220)
@@ -285,7 +287,7 @@ struct ThumbnailQueueRaceTests {
         try #require(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
 
         fallbackGate.openAll()
-        _ = await slowFallback.value
+        #expect(try await slowFallback.completed()?.width == 480)
 
         withKnownIssue("ImagePipeline.Cache.store only guards against live NSCache entries, so evicting the newer entry allows an older in-flight fallback to repopulate the cache") {
             #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
@@ -312,28 +314,34 @@ struct ThumbnailQueueRaceTests {
         defer { firstGate.openAll() }
 
         let oldRequest = Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }
-        await firstStarted.wait()
+        try await firstStarted.wait()
 
         let replacement = scratch.file("newer-same-path.jpg")
         try Originals.writeImage(to: replacement, type: .jpeg, width: 420, height: 280)
         _ = try FileManager.default.replaceItemAt(thumbURL, withItemAt: replacement)
 
-        let newResult = await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480)
+        let fixedTime = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: fixedTime], ofItemAtPath: thumbURL.path)
+        let newResult = try await Task { await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480) }.completed()
         #expect(newResult?.width == 420)
         #expect(pipeline.cachedImage(for: ref, size: .grid, maximumPixelSize: 480)?.width == 420)
 
         firstGate.openAll()
-        _ = await oldRequest.value
+        _ = try await oldRequest.completed()
         #expect(pipeline.cachedImage(for: ref, size: .grid, maximumPixelSize: 480)?.width == 420)
         #expect(decodeCount.load(ordering: .sequentiallyConsistent) == 2)
 
         let sameSizeReplacement = scratch.file("same-bytes.jpg")
         try Data(contentsOf: thumbURL).write(to: sameSizeReplacement)
-        let oldAttributes = try FileManager.default.attributesOfItem(atPath: thumbURL.path)
-        if let mtime = oldAttributes[.modificationDate] as? Date {
-            try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: sameSizeReplacement.path)
-        }
+        var before = stat()
+        try #require(stat(thumbURL.path, &before) == 0)
         _ = try FileManager.default.replaceItemAt(thumbURL, withItemAt: sameSizeReplacement)
+        try FileManager.default.setAttributes([.modificationDate: fixedTime], ofItemAtPath: thumbURL.path)
+        var after = stat()
+        try #require(stat(thumbURL.path, &after) == 0)
+        try #require(before.st_ino != after.st_ino && before.st_size == after.st_size)
+        try #require(before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec)
+        try #require(before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec)
 
         #expect(await pipeline.image(for: ref, size: .grid, maximumPixelSize: 480)?.width == 420)
         #expect(decodeCount.load(ordering: .sequentiallyConsistent) == 3)
@@ -352,9 +360,9 @@ struct ThumbnailQueueRaceTests {
         for task in windowA.prefix(8) { task.cancel() }
 
         for task in windowB {
-            #expect(await task.value?.width == 300)
+            #expect(try await task.completed()?.width == 300)
         }
-        for task in windowA { _ = await task.value }
+        for task in windowA { _ = try await task.completed() }
         #expect(decodes.load(ordering: .sequentiallyConsistent) == refs.count)
         #expect(shared.activeFlightCount == 0)
 
@@ -488,11 +496,11 @@ struct ThumbnailQueueRaceTests {
                 for url in pathsB { group.addTask { _ = await volumePipeline.crop(at: url.path, maximumPixelSize: 160) } }
             }
         }
-        await bothActive.wait()
+        try await bothActive.wait()
         #expect(trackerA.current >= 1 && trackerB.current >= 1)
         releaseBoth.openAll()
-        await taskA.value
-        await taskB.value
+        try await taskA.completed()
+        try await taskB.completed()
 
         #expect(trackerA.peak <= ImagePipeline.volumeConcurrency)
         #expect(trackerB.peak <= ImagePipeline.volumeConcurrency)
@@ -512,21 +520,13 @@ struct ThumbnailQueueRaceTests {
         for root in transientRoots.dropLast() {
             #expect(await pruningPipeline.crop(at: root.appendingPathComponent("f.jpg").path, maximumPixelSize: 120) != nil)
         }
-        await pruningPipeline.waitForIdleVolumeQueues()
+        let deadline = ContinuousClock.now + .seconds(20)
+        while pruningPipeline.hasPendingVolumeOperations {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
         let finalRoot = try #require(transientRoots.last)
         #expect(await pruningPipeline.crop(at: finalRoot.appendingPathComponent("f.jpg").path, maximumPixelSize: 120) != nil)
         #expect(pruningPipeline.volumeQueueCount == 1)
-    }
-}
-
-private extension ImagePipeline {
-    func waitForIdleVolumeQueues() async {
-        let queues = volumeQueues.withLock { Array($0.values) }
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                for queue in queues { queue.waitUntilAllOperationsAreFinished() }
-                continuation.resume()
-            }
-        }
     }
 }

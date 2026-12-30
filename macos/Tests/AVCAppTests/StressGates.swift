@@ -1,39 +1,51 @@
 import Foundation
 import Synchronization
+import Testing
 
 final class AsyncLatch: Sendable {
-    private struct State {
-        var remaining: Int
-        var waiters: [CheckedContinuation<Void, Never>] = []
-    }
-
-    private let state: Mutex<State>
+    private let remaining: Mutex<Int>
+    private let completion = AsyncStream<Void>.makeStream()
 
     init(count: Int = 1) {
-        state = Mutex(State(remaining: max(0, count)))
+        precondition(count > 0)
+        remaining = Mutex(count)
     }
 
     func signal() {
-        let toResume: [CheckedContinuation<Void, Never>] = state.withLock { state in
-            guard state.remaining > 0 else { return [] }
-            state.remaining -= 1
-            guard state.remaining == 0 else { return [] }
-            let waiters = state.waiters
-            state.waiters.removeAll()
-            return waiters
+        let ready = remaining.withLock { count in
+            guard count > 0 else { return false }
+            count -= 1
+            return count == 0
         }
-        for waiter in toResume { waiter.resume() }
+        if ready { completion.continuation.finish() }
     }
 
-    func wait() async {
-        await withCheckedContinuation { continuation in
-            let ready = state.withLock { state -> Bool in
-                if state.remaining == 0 { return true }
-                state.waiters.append(continuation)
-                return false
-            }
-            if ready { continuation.resume() }
+    func reached(within timeout: Duration) async -> Bool {
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            completion.continuation.finish()
         }
+        defer { timer.cancel() }
+        for await _ in completion.stream {}
+        return remaining.withLock { $0 == 0 }
+    }
+
+    func wait(sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let ready = await reached(within: .seconds(20))
+        try #require(ready, "Timed out waiting for the expected work to start", sourceLocation: sourceLocation)
+    }
+}
+
+extension Task where Failure == Never {
+    func completed(sourceLocation: SourceLocation = #_sourceLocation) async throws -> Success {
+        let done = AsyncLatch()
+        // A task group would wait forever for a child stuck on a lost continuation.
+        Task<Void, Never> {
+            _ = await self.value
+            done.signal()
+        }
+        try await done.wait(sourceLocation: sourceLocation)
+        return await value
     }
 }
 
@@ -41,10 +53,11 @@ final class BlockingGate: Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     private let opened = Atomic(false)
 
-    @discardableResult
-    func wait(timeout: DispatchTimeInterval = .seconds(30)) -> Bool {
-        if opened.load(ordering: .sequentiallyConsistent) { return true }
-        return semaphore.wait(timeout: .now() + timeout) == .success
+    func wait(sourceLocation: SourceLocation = #_sourceLocation) {
+        if opened.load(ordering: .sequentiallyConsistent) { return }
+        if semaphore.wait(timeout: .now() + .seconds(30)) == .timedOut {
+            Issue.record("Blocking gate timed out before release", sourceLocation: sourceLocation)
+        }
     }
 
     func release(count: Int = 1) {

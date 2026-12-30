@@ -138,7 +138,7 @@ struct LargeLibraryStressTests {
             collected += page.items
             cursor = page.nextCursor
             pages += 1
-            #expect(pages <= reportedTotal + 4, "pagination must terminate cleanly")
+            try #require(pages <= reportedTotal + 4, "pagination must terminate cleanly")
         } while cursor != nil
         return (collected, pages, reportedTotal)
     }

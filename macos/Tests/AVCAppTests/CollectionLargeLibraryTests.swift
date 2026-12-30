@@ -45,11 +45,13 @@ struct CollectionLargeLibraryTests {
 
         var scrollSteps = 0
         while model.page?.nextCursor != nil {
-            await model.loadMoreIfNeeded(at: model.items.count - 1)
+            let previous = model.items.count
+            await model.loadMoreIfNeeded(at: previous - 1)
+            try #require(model.items.count > previous && model.items.count <= expectedTotal)
             scrollSteps += 1
-            #expect(scrollSteps < 20)
+            try #require(scrollSteps < 20)
         }
-        #expect(model.items.count == expectedTotal)
+        try #require(model.items.count == expectedTotal)
         #expect(Set(model.items.map(\.id)).count == expectedTotal)
 
         let deepSelection = model.items[expectedTotal - 5].id
