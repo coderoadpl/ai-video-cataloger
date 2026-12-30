@@ -142,8 +142,8 @@ The table below lists all 48 third-party JavaScript and runtime packages bundled
 
 | Asset | Version | Licence | Bundled source | Attribution / Source |
 | --- | --- | --- | --- | --- |
-| Google Material Icons (inlined SVG paths) | `inlined-svg` | `Apache-2.0` | `apps/web/src/components/ui/icons.tsx` | https://github.com/google/material-design-icons/blob/master/LICENSE |
-| World Atlas / Natural Earth 110m Land Basemap | `2.0.2` | `ISC (world-atlas); Public Domain (Natural Earth)` | `apps/web/src/features/map/basemap/land-110m.json` | world-atlas@2.0.2 (Natural Earth 1:110m land geometry) |
+| Google Material Icons (including adapted paths) | `inlined-svg` | `Apache-2.0` | `apps/web/src/components/ui/icons.tsx` | https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE |
+| World Atlas / Natural Earth 110m Land Basemap | `2.0.2` | `ISC (world-atlas); Public Domain (Natural Earth)` | `apps/web/src/features/map/basemap/land-110m.json` | world-atlas@2.0.2 (countries-110m.json, land object) |
 
 <!-- END GENERATED: BUNDLED_ASSETS -->
 

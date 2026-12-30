@@ -54,14 +54,14 @@
   "nonNpmAssets": [
     {
       "id": "material-icons-svg",
-      "name": "Google Material Icons (inlined SVG paths)",
+      "name": "Google Material Icons (including adapted paths)",
       "version": "inlined-svg",
       "license": "Apache-2.0",
       "repoAssetPath": "apps/web/src/components/ui/icons.tsx",
       "repoLicenseFile": "third-party/material-icons/LICENSE",
       "repoLicenseFileSha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
-      "source": "https://github.com/google/material-design-icons/blob/master/LICENSE",
-      "reason": "Inlined 24x24 Material Design SVG icon paths in apps/web/src/components/ui/icons.tsx, licensed under Apache-2.0."
+      "source": "https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE",
+      "reason": "Material Icons used in the inline SVG set, including changes to the camera lens, sync position and portrait frame. This attribution covers the Material artwork, not every path in the file."
     },
     {
       "id": "offline-map-basemap",
@@ -70,9 +70,9 @@
       "license": "ISC (world-atlas); Public Domain (Natural Earth)",
       "repoAssetPath": "apps/web/src/features/map/basemap/land-110m.json",
       "sourcePackage": "world-atlas",
-      "source": "world-atlas@2.0.2 (Natural Earth 1:110m land geometry)",
+      "source": "world-atlas@2.0.2 (countries-110m.json, land object)",
       "reason": "Pre-generated offline map land geometry derived from world-atlas 2.0.2 (ISC) and Natural Earth 1:110m public-domain data.",
-      "noticeText": "Derived from Natural Earth 1:110m Physical Vectors (Public Domain, https://www.naturalearthdata.com/) via world-atlas 2.0.2."
+      "noticeText": "Derived from the land object in world-atlas 2.0.2 countries-110m.json (Natural Earth 1:110m Admin 0 country boundaries, Public Domain, https://www.naturalearthdata.com/)."
     }
   ],
   "firstPartyAssets": [

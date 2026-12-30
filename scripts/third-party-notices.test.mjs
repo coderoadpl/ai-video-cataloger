@@ -162,6 +162,7 @@ const createSyntheticApp = ({ repoRoot, outputs, extraAsarFiles = {}, extraUnpac
   ]);
 
   const asarApi = {
+    statFile: () => ({ unpacked: false }),
     listPackage: () => [...asarFiles.keys()].map((entry) => `/${entry}`),
     extractFile: (_asarPath, entry) => {
       const normalized = entry.replace(/^\/+/, '');
@@ -415,6 +416,46 @@ describe('third-party notices generator, check mode, and violating probes', () =
 });
 
 describe('verifyPackagedAppNotices (packaged bundle refusal probes)', () => {
+  it('requires copied runtime packages and rejects missing, changed and extra runtime files', () => {
+    const { repoRoot, outputs } = createSyntheticFixture();
+    const runtimeDir = path.join(repoRoot, 'node_modules', '.pnpm', 'alpha@1.2.3', 'node_modules', 'alpha');
+    mkdirSync(path.join(runtimeDir, 'dist'));
+    writeFileSync(path.join(runtimeDir, 'dist', 'index.js'), 'export const ok = true;');
+    writeFileSync(path.join(runtimeDir, 'dist', 'data'), 'asset');
+    writeFileSync(path.join(repoRoot, 'electron-builder.config.js'), "export default { files: ['node_modules/alpha/dist/**/*', 'node_modules/alpha/package.json'] };");
+    expect(checkRepoNotices({ repoRoot, write: true }).ok).toBe(true);
+    const manifestPath = path.join(runtimeDir, 'package.json');
+    const manifest = readFileSync(manifestPath);
+    writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(manifest), keywords: ['fixture'], scripts: { test: 'example' } }));
+    const valid = {
+      'node_modules/alpha/package.json': manifest,
+      'node_modules/alpha/dist/index.js': 'export const ok = true;',
+      'node_modules/alpha/dist/data': 'asset',
+    };
+    const check = (extraAsarFiles, extraUnpackedFiles = {}, unpacked = false) => {
+      const { appPath, asarApi } = createSyntheticApp({ repoRoot, outputs, extraAsarFiles, extraUnpackedFiles });
+      if (unpacked) asarApi.statFile = (_path, entry) => ({ unpacked: entry.startsWith('node_modules/') });
+      return verifyPackagedAppNotices({ repoRoot, appPath, asarApi }).problems;
+    };
+    expect(check(valid)).toEqual([]);
+    const expanded = Object.fromEntries(Object.entries(valid).map(([file, bytes]) => [`Contents/Resources/app.asar.unpacked/${file}`, bytes]));
+    expect(check(valid, expanded, true)).toEqual([]);
+    expect(check(valid, {}, true).join(' ')).toContain('missing runtime file in app.asar.unpacked');
+    expect(check({ ...valid, 'node_modules/alpha/package.json': JSON.stringify({ ...JSON.parse(manifest), main: 'wrong.js' }) }).join(' ')).toContain('runtime file differs');
+    expect(check({}).join(' ')).toContain('missing runtime file');
+    expect(check({ 'node_modules/alpha/package.json': manifest, 'node_modules/alpha/dist/index.js': valid['node_modules/alpha/dist/index.js'] }).join(' ')).toContain('missing runtime file in app.asar: node_modules/alpha/dist/data');
+    expect(check({ 'node_modules/alpha/package.json': manifest }).join(' ')).toContain('missing runtime file');
+    expect(check({ ...valid, 'node_modules/alpha/dist/index.js': 'changed' }).join(' ')).toContain('runtime file differs');
+    expect(check({ ...valid, 'node_modules/alpha/dist/other.js': 'extra' }).join(' ')).toContain('unexpected runtime file');
+    expect(check({ ...valid, 'node_modules/beta/package.json': JSON.stringify({ name: 'beta', version: '2.0.0' }) }).join(' ')).toContain('unexpected runtime file');
+    expect(check(valid, { 'Contents/Resources/app.asar.unpacked/node_modules/alpha/node_modules/extra/index.js': 'extra' }).join(' ')).toContain('unexpected runtime file');
+  });
+
+  it('rejects a bundled module with missing package metadata rather than treating it as first party', () => {
+    const { repoRoot } = createSyntheticFixture({ extraRendererInputs: ['node_modules/no-manifest/index.js'] });
+    expect(collectShippedInventory({ repoRoot }).problems.join(' ')).toContain('unresolved package input');
+  });
+
   it('accepts a matching packaged app and refuses an extra package in app.asar, unpacked node_modules, unexpected native lib, tampered bundle, or removed notice entry', () => {
     const { repoRoot, outputs } = createSyntheticFixture();
     expect(checkRepoNotices({ repoRoot, write: true }).ok).toBe(true);

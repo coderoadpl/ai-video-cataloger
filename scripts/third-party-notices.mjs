@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { BUNDLE_META_REL_DIR, ESBUILD_TARGETS, extractEsbuildBundleMeta } from './bundle-meta.mjs';
 
@@ -558,6 +559,8 @@ export const collectShippedInventory = ({
       const pkg = resolvePackageFromInputPath(relInput, repoRoot, resolveCache);
       if (pkg !== null) {
         recordPackage(pkg, target);
+      } else if (toPosix(relInput).split('/').includes('node_modules')) {
+        problems.push(`unresolved package input in ${target}: ${relInput}`);
       } else {
         repoInputs.add(toPosix(relInput));
       }
@@ -1107,6 +1110,7 @@ export const verifyPackagedAppNotices = ({
   metaDir = path.join(repoRoot, BUNDLE_META_REL_DIR),
   overridesPath = path.join(repoRoot, OVERRIDES_REL),
   asarApi = null,
+  beforeSigning = false,
 } = {}) => {
   const problems = [];
   const inventory = collectShippedInventory({ repoRoot, metaDir, overridesPath });
@@ -1181,10 +1185,75 @@ export const verifyPackagedAppNotices = ({
     }
   };
 
+  const runtimeFiles = new Map();
+  for (const component of inventory.components) {
+    if (!component.targets.includes('node_modules')) continue;
+    const dir = path.join(repoRoot, component.relDir);
+    const files = [path.join(dir, 'package.json')];
+    const trees = component.name === 'onnxruntime-node' ? ['dist', 'bin/napi-v6/darwin/arm64'] : ['dist'];
+    for (const tree of trees) {
+      const shipped = walkFilesSync(path.join(dir, tree)).filter((file) => !file.endsWith('.d.ts'));
+      if (shipped.length === 0) problems.push(`missing installed runtime files: ${component.name}/${tree}`);
+      files.push(...shipped);
+    }
+    for (const file of files) {
+      const rel = `node_modules/${component.name}/${toPosix(path.relative(dir, file))}`;
+      runtimeFiles.set(rel, file);
+    }
+  }
+  if (runtimeFiles.has('node_modules/onnxruntime-node/package.json')) {
+    const link = path.join(resourcesDir, 'cli', 'node_modules');
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() !== true ||
+        readlinkSync(link) !== '../app.asar.unpacked/node_modules') {
+      problems.push('invalid or missing packaged CLI runtime link');
+    }
+  }
+  const checkRuntimeFile = (entry, readBytes) => {
+    const source = runtimeFiles.get(entry);
+    if (source === undefined) {
+      problems.push(`unexpected runtime file: ${entry}`);
+      return;
+    }
+    // Signing changes Mach-O bytes, so compare those before signing and verify the signature afterwards.
+    if (!beforeSigning && /\.(?:node|dylib)$/.test(entry)) return;
+    const expected = readFileSync(source);
+    const actual = readBytes();
+    if (expected.equals(actual)) return;
+    if (entry.endsWith('/package.json')) {
+      // electron-builder strips scripts and keywords from dependency manifests.
+      const manifest = JSON.parse(expected.toString('utf8'));
+      delete manifest.scripts;
+      delete manifest.keywords;
+      try {
+        if (isDeepStrictEqual(manifest, JSON.parse(actual.toString('utf8')))) return;
+      } catch {
+        problems.push(`unreadable runtime manifest: ${entry}`);
+      }
+    }
+    problems.push(`runtime file differs from installed package: ${entry}`);
+  };
+
   const asarEntrySet = new Set(asarEntries);
+  const directories = new Set(asarEntries.map((entry) => path.posix.dirname(entry)));
+  for (const entry of runtimeFiles.keys()) {
+    if (!asarEntrySet.has(entry)) {
+      problems.push(`missing runtime file in app.asar: ${entry}`);
+    }
+  }
+  const unpackedEntries = new Set();
   const seenAsarNodeModuleNames = new Set();
   for (const entry of asarEntries) {
+    if (entry.includes('/node_modules/')) problems.push(`unexpected nested package in app.asar: ${entry}`);
     if (entry.startsWith('node_modules/')) {
+      if (directories.has(entry)) continue;
+      if (asar.statFile(asarPath, entry).unpacked === true) {
+        unpackedEntries.add(entry);
+        continue;
+      }
+      if (/^node_modules\/onnxruntime-(?:node|common)\//.test(entry)) {
+        problems.push(`runtime file unavailable to packaged CLI: ${entry}`);
+      }
+      checkRuntimeFile(entry, () => asar.extractFile(asarPath, entry));
       if (path.basename(entry) === 'package.json') {
         checkPackageJsonBuffer(asar.extractFile(asarPath, entry), `app.asar/${entry}`);
       } else {
@@ -1261,6 +1330,12 @@ export const verifyPackagedAppNotices = ({
     }
 
     if (relFromApp.includes('/node_modules/')) {
+      const entry = relFromApp.slice('Contents/Resources/app.asar.unpacked/'.length);
+      if (!relFromApp.startsWith('Contents/Resources/app.asar.unpacked/') || !unpackedEntries.delete(entry)) {
+        problems.push(`unexpected runtime file outside app.asar inventory: ${relFromApp}`);
+      } else {
+        checkRuntimeFile(entry, () => readFileSync(absFile));
+      }
       if (path.basename(relFromApp) === 'package.json') {
         if (!statInfo.isSymbolicLink() && statInfo.isFile()) {
           checkPackageJsonBuffer(readFileSync(absFile), relFromApp);
@@ -1284,6 +1359,8 @@ export const verifyPackagedAppNotices = ({
       }
     }
   }
+
+  for (const entry of unpackedEntries) problems.push(`missing runtime file in app.asar.unpacked: ${entry}`);
 
   for (const [pkgName, spec] of Object.entries(inventory.overrides.externalNoticePackages)) {
     const resolved = resolveDirectNodeModulePackage(pkgName, repoRoot);

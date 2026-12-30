@@ -26,6 +26,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Fixed
 
+- Reject missing, altered or additional runtime modules during packaging and identify the offline map topology source in the bundled notices.
 - Hide empty folders in the Collection folder filter and tell folders with the same name apart by the part of their path that differs.
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.
 - Pause native catalog polling while its window is hidden, minimized or fully covered, and check for changes immediately when it becomes visible.

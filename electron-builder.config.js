@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { assertFfmpegBundleGate } from './scripts/ffmpeg-licence.mjs';
 import { resolveMacSigning } from './scripts/mac-signing.mjs';
-import { checkRepoNotices } from './scripts/third-party-notices.mjs';
+import { checkRepoNotices, verifyPackagedAppNotices } from './scripts/third-party-notices.mjs';
 
 const signing = resolveMacSigning(process.env);
 for (const warning of signing.warnings) console.warn(warning);
@@ -66,6 +66,14 @@ const config = {
     const cliNodeModules = path.join(resources, 'cli', 'node_modules');
     await rm(cliNodeModules, { recursive: true, force: true });
     await symlink(path.join('..', 'app.asar.unpacked', 'node_modules'), cliNodeModules);
+    const notices = verifyPackagedAppNotices({
+      appPath: path.resolve(resources, '../..'),
+      repoRoot: context.packager.projectDir,
+      beforeSigning: true,
+    });
+    if (!notices.ok) {
+      throw new Error(`third-party notices gate failed in afterPack:\n  - ${notices.problems.join('\n  - ')}`);
+    }
   },
   afterSign: async (context) => {
     if (context.electronPlatformName !== 'darwin') return;

@@ -1935,13 +1935,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================
-Asset: Google Material Icons (inlined SVG paths)
+Asset: Google Material Icons (including adapted paths)
 Version: inlined-svg
 Licence: Apache-2.0
 Bundled file: apps/web/src/components/ui/icons.tsx
-Source: https://github.com/google/material-design-icons/blob/master/LICENSE
+Source: https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE
 Licence source: repo file (third-party/material-icons/LICENSE)
-Note: Inlined 24x24 Material Design SVG icon paths in apps/web/src/components/ui/icons.tsx, licensed under Apache-2.0.
+Note: Material Icons used in the inline SVG set, including changes to the camera lens, sync position and portrait frame. This attribution covers the Material artwork, not every path in the file.
 --------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -2150,7 +2150,7 @@ Asset: World Atlas / Natural Earth 110m Land Basemap
 Version: 2.0.2
 Licence: ISC (world-atlas); Public Domain (Natural Earth)
 Bundled file: apps/web/src/features/map/basemap/land-110m.json
-Source: world-atlas@2.0.2 (Natural Earth 1:110m land geometry)
+Source: world-atlas@2.0.2 (countries-110m.json, land object)
 Licence source: world-atlas@2.0.2 (LICENSE)
 Note: Pre-generated offline map land geometry derived from world-atlas 2.0.2 (ISC) and Natural Earth 1:110m public-domain data.
 --------------------------------------------------------------------
@@ -2168,4 +2168,4 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-Derived from Natural Earth 1:110m Physical Vectors (Public Domain, https://www.naturalearthdata.com/) via world-atlas 2.0.2.
+Derived from the land object in world-atlas 2.0.2 countries-110m.json (Natural Earth 1:110m Admin 0 country boundaries, Public Domain, https://www.naturalearthdata.com/).
