@@ -1941,7 +1941,7 @@ Licence: Apache-2.0
 Bundled file: apps/web/src/components/ui/icons.tsx
 Source: https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE
 Licence source: repo file (third-party/material-icons/LICENSE)
-Note: Material Icons used in the inline SVG set, including changes to the camera lens, sync position and portrait frame. This attribution covers the Material artwork, not every path in the file.
+Note: Material Icons used in the inline SVG set include the unmodified image/camera (aperture), image/iso, action/search, image/image_not_supported, image/panorama and file/cloud_off paths. Adaptations include photo_camera (camera lens geometry), sync (shifted vertical position) and crop_portrait (taller portrait frame). This attribution covers Material artwork and its adaptations, not every path in the file.
 --------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004

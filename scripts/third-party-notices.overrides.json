@@ -61,7 +61,7 @@
       "repoLicenseFile": "third-party/material-icons/LICENSE",
       "repoLicenseFileSha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
       "source": "https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE",
-      "reason": "Material Icons used in the inline SVG set, including changes to the camera lens, sync position and portrait frame. This attribution covers the Material artwork, not every path in the file."
+      "reason": "Material Icons used in the inline SVG set include the unmodified image/camera (aperture), image/iso, action/search, image/image_not_supported, image/panorama and file/cloud_off paths. Adaptations include photo_camera (camera lens geometry), sync (shifted vertical position) and crop_portrait (taller portrait frame). This attribution covers Material artwork and its adaptations, not every path in the file."
     },
     {
       "id": "offline-map-basemap",

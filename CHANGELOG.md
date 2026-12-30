@@ -21,6 +21,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Changed
 
+- Replace six inline icons with official Google Material Icon paths and identify the remaining camera, sync and portrait frame adaptations in the third-party notices.
 - Package only the runtime modules the app loads (`onnxruntime-node` and `onnxruntime-common`); other production dependencies are bundled or unused at runtime and are no longer copied into `app.asar`.
 - Build bundled LGPL-2.1+ FFmpeg (`8.1.4`) and `ffprobe` with static `libdav1d` (`1.6.0`) from official verified source tarballs via `pnpm run ffmpeg:build` into `vendor/ffmpeg/darwin-arm64/` and package them alongside their upstream licence texts, compiled-file notices, and build recipe under `Contents/Resources/ffmpeg/`. AVI files with TrueMotion 1 video are no longer decoded.
 
