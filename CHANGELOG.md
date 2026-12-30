@@ -14,6 +14,10 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ## [Unreleased]
 
+### Added
+
+- `AVC_COLLECTION_BENCH=1 swift test --filter CollectionStressBenchmark` (run from `macos/`) runs an opt-in native Collection stress and memory benchmark across 1k, 10k and 100k synthetic items and repeated thumbnail passes, printing machine-readable JSON with median, spread, host load and memory footprint.
+
 ### Fixed
 
 - Hide empty folders in the Collection folder filter and tell folders with the same name apart by the part of their path that differs.

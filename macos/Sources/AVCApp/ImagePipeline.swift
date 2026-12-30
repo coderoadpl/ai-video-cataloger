@@ -44,11 +44,14 @@ final class ImagePipeline: Sendable {
 
     typealias Decode = @Sendable (_ path: String, _ maximumPixelSize: Int) -> CGImage?
 
+    static let localConcurrency = max(4, ProcessInfo.processInfo.activeProcessorCount - 2)
+    static let volumeConcurrency = 3
+
     private let home: CatalogHome
     let artwork: ArtworkResolver
     private let decode: Decode
     private let cache = Cache()
-    private let localQueue = OperationQueue.userInitiated(concurrency: max(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+    private let localQueue = OperationQueue.userInitiated(concurrency: localConcurrency)
     private struct FlightKey: Hashable {
         let name: String
         let maximumPixelSize: Int
@@ -72,6 +75,12 @@ final class ImagePipeline: Sendable {
     private let hooks: WorkHooks
     private let flights = Mutex<[FlightKey: [Waiter]]>([:])
     private let volumeQueues = Mutex<[String: OperationQueue]>([:])
+
+    var activeFlightCount: Int { flights.withLock(\.count) }
+    var hasPendingVolumeOperations: Bool {
+        volumeQueues.withLock { $0.values.contains { $0.operationCount > 0 } }
+    }
+    var volumeQueueCount: Int { volumeQueues.withLock(\.count) }
 
     init(
         home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits(),
@@ -111,7 +120,7 @@ final class ImagePipeline: Sendable {
         volumeQueues.withLock { queues in
             if queues[volume] == nil {
                 queues = queues.filter { $0.value.operationCount > 0 }
-                queues[volume] = .userInitiated(concurrency: 3)
+                queues[volume] = .userInitiated(concurrency: Self.volumeConcurrency)
             }
             queues[volume]?.addOperation(action)
         }
