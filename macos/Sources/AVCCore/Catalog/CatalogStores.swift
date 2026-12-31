@@ -71,6 +71,7 @@ actor PhotoStore {
     func page(_ request: SourceRequest) throws -> SourcePage { try read { try $0.collectionPage(request) } }
     func fingerprints(matching request: SourceRequest) throws -> [String] { try read { try $0.fingerprints(matching: request) } }
     func hiddenFingerprints() throws -> [String] { try read { try $0.hiddenFingerprints() } }
+    func folders() throws -> [FolderReference] { try read { try $0.folders() } }
     func folderPaths() throws -> [String] { try read { try $0.folderPaths() } }
     func facets() throws -> PhotoFacets { try read { try $0.facets() } }
     func detail(_ fingerprint: String) throws -> MediaDetail? { try read { try $0.detail(fingerprint) } }

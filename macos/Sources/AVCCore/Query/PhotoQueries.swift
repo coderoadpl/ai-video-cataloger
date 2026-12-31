@@ -80,13 +80,17 @@ struct PhotoQueries {
         let filters = request.filters
         var conditions = SQLConditions(alias: Self.dialect.alias)
         if let folderID = filters.folderID {
-            conditions.restrict(
-                to: """
-                SELECT fingerprint FROM photos WHERE folder_id = $folder
-                UNION SELECT fingerprint FROM photo_paths WHERE folder_id = $folder
-                """,
-                ["$folder": .text(folderID)]
-            )
+            if request.excludedFolderIDs.contains(folderID) {
+                conditions.add("0")
+            } else {
+                conditions.restrict(
+                    to: """
+                    SELECT fingerprint FROM photos WHERE folder_id = $folder
+                    UNION SELECT fingerprint FROM photo_paths WHERE folder_id = $folder
+                    """,
+                    ["$folder": .text(folderID)]
+                )
+            }
         }
         if let fingerprints = request.photoFingerprints {
             conditions.restrict(
@@ -114,6 +118,12 @@ struct PhotoQueries {
         if let to = filters.capturedTo { conditions.add("p.captured_at <= $capturedTo", ["$capturedTo": .text(to)]) }
         if let rating = filters.minimumRating {
             conditions.add("p.exif_rating BETWEEN $minimumRating AND 5", ["$minimumRating": .integer(Int64(rating))])
+        }
+        if !request.excludedFolderIDs.isEmpty {
+            conditions.add(
+                "p.folder_id NOT IN (SELECT value FROM json_each($excludedFolders))",
+                ["$excludedFolders": try .jsonList(request.excludedFolderIDs)]
+            )
         }
         if filters.hideUnavailable { conditions.add("p.missing_at IS NULL") }
         if let hidden = filters.hidden.clause(alias: "p") { conditions.add(hidden) }
@@ -146,6 +156,10 @@ struct PhotoQueries {
 
     func hiddenFingerprints() throws -> [String] {
         try reader.query("SELECT fingerprint FROM photos WHERE hidden_at IS NOT NULL ORDER BY fingerprint") { $0.string(0) }
+    }
+
+    func folders() throws -> [FolderReference] {
+        try reader.query("SELECT folder_id, current_path, display_name FROM photo_folders") { VideoQueries.folder($0, from: 0) }
     }
 
     func folderPaths() throws -> [String] {

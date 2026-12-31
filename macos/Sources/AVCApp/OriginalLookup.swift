@@ -49,11 +49,15 @@ final class OriginalLookup {
     }
 
     private nonisolated static func check(_ artwork: ArtworkReference, with resolver: ArtworkResolver) async -> OriginalAvailability? {
-        let request = CancellableRequest()
+        let request = CancellableRequest<OriginalAvailability>()
         let volume = resolver.mountPath(of: artwork) ?? ""
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                enqueue(onVolume: volume) { continuation.resume(returning: request.isActive ? resolver.original(of: artwork) : nil) }
+                guard request.attach(continuation) else { return }
+                enqueue(onVolume: volume) {
+                    guard request.isActive else { return }
+                    request.complete(with: resolver.original(of: artwork))
+                }
             }
         } onCancel: {
             request.cancel()

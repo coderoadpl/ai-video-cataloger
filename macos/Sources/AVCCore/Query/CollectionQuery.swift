@@ -94,7 +94,7 @@ struct SourceRequest: Sendable {
     let search: ParsedSearch?
     let broad: Bool
     var filters: CollectionFilters
-    let excludedFolderIDs: [String]
+    var excludedFolderIDs: [String]
     var photoFingerprints: [String]?
     let sort: CollectionSort
     var limit: Int

@@ -62,7 +62,8 @@ public final class CatalogLibrary: Sendable {
     }
 
     public func page(_ query: CollectionQuery, after cursor: CollectionCursor? = nil) async throws -> CollectionPage {
-        let request = try await request(for: query)
+        let table = query.filters.hideUnavailable ? mounts() : nil
+        let request = try await request(for: query, mounts: table)
         let cursor = cursor ?? CollectionCursor()
         let videoRequest = request.at(cursor.video)
         async let videoPage = query.filters.supportsVideos
@@ -71,7 +72,7 @@ public final class CatalogLibrary: Sendable {
 
         var photoPage = SourcePage()
         if query.filters.supportsPhotos {
-            let photoRequest = try await photoRequest(from: request).at(cursor.photo)
+            let photoRequest = try await photoRequest(from: request, mounts: table).at(cursor.photo)
             photoPage = try await reading(photos) {
                 try await $0.page(query.media.includesPhotos ? photoRequest : photoRequest.countingOnly())
             } ?? SourcePage()
@@ -80,36 +81,47 @@ public final class CatalogLibrary: Sendable {
     }
 
     public func identifiers(matching query: CollectionQuery) async throws -> [MediaID] {
-        let request = try await request(for: query)
+        let table = query.filters.hideUnavailable ? mounts() : nil
+        let request = try await request(for: query, mounts: table)
         async let videoFingerprints = query.media.includesVideos && query.filters.supportsVideos
             ? backgroundVideos.fingerprints(matching: request)
             : []
         var photoFingerprints: [String] = []
         if query.media.includesPhotos, query.filters.supportsPhotos {
-            let photoRequest = try await photoRequest(from: request)
+            let photoRequest = try await photoRequest(from: request, mounts: table)
             photoFingerprints = try await reading(backgroundPhotos) { try await $0.fingerprints(matching: photoRequest) } ?? []
         }
         return try await videoFingerprints.map { MediaID(media: .video, fingerprint: $0) }
             + photoFingerprints.map { MediaID(media: .photo, fingerprint: $0) }
     }
 
-    private func request(for query: CollectionQuery) async throws -> SourceRequest {
+    private func request(for query: CollectionQuery, mounts table: MountTable?) async throws -> SourceRequest {
         let sort = query.resolvedSort
         guard sort != .relevance || query.text != nil else { throw CatalogError.relevanceRequiresQuery }
+        let excludedFolderIDs = if let table, query.filters.supportsVideos {
+            Self.offlineFolderIDs(in: try await backgroundVideos.folders(), mounts: table)
+        } else {
+            [String]()
+        }
         return SourceRequest(
             search: try query.text.map(ParsedSearch.init),
             broad: query.broad,
             filters: query.filters,
-            excludedFolderIDs: query.filters.hideUnavailable ? try await offlineFolderIDs() : [],
+            excludedFolderIDs: excludedFolderIDs,
             sort: sort,
             limit: query.limit
         )
     }
 
-    private func photoRequest(from request: SourceRequest) async throws -> SourceRequest {
+    private func photoRequest(from request: SourceRequest, mounts table: MountTable?) async throws -> SourceRequest {
         var request = request
         let people = request.filters.people
         request.filters = try await photoFilters(request.filters)
+        request.excludedFolderIDs = if let table {
+            Self.offlineFolderIDs(in: try await reading(backgroundPhotos) { try await $0.folders() } ?? [], mounts: table)
+        } else {
+            []
+        }
         request.photoFingerprints = people.isEmpty ? nil : try await backgroundVideos.photoFingerprints(forPeople: people)
         return request
     }
@@ -161,9 +173,8 @@ public final class CatalogLibrary: Sendable {
         return translated
     }
 
-    private func offlineFolderIDs() async throws -> [String] {
-        let table = mounts()
-        return try await backgroundVideos.folders().filter { table.state(ofPath: $0.path) == .offline }.map(\.folderID)
+    private static func offlineFolderIDs(in folders: [FolderReference], mounts table: MountTable) -> [String] {
+        folders.filter { table.state(ofPath: $0.path) == .offline }.map(\.folderID).sorted()
     }
 
     public func count(_ query: CollectionQuery) async throws -> Int {
