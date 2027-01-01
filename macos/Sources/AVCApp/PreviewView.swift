@@ -40,7 +40,7 @@ struct PreviewView: View {
         guard !Task.isCancelled else { return }
         switch artwork {
         case .photo: showsOriginal = true
-        case .video: await model.playback.play(URL(fileURLWithPath: path))
+        case .video: await model.playback.play(.original(atPath: path))
         }
     }
 
@@ -72,7 +72,7 @@ struct PreviewView: View {
             }
             if lookup.looksAvailable {
                 Button(text("Open Original")) {
-                    if let path = lookup.path(for: request) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                    if let path = lookup.path(for: request) { NSWorkspace.shared.open(.original(atPath: path)) }
                 }
             }
         }

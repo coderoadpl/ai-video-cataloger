@@ -239,12 +239,7 @@ extension ImageWorkTests {
             try Originals.writeImage(to: file, type: .jpeg, width: 200, height: 150)
         }
 
-        let sharedStarted = Signal()
-        let otherStarted = Signal(count: others.count)
-        let firstJoin = Signal()
-        let secondJoin = Signal()
-        let joins = Counter()
-        let queuedDecoded = Counter()
+        let (sharedStarted, otherStarted, joins, queuedDecoded, returned) = (Counter(), Counter(), Counter(), Counter(), Counter())
         let sharedGate = DispatchSemaphore(value: 0)
         let otherGate = DispatchSemaphore(value: 0)
         defer {
@@ -259,47 +254,40 @@ extension ImageWorkTests {
         ])
         let pipeline = ImagePipeline(home: home, mounts: { table }, decode: { path, size in
             if path == shared.path {
-                sharedStarted.fire()
+                sharedStarted.add()
                 _ = sharedGate.wait(timeout: .now() + 60)
             } else if path.hasPrefix(stalled.path + "/other-") {
-                otherStarted.fire()
+                otherStarted.add()
                 _ = otherGate.wait(timeout: .now() + 60)
             } else if path == queuedFile.path {
                 queuedDecoded.add()
             }
             return ImageDecoder.decode(path: path, maximumPixelSize: size)
-        }, hooks: .init(afterJoin: {
-            joins.add()
-            if joins.count == 1 { firstJoin.fire() }
-            if joins.count == 2 { secondJoin.fire() }
-        }))
+        }, hooks: .init(afterJoin: joins.add))
 
-        let leaderDone = Signal()
         let leader = Task {
             let image = await pipeline.crop(at: shared.path, maximumPixelSize: 200)
-            leaderDone.fire()
+            returned.add()
             return image
         }
-        try #require(await sharedStarted.wait())
+        try await waitUntil { sharedStarted.count == 1 }
 
-        let cancelledFollowerDone = Signal()
         let cancelledFollower = Task {
             let image = await pipeline.crop(at: shared.path, maximumPixelSize: 200)
-            cancelledFollowerDone.fire()
+            returned.add()
             return image
         }
-        try #require(await firstJoin.wait())
+        try await waitUntil { joins.count == 1 }
 
         let activeFollower = Task { await pipeline.crop(at: shared.path, maximumPixelSize: 200) }
-        try #require(await secondJoin.wait())
+        try await waitUntil { joins.count == 2 }
 
         let blockers = others.map { file in Task { await pipeline.crop(at: file.path, maximumPixelSize: 200) } }
-        try #require(await otherStarted.wait())
+        try await waitUntil { otherStarted.count == others.count }
 
-        let queuedDone = Signal()
         let queued = Task {
             let image = await pipeline.crop(at: queuedFile.path, maximumPixelSize: 200)
-            queuedDone.fire()
+            returned.add()
             return image
         }
         try await waitUntil { pipeline.pendingOperationCount(on: stalled.path) == others.count + 2 }
@@ -309,9 +297,7 @@ extension ImageWorkTests {
         leader.cancel()
 
         #expect(await pipeline.crop(at: healthyFile.path, maximumPixelSize: 200) != nil)
-        #expect(await cancelledFollowerDone.wait(within: .seconds(2)))
-        #expect(await queuedDone.wait(within: .seconds(2)))
-        #expect(await leaderDone.wait(within: .seconds(2)))
+        try await waitUntil { returned.count == 3 }
 
         sharedGate.signal()
         for _ in others { otherGate.signal() }
@@ -321,62 +307,5 @@ extension ImageWorkTests {
         #expect(await activeFollower.value?.width == 200)
         for blocker in blockers { _ = await blocker.value }
         #expect(queuedDecoded.count == 0)
-    }
-}
-
-private final class Signal: Sendable {
-    private struct State {
-        var remaining: Int
-        var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-        var cancelled: Set<UUID> = []
-    }
-
-    private let state: Mutex<State>
-
-    init(count: Int = 1) { state = Mutex(State(remaining: count)) }
-
-    func fire() {
-        let waiters = state.withLock { state -> [CheckedContinuation<Bool, Never>] in
-            guard state.remaining > 0 else { return [] }
-            state.remaining -= 1
-            guard state.remaining == 0 else { return [] }
-            let waiters = Array(state.waiters.values)
-            state.waiters.removeAll()
-            return waiters
-        }
-        for waiter in waiters { waiter.resume(returning: true) }
-    }
-
-    func wait(within limit: Duration = .seconds(10)) async -> Bool {
-        let id = UUID()
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                await withTaskCancellationHandler {
-                    await withCheckedContinuation { continuation in
-                        let immediate: Bool? = self.state.withLock { state in
-                            if state.cancelled.remove(id) != nil { return false }
-                            if state.remaining == 0 { return true }
-                            state.waiters[id] = continuation
-                            return nil
-                        }
-                        if let immediate { continuation.resume(returning: immediate) }
-                    }
-                } onCancel: {
-                    let continuation = self.state.withLock { state -> CheckedContinuation<Bool, Never>? in
-                        if let waiter = state.waiters.removeValue(forKey: id) { return waiter }
-                        state.cancelled.insert(id)
-                        return nil
-                    }
-                    continuation?.resume(returning: false)
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(for: limit)
-                return false
-            }
-            let result = await group.next() ?? false
-            group.cancelAll()
-            return result
-        }
     }
 }

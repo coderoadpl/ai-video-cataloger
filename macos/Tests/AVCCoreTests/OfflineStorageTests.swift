@@ -137,6 +137,11 @@ struct OfflineStorageTests {
         UPDATE photo_paths SET folder_id = '\(offlinePhotoFolderID)',
             current_path = replace(current_path, '\(originalPhotoFolderPath)', '\(offlinePhotoFolder)')
         WHERE folder_id = '\(originalPhotoFolderID)';
+        INSERT INTO photo_paths (fingerprint, current_path, folder_id, size, mtime_ms, last_seen_at)
+        SELECT fingerprint, '\(offlinePhotoFolder)/copy.jpg', '\(offlinePhotoFolderID)', 1, 0, '2026-01-01T00:00:00.000Z' FROM photos
+        WHERE folder_id <> '\(offlinePhotoFolderID)' AND missing_at IS NULL AND hidden_at IS NULL
+            AND fingerprint IN (SELECT fingerprint FROM photo_analyses)
+        ORDER BY fingerprint LIMIT 1;
         """)
 
         let isMounted = Atomic(false)
@@ -193,11 +198,15 @@ struct OfflineStorageTests {
 
         var offlineFolderQuery = CollectionQuery()
         offlineFolderQuery.filters.folderID = offlinePhotoFolderID
+        let copiedToOfflineFolder = try await library.page(offlineFolderQuery).items
+            .filter { !$0.isMissing && !$0.artwork.originalPath.hasPrefix(share) }.map(\.id)
+        try #require(!copiedToOfflineFolder.isEmpty)
         offlineFolderQuery.filters.hideUnavailable = true
         let offlineFolderPage = try await library.page(offlineFolderQuery)
-        #expect(offlineFolderPage.items.isEmpty && offlineFolderPage.total == 0 && offlineFolderPage.photoMatches == 0)
-        #expect(try await library.count(offlineFolderQuery) == 0)
-        #expect(try await library.identifiers(matching: offlineFolderQuery).isEmpty)
+        #expect(offlineFolderPage.items.map(\.id) == copiedToOfflineFolder)
+        #expect(offlineFolderPage.total == copiedToOfflineFolder.count && offlineFolderPage.photoMatches == copiedToOfflineFolder.count)
+        #expect(try await library.count(offlineFolderQuery) == copiedToOfflineFolder.count)
+        #expect(Set(try await library.identifiers(matching: offlineFolderQuery)) == Set(copiedToOfflineFolder))
 
         let searchTerm = try #require(offlinePhotos.first?.tags.first)
         for sort in [CollectionSort.relevance, .nameAscending] {

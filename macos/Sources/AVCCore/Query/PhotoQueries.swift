@@ -80,17 +80,13 @@ struct PhotoQueries {
         let filters = request.filters
         var conditions = SQLConditions(alias: Self.dialect.alias)
         if let folderID = filters.folderID {
-            if request.excludedFolderIDs.contains(folderID) {
-                conditions.add("0")
-            } else {
-                conditions.restrict(
-                    to: """
-                    SELECT fingerprint FROM photos WHERE folder_id = $folder
-                    UNION SELECT fingerprint FROM photo_paths WHERE folder_id = $folder
-                    """,
-                    ["$folder": .text(folderID)]
-                )
-            }
+            conditions.restrict(
+                to: """
+                SELECT fingerprint FROM photos WHERE folder_id = $folder
+                UNION SELECT fingerprint FROM photo_paths WHERE folder_id = $folder
+                """,
+                ["$folder": .text(folderID)]
+            )
         }
         if let fingerprints = request.photoFingerprints {
             conditions.restrict(

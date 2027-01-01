@@ -58,7 +58,7 @@ extension LibraryModel {
     }
 
     func reveal(_ plan: RevealPlan) {
-        if !plan.paths.isEmpty { showInFinder(plan.paths.map { URL(fileURLWithPath: $0) }) }
+        if !plan.paths.isEmpty { showInFinder(plan.paths.map(URL.original(atPath:))) }
         revealed = plan
     }
 

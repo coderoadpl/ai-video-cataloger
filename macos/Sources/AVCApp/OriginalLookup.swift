@@ -76,6 +76,11 @@ final class OriginalLookup {
     }
 }
 
+extension URL {
+    // `fileURLWithPath` reads the disk to tell folders from files, which would freeze the main thread on a stalled volume.
+    static func original(atPath path: String) -> URL { URL(filePath: path, directoryHint: .notDirectory) }
+}
+
 struct FileCheckIndicator: View {
     let text: Localization
 

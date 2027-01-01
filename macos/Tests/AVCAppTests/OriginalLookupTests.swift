@@ -172,20 +172,19 @@ struct OriginalLookupTests {
             .init(artwork: .photo(fingerprint: path, originalPath: path, hasThumbnail: false, hasProxy: false), mounts: 0)
         }
 
-        let blockedDone = LookupSignal()
+        let returned = Atomic(0)
         let firstBlocked = Task {
             await OriginalLookup(patience: .seconds(60)).resolve(wanted("\(stalledVolume)/0-\(Self.slow)"), with: disk.resolver)
-            blockedDone.fire()
+            returned.add(1, ordering: .sequentiallyConsistent)
         }
         let otherBlockers = (1..<OriginalLookup.checksPerVolume).map { index in
             Task { await OriginalLookup(patience: .seconds(60)).resolve(wanted("\(stalledVolume)/\(index)-\(Self.slow)"), with: disk.resolver) }
         }
         try await waitUntil { disk.checks == OriginalLookup.checksPerVolume }
 
-        let queuedDone = LookupSignal()
         let queued = Task {
             await OriginalLookup(patience: .seconds(60)).resolve(wanted("\(stalledVolume)/queued-\(Self.slow)"), with: disk.resolver)
-            queuedDone.fire()
+            returned.add(1, ordering: .sequentiallyConsistent)
         }
         try await waitUntil {
             OriginalLookup.queues.withLock { $0[stalledVolume]?.operationCount ?? 0 } == OriginalLookup.checksPerVolume + 1
@@ -199,8 +198,7 @@ struct OriginalLookupTests {
         await healthy.resolve(healthyRequest, with: disk.resolver)
         #expect(healthy.path(for: healthyRequest) == "\(healthyVolume)/fast.jpg")
 
-        #expect(await queuedDone.wait(within: .seconds(2)))
-        #expect(await blockedDone.wait(within: .seconds(2)))
+        try await waitUntil { returned.load(ordering: .sequentiallyConsistent) == 2 }
 
         otherBlockers.forEach { $0.cancel() }
         disk.wakeUp(checks: OriginalLookup.checksPerVolume)
@@ -208,6 +206,15 @@ struct OriginalLookupTests {
         await queued.value
         for blocker in otherBlockers { await blocker.value }
         #expect(disk.checks == OriginalLookup.checksPerVolume + 1)
+    }
+
+    @Test func urlsOfOriginalsAreMadeWithoutReadingTheDisk() throws {
+        let scratch = try ScratchDirectory()
+        let folder = scratch.file("looks-like-a-file.mov")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(URL(fileURLWithPath: folder.path).hasDirectoryPath)
+        #expect(!URL.original(atPath: folder.path).hasDirectoryPath)
+        #expect(URL.original(atPath: folder.path).path == folder.path)
     }
 
     @Test func previewAndInspectorCheckFilesOffTheMainThread() async throws {
@@ -233,60 +240,6 @@ struct OriginalLookupTests {
             disk.wakeUp(checks: 50)
             try await app.waitUntil("the \(name) is done checking") { !AccessibleElement.shows("Checking the file…", in: window) }
             #expect(disk.checks > 0 && disk.checksOnTheMainThread == 0, "\(name)")
-        }
-    }
-}
-
-private final class LookupSignal: Sendable {
-    private struct State {
-        var fired = false
-        var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
-        var cancelled: Set<UUID> = []
-    }
-
-    private let state = Mutex(State())
-
-    func fire() {
-        let waiters = state.withLock { state -> [CheckedContinuation<Bool, Never>] in
-            guard !state.fired else { return [] }
-            state.fired = true
-            let waiters = Array(state.waiters.values)
-            state.waiters.removeAll()
-            return waiters
-        }
-        for waiter in waiters { waiter.resume(returning: true) }
-    }
-
-    func wait(within limit: Duration = .seconds(10)) async -> Bool {
-        let id = UUID()
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                await withTaskCancellationHandler {
-                    await withCheckedContinuation { continuation in
-                        let immediate: Bool? = self.state.withLock { state in
-                            if state.cancelled.remove(id) != nil { return false }
-                            if state.fired { return true }
-                            state.waiters[id] = continuation
-                            return nil
-                        }
-                        if let immediate { continuation.resume(returning: immediate) }
-                    }
-                } onCancel: {
-                    let continuation = self.state.withLock { state -> CheckedContinuation<Bool, Never>? in
-                        if let waiter = state.waiters.removeValue(forKey: id) { return waiter }
-                        state.cancelled.insert(id)
-                        return nil
-                    }
-                    continuation?.resume(returning: false)
-                }
-            }
-            group.addTask {
-                try? await Task.sleep(for: limit)
-                return false
-            }
-            let result = await group.next() ?? false
-            group.cancelAll()
-            return result
         }
     }
 }

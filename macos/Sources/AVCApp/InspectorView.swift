@@ -137,7 +137,7 @@ private struct FileActions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Button(text("Reveal in Finder"), systemImage: "folder") {
-                if let path = lookup.path(for: request) { model.showInFinder([URL(fileURLWithPath: path)]) }
+                if let path = lookup.path(for: request) { model.showInFinder([.original(atPath: path)]) }
             }
             .disabled(!lookup.looksAvailable || detail.isMissing)
             if lookup.isSlow {

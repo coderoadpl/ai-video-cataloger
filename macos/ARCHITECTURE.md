@@ -157,7 +157,9 @@ and later while another process keeps writing.
   once the mounts have changed. References from a movie to other files are not
   followed.
 - Decoded images live in an `NSCache` limited to 256 MB and 2,000 images. A
-  request whose cell scrolled away is cancelled before it decodes. A proxy shown
+  request whose cell scrolled away returns at once, even when its volume is
+  stalled, and is not decoded if it has not started. A read that already started
+  cannot be interrupted, so it keeps its slot in that volume's queue. A proxy shown
   in place of an unreadable original is never stored as the original, so the next
   request tries the original again.
 - The preview and the inspector check whether the original exists on a background
@@ -246,6 +248,8 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
   these checks and for decoding, so a stalled share delays neither local thumbnails
   nor other volumes.
 - Decoding uses `CGImageSource` thumbnails away from the main actor.
+- URLs of originals are made with an explicit "not a directory" hint. Without it
+  Foundation reads the disk, which would freeze the main thread on a stalled volume.
 
 Tests verify the first three with a recording file-system probe.
 
@@ -253,7 +257,7 @@ Tests verify the first three with a recording file-system probe.
 
 | Area | Electron | Native |
 |---|---|---|
-| Hide unavailable files | Probes each folder | Mount table plus the stored `missing_at` |
+| Hide unavailable files | Probes each video folder; photos are hidden only by the stored `missing_at` | Mount table plus the stored `missing_at`, for videos and photos |
 | Map | Sends all points, clusters in the renderer | Queries by viewport and clusters natively |
 | People page | Hidden when `faces_enabled` is off | Always listed |
 | Language | `ui_language` in the settings | The language macOS picks for the app: English or Polish |
