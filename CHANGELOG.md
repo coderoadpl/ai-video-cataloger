@@ -18,7 +18,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 - Exclude photos on disconnected drives when "Hide Unavailable Files" is enabled in the native macOS Collection, keeping pages, counts, search and selections aligned and refreshing the view on mount changes.
 - Return immediately from cancelled native macOS image loads and original-file checks instead of waiting for a stalled drive to respond, while keeping per-volume concurrency limits intact.
-- Keep the native macOS window responsive when a video is previewed, opened or revealed in Finder from a stalled network drive.
+- Keep the native macOS window responsive when a video on a stalled network drive is previewed, and open original files asynchronously.
 - Prevent older native macOS thumbnail decodes from re-entering the memory cache after a newer entry has been evicted, and keep failing refreshes from returning superseded cached images.
 - Hide empty folders in the Collection folder filter and tell folders with the same name apart by the part of their path that differs.
 - Detect changed SQLite/WAL headers during native catalog copies even when file sizes and timestamps stay equal.

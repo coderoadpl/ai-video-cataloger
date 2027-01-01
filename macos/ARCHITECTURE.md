@@ -250,6 +250,8 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 - Decoding uses `CGImageSource` thumbnails away from the main actor.
 - URLs of originals are made with an explicit "not a directory" hint. Without it
   Foundation reads the disk, which would freeze the main thread on a stalled volume.
+  Open Original uses the asynchronous `NSWorkspace` call. Reveal in Finder has no
+  asynchronous variant, so it can still wait for a stalled volume.
 
 Tests verify the first three with a recording file-system probe.
 

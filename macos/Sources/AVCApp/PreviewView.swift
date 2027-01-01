@@ -72,7 +72,8 @@ struct PreviewView: View {
             }
             if lookup.looksAvailable {
                 Button(text("Open Original")) {
-                    if let path = lookup.path(for: request) { NSWorkspace.shared.open(.original(atPath: path)) }
+                    guard let path = lookup.path(for: request) else { return }
+                    NSWorkspace.shared.open(.original(atPath: path), configuration: .init(), completionHandler: nil)
                 }
             }
         }
