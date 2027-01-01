@@ -121,4 +121,16 @@ struct LibraryModelTests {
         await model.reloadCollection()
         #expect(model.selection == nil && !model.isPreviewing)
     }
+
+    @Test func mountChangesRefreshCollectionKeyOnlyWhenHidingUnavailable() {
+        model.hidesUnavailable = false
+        let beforeShowingAll = RootView.collectionKey(for: model)
+        model.volumesChanged()
+        #expect(RootView.collectionKey(for: model) == beforeShowingAll)
+
+        model.hidesUnavailable = true
+        let beforeHiding = RootView.collectionKey(for: model)
+        model.volumesChanged()
+        #expect(RootView.collectionKey(for: model) != beforeHiding)
+    }
 }

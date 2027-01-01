@@ -236,4 +236,142 @@ struct ImagePipelineTests {
         let cached = references.filter { pipeline.cachedImage(for: $0, size: .preview, maximumPixelSize: 1600) != nil }
         #expect(cached.count == 1)
     }
+
+    @Test func staleFallbackNeverReEntersCacheAfterNewerEntryIsEvicted() async throws {
+        let target = try photo("evicted-stale")
+        let evictors = try (0..<8).map { try photo("evictor-\($0)") }
+        let started = Atomic(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
+        let pipeline = ImagePipeline(home: home, mounts: { table }, limits: .init(images: 2), decode: { path, size in
+            let image = ImageDecoder.decode(path: path, maximumPixelSize: size)
+            if path.hasSuffix("evicted-stale.jpg"), !started.exchange(true, ordering: .sequentiallyConsistent) {
+                _ = release.wait(timeout: .now() + 30)
+            }
+            return image
+        })
+
+        let stale = Task { await pipeline.image(for: target, size: .grid, maximumPixelSize: 480) }
+        try await HostedApp.waitUntil("the stale fallback decode starts") { started.load(ordering: .sequentiallyConsistent) }
+
+        try writeThumbnail("evicted-stale", width: 320)
+        #expect(await gridWidth(target, in: pipeline) == 320)
+        #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480)?.width == 320)
+
+        for evictor in evictors {
+            #expect(await pipeline.image(for: evictor, size: .grid, maximumPixelSize: 480) != nil)
+        }
+        try #require(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
+
+        release.signal()
+        #expect(await stale.value?.width == 480)
+        #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
+        try await HostedApp.waitUntil("ordering metadata is released once requests finish") { pipeline.trackedOrderingCount == 0 }
+    }
+
+    @Test(arguments: [false, true])
+    func failingRefreshDoesNotReturnSupersededCachedImage(evictNewer: Bool) async throws {
+        let target = try photo("superseded-\(evictNewer)", proxy: false)
+        let evictors = try (0..<8).map { try photo("superseded-evictor-\(evictNewer)-\($0)") }
+        let corruptMode = Atomic(false)
+        let started = Atomic(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
+        let pipeline = ImagePipeline(home: home, mounts: { table }, limits: .init(images: 2), decode: { path, size in
+            if path.hasSuffix("superseded-\(evictNewer).grid.jpg"),
+               corruptMode.load(ordering: .sequentiallyConsistent),
+               !started.exchange(true, ordering: .sequentiallyConsistent) {
+                _ = release.wait(timeout: .now() + 30)
+                return nil
+            }
+            return ImageDecoder.decode(path: path, maximumPixelSize: size)
+        })
+
+        try writeThumbnail("superseded-\(evictNewer)", width: 300)
+        #expect(await gridWidth(target, in: pipeline) == 300)
+
+        let thumbnailPath = "\(home.photoThumbnails)/superseded-\(evictNewer).grid.jpg"
+        try Data("bad".utf8).write(to: URL(fileURLWithPath: thumbnailPath))
+        corruptMode.store(true, ordering: .sequentiallyConsistent)
+
+        let staleRefresh = Task { await pipeline.image(for: target, size: .grid, maximumPixelSize: 480) }
+        try await HostedApp.waitUntil("the failing refresh starts") { started.load(ordering: .sequentiallyConsistent) }
+
+        corruptMode.store(false, ordering: .sequentiallyConsistent)
+        try writeThumbnail("superseded-\(evictNewer)", width: 360)
+        #expect(await gridWidth(target, in: pipeline) == 360)
+        #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480)?.width == 360)
+
+        if evictNewer {
+            for evictor in evictors {
+                #expect(await pipeline.image(for: evictor, size: .grid, maximumPixelSize: 480) != nil)
+            }
+            try #require(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
+        }
+
+        release.signal()
+        let returnedWidth = await staleRefresh.value?.width
+        if evictNewer {
+            #expect(returnedWidth == nil)
+            #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480) == nil)
+        } else {
+            #expect(returnedWidth == 360)
+            #expect(pipeline.cachedImage(for: target, size: .grid, maximumPixelSize: 480)?.width == 360)
+        }
+        try await HostedApp.waitUntil("ordering metadata is released once requests finish") { pipeline.trackedOrderingCount == 0 }
+    }
+
+    @Test(arguments: [false, true])
+    func nonCacheableOriginalFallbackDoesNotReturnSupersededCachedOriginal(evictNewer: Bool) async throws {
+        let name = "orig-fallback-\(evictNewer)"
+        let target = try photo(name)
+        let evictors = try (0..<8).map { try photo("orig-evictor-\(evictNewer)-\($0)") }
+        let originalURL = scratch.file(name)
+        let corruptMode = Atomic(false)
+        let started = Atomic(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let table = MountTable(mounts: [.init(path: "/", isLocal: true)])
+        let pipeline = ImagePipeline(home: home, mounts: { table }, limits: .init(images: 2), decode: { path, size in
+            if path == originalURL.path,
+               corruptMode.load(ordering: .sequentiallyConsistent),
+               !started.exchange(true, ordering: .sequentiallyConsistent) {
+                _ = release.wait(timeout: .now() + 30)
+                return nil
+            }
+            return ImageDecoder.decode(path: path, maximumPixelSize: size)
+        })
+
+        try Originals.writeImage(to: originalURL, type: .jpeg, width: 1000, height: 600)
+        #expect(await pipeline.image(for: target, size: .original, maximumPixelSize: 3200)?.width == 1000)
+
+        try Data("bad".utf8).write(to: originalURL)
+        corruptMode.store(true, ordering: .sequentiallyConsistent)
+        let staleOriginal = Task { await pipeline.image(for: target, size: .original, maximumPixelSize: 3200) }
+        try await HostedApp.waitUntil("the failing original decode starts") { started.load(ordering: .sequentiallyConsistent) }
+
+        corruptMode.store(false, ordering: .sequentiallyConsistent)
+        try Originals.writeImage(to: originalURL, type: .jpeg, width: 1200, height: 800)
+        #expect(await pipeline.image(for: target, size: .original, maximumPixelSize: 3200)?.width == 1200)
+
+        if evictNewer {
+            for evictor in evictors {
+                #expect(await pipeline.image(for: evictor, size: .preview, maximumPixelSize: 1600) != nil)
+            }
+            try #require(pipeline.cachedImage(for: target, size: .original, maximumPixelSize: 3200) == nil)
+        }
+
+        release.signal()
+        let returnedWidth = await staleOriginal.value?.width
+        if evictNewer {
+            #expect(returnedWidth == Self.proxyWidth)
+            #expect(pipeline.cachedImage(for: target, size: .original, maximumPixelSize: 3200) == nil)
+        } else {
+            #expect(returnedWidth == 1200)
+            #expect(pipeline.cachedImage(for: target, size: .original, maximumPixelSize: 3200)?.width == 1200)
+        }
+        try await HostedApp.waitUntil("ordering metadata is released once requests finish") { pipeline.trackedOrderingCount == 0 }
+    }
 }

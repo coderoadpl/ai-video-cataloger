@@ -115,4 +115,126 @@ struct OfflineStorageTests {
         #expect(available.items == everything.items.filter { !$0.isMissing && !$0.artwork.originalPath.hasPrefix(folder) })
         #expect(available.total < everything.total)
     }
+
+    @Test func hidingUnavailableDropsOfflinePhotosAndVideosAcrossPagesCountsIdentifiersAndSearch() async throws {
+        let fixture = try SyntheticHome()
+        let offlineVideoFolder = share + "/offline-videos"
+        let offlinePhotoFolder = share + "/offline-photos"
+        let offlinePhotoFolderID = FolderIdentity.derivedID(forPath: offlinePhotoFolder)
+        let originalPhotoFolderPath = "/synthetic/library/photos/roll-0001"
+        let originalPhotoFolderID = FolderIdentity.derivedID(forPath: originalPhotoFolderPath)
+
+        try CatalogWriter(path: fixture.home.catalogDatabase).execute("""
+        UPDATE folders SET current_path = '\(offlineVideoFolder)' WHERE folder_id = 'folder-0001';
+        UPDATE files SET missing_at = NULL WHERE folder_id = 'folder-0001';
+        """)
+        try CatalogWriter(path: fixture.home.photosDatabase).execute("""
+        UPDATE photo_folders SET folder_id = '\(offlinePhotoFolderID)', current_path = '\(offlinePhotoFolder)'
+        WHERE folder_id = '\(originalPhotoFolderID)';
+        UPDATE photos SET folder_id = '\(offlinePhotoFolderID)',
+            current_path = replace(current_path, '\(originalPhotoFolderPath)', '\(offlinePhotoFolder)'), missing_at = NULL
+        WHERE folder_id = '\(originalPhotoFolderID)';
+        UPDATE photo_paths SET folder_id = '\(offlinePhotoFolderID)',
+            current_path = replace(current_path, '\(originalPhotoFolderPath)', '\(offlinePhotoFolder)')
+        WHERE folder_id = '\(originalPhotoFolderID)';
+        INSERT INTO photo_paths (fingerprint, current_path, folder_id, size, mtime_ms, last_seen_at)
+        SELECT fingerprint, '\(offlinePhotoFolder)/copy.jpg', '\(offlinePhotoFolderID)', 1, 0, '2026-01-01T00:00:00.000Z' FROM photos
+        WHERE folder_id <> '\(offlinePhotoFolderID)' AND missing_at IS NULL AND hidden_at IS NULL
+            AND fingerprint IN (SELECT fingerprint FROM photo_analyses)
+        ORDER BY fingerprint LIMIT 1;
+        """)
+
+        let isMounted = Atomic(false)
+        let mounts: @Sendable () -> MountTable = {
+            let boot = MountTable.Mount(path: "/", isLocal: true)
+            let external = MountTable.Mount(path: share, isLocal: false)
+            return MountTable(mounts: isMounted.load(ordering: .sequentiallyConsistent) ? [boot, external] : [boot])
+        }
+        let library = try await CatalogLibrary(home: fixture.home, mounts: mounts)
+
+        func collectAll(_ query: CollectionQuery) async throws -> (items: [CollectionItem], first: CollectionPage) {
+            let first = try await library.page(query)
+            var items = first.items
+            var cursor = first.nextCursor
+            while let next = cursor {
+                let page = try await library.page(query, after: next)
+                items += page.items
+                cursor = page.nextCursor
+            }
+            return (items, first)
+        }
+
+        var baselineQuery = CollectionQuery()
+        baselineQuery.limit = 500
+        let baseline = try await library.page(baselineQuery).items
+        let offlineVideos = baseline.filter { $0.media == .video && $0.artwork.originalPath.hasPrefix(offlineVideoFolder) }
+        let offlinePhotos = baseline.filter { $0.media == .photo && $0.artwork.originalPath.hasPrefix(offlinePhotoFolder) }
+        try #require(!offlineVideos.isEmpty && !offlinePhotos.isEmpty)
+
+        let expectedVideos = baseline.filter { $0.media == .video && !$0.isMissing && !$0.artwork.originalPath.hasPrefix(offlineVideoFolder) }
+        let expectedPhotos = baseline.filter { $0.media == .photo && !$0.isMissing && !$0.artwork.originalPath.hasPrefix(offlinePhotoFolder) }
+
+        for scope in [MediaScope.all, .video, .photo] {
+            var query = CollectionQuery()
+            query.media = scope
+            query.filters.hideUnavailable = true
+            query.limit = 7
+
+            let (paged, first) = try await collectAll(query)
+            let expected: [CollectionItem] = switch scope {
+            case .all: expectedVideos + expectedPhotos
+            case .video: expectedVideos
+            case .photo: expectedPhotos
+            }
+
+            #expect(paged.allSatisfy { !$0.isMissing && !$0.artwork.originalPath.hasPrefix(share) }, "scope \(scope)")
+            #expect(Set(paged.map(\.id)) == Set(expected.map(\.id)), "scope \(scope)")
+            #expect(first.videoMatches == expectedVideos.count, "scope \(scope)")
+            #expect(first.photoMatches == expectedPhotos.count, "scope \(scope)")
+            #expect(first.total == expected.count, "scope \(scope)")
+            #expect(try await library.count(query) == expected.count, "scope \(scope)")
+            #expect(Set(try await library.identifiers(matching: query)) == Set(expected.map(\.id)), "scope \(scope)")
+        }
+
+        var offlineFolderQuery = CollectionQuery()
+        offlineFolderQuery.filters.folderID = offlinePhotoFolderID
+        let copiedToOfflineFolder = try await library.page(offlineFolderQuery).items
+            .filter { !$0.isMissing && !$0.artwork.originalPath.hasPrefix(share) }.map(\.id)
+        try #require(!copiedToOfflineFolder.isEmpty)
+        offlineFolderQuery.filters.hideUnavailable = true
+        let offlineFolderPage = try await library.page(offlineFolderQuery)
+        #expect(offlineFolderPage.items.map(\.id) == copiedToOfflineFolder)
+        #expect(offlineFolderPage.total == copiedToOfflineFolder.count && offlineFolderPage.photoMatches == copiedToOfflineFolder.count)
+        #expect(try await library.count(offlineFolderQuery) == copiedToOfflineFolder.count)
+        #expect(Set(try await library.identifiers(matching: offlineFolderQuery)) == Set(copiedToOfflineFolder))
+
+        let searchTerm = try #require(offlinePhotos.first?.tags.first)
+        for sort in [CollectionSort.relevance, .nameAscending] {
+            var unfilteredSearch = CollectionQuery()
+            unfilteredSearch.text = searchTerm
+            unfilteredSearch.sort = sort
+            unfilteredSearch.limit = 500
+            let allMatches = try await library.page(unfilteredSearch).items
+            let expectedMatches = allMatches.filter { !$0.isMissing && !$0.artwork.originalPath.hasPrefix(share) }
+
+            var filteredSearch = unfilteredSearch
+            filteredSearch.filters.hideUnavailable = true
+            let page = try await library.page(filteredSearch)
+            #expect(page.items.allSatisfy { !$0.isMissing && !$0.artwork.originalPath.hasPrefix(share) })
+            #expect(Set(page.items.map(\.id)) == Set(expectedMatches.map(\.id)))
+            #expect(page.total == expectedMatches.count)
+            #expect(try await library.count(filteredSearch) == expectedMatches.count)
+            #expect(Set(try await library.identifiers(matching: filteredSearch)) == Set(expectedMatches.map(\.id)))
+        }
+
+        isMounted.store(true, ordering: .sequentiallyConsistent)
+        var reconnectedQuery = CollectionQuery()
+        reconnectedQuery.media = .photo
+        reconnectedQuery.filters.hideUnavailable = true
+        reconnectedQuery.limit = 500
+        let reconnected = try await library.page(reconnectedQuery)
+        #expect(reconnected.items.filter { $0.artwork.originalPath.hasPrefix(offlinePhotoFolder) }.count == offlinePhotos.count)
+        #expect(reconnected.photoTotal == expectedPhotos.count + offlinePhotos.count)
+        #expect(try await library.count(reconnectedQuery) == reconnected.photoTotal)
+    }
 }

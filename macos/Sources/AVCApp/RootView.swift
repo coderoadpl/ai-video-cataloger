@@ -12,9 +12,14 @@ struct RootView: View {
         let generation: Int
     }
 
-    private struct CollectionKey: Hashable {
+    struct CollectionKey: Hashable {
         let query: CollectionQuery
         let generation: Int
+        let mounts: Int
+    }
+
+    static func collectionKey(for model: LibraryModel) -> CollectionKey {
+        CollectionKey(query: model.query, generation: model.generation, mounts: model.hidesUnavailable ? model.mountGeneration : 0)
     }
 
     private struct DetailKey: Hashable {
@@ -39,7 +44,7 @@ struct RootView: View {
         content
             .task { await model.open() }
             .task(id: OverviewKey(isReady: model.library != nil, generation: model.generation)) { await model.loadOverview() }
-            .task(id: CollectionKey(query: model.query, generation: model.generation)) {
+            .task(id: Self.collectionKey(for: model)) {
                 if !model.searchText.isEmpty { try? await Task.sleep(for: Self.typingPause) }
                 guard !Task.isCancelled else { return }
                 await model.reloadCollection()

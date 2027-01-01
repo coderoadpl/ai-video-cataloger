@@ -2,10 +2,55 @@ import AVCCore
 import AppKit
 import Synchronization
 
-final class CancellableRequest: Sendable {
-    private let isCancelled = Atomic(false)
-    var isActive: Bool { !isCancelled.load(ordering: .relaxed) }
-    func cancel() { isCancelled.store(true, ordering: .relaxed) }
+final class CancellableRequest<Value: Sendable>: Sendable {
+    private enum State {
+        case waiting(CheckedContinuation<Value?, Never>?)
+        case cancelled
+        case completed
+    }
+
+    private let state = Mutex<State>(.waiting(nil))
+    private let cancelled = Atomic(false)
+
+    var isActive: Bool { !cancelled.load(ordering: .acquiring) }
+
+    func attach(_ continuation: CheckedContinuation<Value?, Never>) -> Bool {
+        let shouldResumeNil = state.withLock { state -> Bool in
+            switch state {
+            case .waiting(nil):
+                state = .waiting(continuation)
+                return false
+            case .waiting(.some):
+                preconditionFailure("Continuation attached twice")
+            case .cancelled, .completed:
+                return true
+            }
+        }
+        if shouldResumeNil {
+            continuation.resume(returning: nil)
+            return false
+        }
+        return true
+    }
+
+    func complete(with value: Value?) {
+        let continuation = state.withLock { state -> CheckedContinuation<Value?, Never>? in
+            guard case .waiting(let continuation) = state else { return nil }
+            state = .completed
+            return continuation
+        }
+        continuation?.resume(returning: value)
+    }
+
+    func cancel() {
+        cancelled.store(true, ordering: .releasing)
+        let continuation = state.withLock { state -> CheckedContinuation<Value?, Never>? in
+            guard case .waiting(let continuation) = state else { return nil }
+            state = .cancelled
+            return continuation
+        }
+        continuation?.resume(returning: nil)
+    }
 }
 
 final class ImagePipeline: Sendable {
@@ -24,15 +69,57 @@ final class ImagePipeline: Sendable {
     }
 
     private final class Cache: @unchecked Sendable {
-        let entries = NSCache<NSString, Entry>()
-        let sequence = Mutex<UInt64>(0)
+        private struct Ordering {
+            var sequence: UInt64 = 0
+            // Keeps latest stored sequence per key only while concurrent requests for that key exist, so ordering survives eviction without unbounded growth.
+            var active: [String: Int] = [:]
+            var latestStored: [String: UInt64] = [:]
+        }
 
-        func begin() -> UInt64 { sequence.withLock { $0 += 1; return $0 } }
+        let entries = NSCache<NSString, Entry>()
+        private let ordering = Mutex(Ordering())
+
+        var trackedOrderingCount: Int {
+            ordering.withLock { $0.active.count + $0.latestStored.count }
+        }
+
+        func begin(for name: String) -> UInt64 {
+            ordering.withLock { ordering in
+                ordering.sequence += 1
+                ordering.active[name, default: 0] += 1
+                return ordering.sequence
+            }
+        }
+
+        func end(for name: String) {
+            ordering.withLock { ordering in
+                guard let count = ordering.active[name] else { return }
+                if count <= 1 {
+                    ordering.active.removeValue(forKey: name)
+                    ordering.latestStored.removeValue(forKey: name)
+                } else {
+                    ordering.active[name] = count - 1
+                }
+            }
+        }
 
         func store(_ entry: Entry, name: String) {
-            sequence.withLock { _ in
+            ordering.withLock { ordering in
+                if let latest = ordering.latestStored[name], latest > entry.request { return }
                 if let newer = entries.object(forKey: name as NSString), newer.request > entry.request { return }
                 entries.setObject(entry, forKey: name as NSString, cost: entry.image.bytesPerRow * entry.image.height)
+                if ordering.active[name, default: 0] > 1 || ordering.latestStored[name] != nil {
+                    ordering.latestStored[name] = entry.request
+                }
+            }
+        }
+
+        func fallbackImage(for name: String, previous: Entry?) -> CGImage? {
+            ordering.withLock { ordering in
+                if let current = entries.object(forKey: name as NSString) { return current.image }
+                guard let previous else { return nil }
+                if let latest = ordering.latestStored[name], latest > previous.request { return nil }
+                return previous.image
             }
         }
     }
@@ -55,9 +142,19 @@ final class ImagePipeline: Sendable {
         let stamps: [FileStamp]
     }
     private struct Waiter {
-        let request: CancellableRequest
+        let request: CancellableRequest<CGImage>
         let number: UInt64
-        let continuation: CheckedContinuation<CGImage?, Never>
+    }
+    private struct Flight {
+        var waiters: [Waiter]
+        var fallbackNumber: UInt64
+
+        mutating func pruneInactive() {
+            for waiter in waiters where !waiter.request.isActive {
+                fallbackNumber = max(fallbackNumber, waiter.number)
+            }
+            waiters.removeAll { !$0.request.isActive }
+        }
     }
     struct WorkHooks: Sendable {
         var beforeCandidates: @Sendable () -> Void = {}
@@ -70,8 +167,14 @@ final class ImagePipeline: Sendable {
         var tried: [FileStamp]?
     }
     private let hooks: WorkHooks
-    private let flights = Mutex<[FlightKey: [Waiter]]>([:])
+    private let flights = Mutex<[FlightKey: Flight]>([:])
     private let volumeQueues = Mutex<[String: OperationQueue]>([:])
+
+    var trackedOrderingCount: Int { cache.trackedOrderingCount }
+
+    func pendingOperationCount(on volume: String) -> Int {
+        volumeQueues.withLock { $0[volume]?.operationCount ?? 0 }
+    }
 
     init(
         home: CatalogHome, mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current, limits: Limits = Limits(),
@@ -123,55 +226,79 @@ final class ImagePipeline: Sendable {
         candidates: @escaping @Sendable () -> [String]
     ) async -> CGImage? {
         let name = key as String
-        let request = CancellableRequest()
+        let request = CancellableRequest<CGImage>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
+                guard request.attach(continuation) else { return }
                 enqueue(on: volume) { [self] in
-                    guard request.isActive else { continuation.resume(returning: nil); return }
+                    guard request.isActive else { return }
                     hooks.beforeCandidates()
+                    guard request.isActive else { return }
                     // Numbered here, not when queued, so that waiting in the queue does not make a new look at the files count as old.
-                    let number = cache.begin()
+                    let number = cache.begin(for: name)
                     let paths = candidates()
+                    guard request.isActive else { cache.end(for: name); return }
                     let external = paths.first { !($0 == home.root || $0.hasPrefix(home.root + "/")) }
                     let target = external.flatMap { artwork.mountPath(atPath: $0) }
                     let refresh: @Sendable () -> Void = { [self] in
-                        guard request.isActive else { continuation.resume(returning: nil); return }
+                        defer { cache.end(for: name) }
+                        guard request.isActive else { return }
                         if let cached = cache.entries.object(forKey: name as NSString), cached.isCurrent(for: paths) {
+                            guard request.isActive else { return }
                             cache.store(Entry(image: cached.image, tried: cached.tried, request: number), name: name)
-                            continuation.resume(returning: cached.image)
+                            request.complete(with: cached.image)
                             return
                         }
                         let key = FlightKey(name: name, maximumPixelSize: maximumPixelSize, stamps: paths.map(FileStamp.init(path:)))
-                        let first = flights.withLock { flights in
-                            let first = flights[key] == nil
-                            flights[key, default: []].append(Waiter(request: request, number: number, continuation: continuation))
-                            return first
+                        enum Action { case lead, follow, cancelled }
+                        let action: Action = flights.withLock { flights in
+                            guard request.isActive else { return .cancelled }
+                            let waiter = Waiter(request: request, number: number)
+                            if var flight = flights[key] {
+                                flight.pruneInactive()
+                                flight.waiters.append(waiter)
+                                flight.fallbackNumber = max(flight.fallbackNumber, number)
+                                flights[key] = flight
+                                return .follow
+                            }
+                            flights[key] = Flight(waiters: [waiter], fallbackNumber: number)
+                            return .lead
                         }
-                        guard first else { return hooks.afterJoin() }
-                        var abandoned: [Waiter]?
+                        switch action {
+                        case .cancelled: return
+                        case .follow: hooks.afterJoin(); return
+                        case .lead: break
+                        }
+                        var abandoned = false
                         let result = refreshedImage(name, from: paths, maximumPixelSize, isCacheable, while: {
                             hooks.beforeActiveCheck()
                             let active = flights.withLock { flights in
-                                if flights[key]?.contains(where: { $0.request.isActive }) == true { return true }
-                                abandoned = flights.removeValue(forKey: key)
+                                guard var flight = flights[key] else { return false }
+                                flight.pruneInactive()
+                                if !flight.waiters.isEmpty {
+                                    flights[key] = flight
+                                    return true
+                                }
+                                flights.removeValue(forKey: key)
+                                abandoned = true
                                 return false
                             }
                             if !active { hooks.afterAbandon() }
                             return active
                         })
-                        let waiters: [Waiter]
-                        if let abandoned { waiters = abandoned } else {
-                            waiters = flights.withLock { flights in
-                                let waiters = flights.removeValue(forKey: key) ?? []
-                                if let image = result.image, let tried = result.tried,
-                                   let latest = (waiters.filter { $0.request.isActive }.map(\.number).max() ?? waiters.map(\.number).max()) {
-                                    cache.store(Entry(image: image, tried: tried, request: latest), name: name)
-                                }
-                                return waiters
+                        guard !abandoned else { return }
+                        let waiters = flights.withLock { flights in
+                            guard let flight = flights.removeValue(forKey: key) else { return [Waiter]() }
+                            if let image = result.image, let tried = result.tried {
+                                let latest = flight.waiters.filter { $0.request.isActive }.map(\.number).max()
+                                    ?? flight.fallbackNumber
+                                cache.store(Entry(image: image, tried: tried, request: latest), name: name)
                             }
+                            return flight.waiters
                         }
-                        for waiter in waiters { waiter.continuation.resume(returning: waiter.request.isActive ? result.image : nil) }
+                        for waiter in waiters { waiter.request.complete(with: waiter.request.isActive ? result.image : nil) }
                     }
+                    guard request.isActive else { cache.end(for: name); return }
                     // Candidate resolution can probe original files, so it too belongs to that volume's queue.
                     if target == volume { refresh() } else { enqueue(on: target, refresh) }
                 }
@@ -191,11 +318,13 @@ final class ImagePipeline: Sendable {
             let stamp = FileStamp(path: path)
             tried.append(stamp)
             guard stamp.exists, let image = decode(path, maximumPixelSize) else { continue }
-            guard isCacheable(path) else { return RefreshResult(image: cached?.image ?? image) }
+            guard isCacheable(path) else {
+                return RefreshResult(image: cache.fallbackImage(for: name, previous: cached) ?? image)
+            }
             guard zip(paths, tried).allSatisfy({ FileStamp(path: $0) == $1 }) else { return RefreshResult(image: image) }
             return RefreshResult(image: image, tried: tried)
         }
-        return RefreshResult(image: cached?.image)
+        return RefreshResult(image: cache.fallbackImage(for: name, previous: cached))
     }
 
     private static func key(_ reference: ArtworkReference, _ size: ArtworkSize, _ maximumPixelSize: Int) -> NSString {

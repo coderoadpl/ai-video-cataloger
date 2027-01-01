@@ -161,6 +161,62 @@ struct OriginalLookupTests {
         #expect(!lookup.isSlow && lookup.looksAvailable)
     }
 
+    @Test func cancelledQueuedAndBlockedChecksReturnPromptlyWhileVolumeIsStalled() async throws {
+        let tag = UUID().uuidString.prefix(8)
+        let stalledVolume = "/synthetic/stalled-cancel-\(tag)"
+        let healthyVolume = "/synthetic/healthy-cancel-\(tag)"
+        let disk = SlowDisk(slowFile: Self.slow, volumes: [stalledVolume, healthyVolume])
+        defer { disk.wakeUp(checks: OriginalLookup.checksPerVolume + 4) }
+
+        func wanted(_ path: String) -> OriginalLookup.Request {
+            .init(artwork: .photo(fingerprint: path, originalPath: path, hasThumbnail: false, hasProxy: false), mounts: 0)
+        }
+
+        let returned = Atomic(0)
+        let firstBlocked = Task {
+            await OriginalLookup(patience: .seconds(60)).resolve(wanted("\(stalledVolume)/0-\(Self.slow)"), with: disk.resolver)
+            returned.add(1, ordering: .sequentiallyConsistent)
+        }
+        let otherBlockers = (1..<OriginalLookup.checksPerVolume).map { index in
+            Task { await OriginalLookup(patience: .seconds(60)).resolve(wanted("\(stalledVolume)/\(index)-\(Self.slow)"), with: disk.resolver) }
+        }
+        try await waitUntil { disk.checks == OriginalLookup.checksPerVolume }
+
+        let queued = Task {
+            await OriginalLookup(patience: .seconds(60)).resolve(wanted("\(stalledVolume)/queued-\(Self.slow)"), with: disk.resolver)
+            returned.add(1, ordering: .sequentiallyConsistent)
+        }
+        try await waitUntil {
+            OriginalLookup.queues.withLock { $0[stalledVolume]?.operationCount ?? 0 } == OriginalLookup.checksPerVolume + 1
+        }
+
+        queued.cancel()
+        firstBlocked.cancel()
+
+        let healthy = OriginalLookup(patience: .seconds(60))
+        let healthyRequest = wanted("\(healthyVolume)/fast.jpg")
+        await healthy.resolve(healthyRequest, with: disk.resolver)
+        #expect(healthy.path(for: healthyRequest) == "\(healthyVolume)/fast.jpg")
+
+        try await waitUntil { returned.load(ordering: .sequentiallyConsistent) == 2 }
+
+        otherBlockers.forEach { $0.cancel() }
+        disk.wakeUp(checks: OriginalLookup.checksPerVolume)
+        await firstBlocked.value
+        await queued.value
+        for blocker in otherBlockers { await blocker.value }
+        #expect(disk.checks == OriginalLookup.checksPerVolume + 1)
+    }
+
+    @Test func urlsOfOriginalsAreMadeWithoutReadingTheDisk() throws {
+        let scratch = try ScratchDirectory()
+        let folder = scratch.file("looks-like-a-file.mov")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #expect(URL(fileURLWithPath: folder.path).hasDirectoryPath)
+        #expect(!URL.original(atPath: folder.path).hasDirectoryPath)
+        #expect(URL.original(atPath: folder.path).path == folder.path)
+    }
+
     @Test func previewAndInspectorCheckFilesOffTheMainThread() async throws {
         let app = try await HostedApp()
         defer { app.close() }

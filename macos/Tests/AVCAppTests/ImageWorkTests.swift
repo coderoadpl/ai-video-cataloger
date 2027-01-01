@@ -153,9 +153,9 @@ extension ImageWorkTests {
         let request = Task { await pipeline.image(for: reference, size: .preview, maximumPixelSize: 400) }
         try await waitUntil { started.count == 1 }
         request.cancel()
-        release.signal()
         #expect(await request.value == nil)
-        #expect(pipeline.cachedImage(for: reference, size: .preview, maximumPixelSize: 400) != nil)
+        release.signal()
+        try await waitUntil { pipeline.cachedImage(for: reference, size: .preview, maximumPixelSize: 400) != nil }
     }
 }
 
@@ -223,5 +223,89 @@ extension ImageWorkTests {
         finish.signal()
         #expect(second != nil)
         #expect(await first.value == nil)
+    }
+
+    @Test func cancelledWaitersAndQueuedLoadsReturnPromptlyWhileVolumeIsStalled() async throws {
+        let stalled = scratch.file("stalled-vol")
+        let healthy = scratch.file("healthy-vol")
+        for directory in [stalled, healthy] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let shared = stalled.appendingPathComponent("shared.jpg")
+        let others = (0..<2).map { stalled.appendingPathComponent("other-\($0).jpg") }
+        let queuedFile = stalled.appendingPathComponent("queued.jpg")
+        let healthyFile = healthy.appendingPathComponent("ok.jpg")
+        for file in [shared, queuedFile, healthyFile] + others {
+            try Originals.writeImage(to: file, type: .jpeg, width: 200, height: 150)
+        }
+
+        let (sharedStarted, otherStarted, joins, queuedDecoded, returned) = (Counter(), Counter(), Counter(), Counter(), Counter())
+        let sharedGate = DispatchSemaphore(value: 0)
+        let otherGate = DispatchSemaphore(value: 0)
+        defer {
+            sharedGate.signal()
+            for _ in others { otherGate.signal() }
+        }
+
+        let table = MountTable(mounts: [
+            .init(path: stalled.path, isLocal: false),
+            .init(path: healthy.path, isLocal: false),
+            .init(path: "/", isLocal: true),
+        ])
+        let pipeline = ImagePipeline(home: home, mounts: { table }, decode: { path, size in
+            if path == shared.path {
+                sharedStarted.add()
+                _ = sharedGate.wait(timeout: .now() + 60)
+            } else if path.hasPrefix(stalled.path + "/other-") {
+                otherStarted.add()
+                _ = otherGate.wait(timeout: .now() + 60)
+            } else if path == queuedFile.path {
+                queuedDecoded.add()
+            }
+            return ImageDecoder.decode(path: path, maximumPixelSize: size)
+        }, hooks: .init(afterJoin: joins.add))
+
+        let leader = Task {
+            let image = await pipeline.crop(at: shared.path, maximumPixelSize: 200)
+            returned.add()
+            return image
+        }
+        try await waitUntil { sharedStarted.count == 1 }
+
+        let cancelledFollower = Task {
+            let image = await pipeline.crop(at: shared.path, maximumPixelSize: 200)
+            returned.add()
+            return image
+        }
+        try await waitUntil { joins.count == 1 }
+
+        let activeFollower = Task { await pipeline.crop(at: shared.path, maximumPixelSize: 200) }
+        try await waitUntil { joins.count == 2 }
+
+        let blockers = others.map { file in Task { await pipeline.crop(at: file.path, maximumPixelSize: 200) } }
+        try await waitUntil { otherStarted.count == others.count }
+
+        let queued = Task {
+            let image = await pipeline.crop(at: queuedFile.path, maximumPixelSize: 200)
+            returned.add()
+            return image
+        }
+        try await waitUntil { pipeline.pendingOperationCount(on: stalled.path) == others.count + 2 }
+
+        cancelledFollower.cancel()
+        queued.cancel()
+        leader.cancel()
+
+        #expect(await pipeline.crop(at: healthyFile.path, maximumPixelSize: 200) != nil)
+        try await waitUntil { returned.count == 3 }
+
+        sharedGate.signal()
+        for _ in others { otherGate.signal() }
+        #expect(await cancelledFollower.value == nil)
+        #expect(await queued.value == nil)
+        #expect(await leader.value == nil)
+        #expect(await activeFollower.value?.width == 200)
+        for blocker in blockers { _ = await blocker.value }
+        #expect(queuedDecoded.count == 0)
     }
 }
