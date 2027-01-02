@@ -239,6 +239,18 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 
 - Availability comes from the system mount table (`getfsstat` with `MNT_NOWAIT`),
   never from a `stat` of the original path.
+- The app shares one mount scan on a dedicated serial queue, outside its state
+  lock. Mount notifications invalidate the two-second cache by advancing an
+  epoch; the main actor never waits for a scan in that invalidation. An older
+  scan cannot repopulate the invalidated cache, and repeated invalidations during
+  a scan coalesce into one follow-up for the latest epoch. A synchronous
+  background caller can still block while a scan is stalled. It accepts a scan
+  that began at or after its entry epoch, even if later notifications invalidate
+  that result or the cache expires before the caller resumes; a caller arriving
+  after invalidation cannot receive the earlier scan. Existing production scan
+  consumers run outside the main actor. There is no empty-table UI fallback,
+  timeout or cancellable scan in this boundary; typed scan failures and fully
+  asynchronous mount readiness remain separate work.
 - Artwork is looked up in the local catalog home first. If a local thumbnail
   exists, no other path is touched.
 - Artwork beside an original on a mounted share is checked and opened only by the
