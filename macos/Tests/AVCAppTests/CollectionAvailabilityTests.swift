@@ -1,6 +1,7 @@
+import AppKit
 import AVCCore
 import AVCSynthetic
-import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import AVCApp
@@ -148,6 +149,83 @@ struct CollectionAvailabilityTests {
         #expect(model.selection == last)
     }
 
+    enum Refresh: CaseIterable { case catalog, filteredCatalog, unrelatedMount, disconnect }
+
+    @Test(arguments: Refresh.allCases)
+    func activeRefreshKeepsTheGridAndKeyboardUntilReplacement(_ refresh: Refresh) async throws {
+        let lease = await ApplicationTestLease.acquire()
+        defer { lease.release() }
+        model.hidesUnavailable = refresh != .catalog
+        await model.reloadCollection()
+        await model.loadMoreIfNeeded(at: model.items.count - 1)
+        let items = model.items
+        let page = try #require(model.page)
+        try #require(items.count == 2 * model.query.limit)
+        let state = ScrollState()
+        let window = HostedApp.host(
+            CollectionView(model: model, scrollAnchor: Binding(get: { state.anchor }, set: { state.anchor = $0 })),
+            width: 1000, height: 800
+        )
+        defer { window.close() }
+        try await HostedApp.waitUntil("the grid takes focus") { grid(in: window) != nil && window.firstResponder !== window }
+        let scroll = try #require(grid(in: window))
+        let index = 140
+        model.selection = items[index].id
+        try await HostedApp.waitUntil("the grid scrolls to the selection") { scroll.contentView.bounds.minY > 1000 }
+        let origin = scroll.contentView.bounds.minY
+        let anchor = state.anchor
+        let responder = window.firstResponder
+        switch refresh {
+        case .catalog, .filteredCatalog:
+            let video = try #require(items.last { $0.media == .video && !$0.isMissing })
+            try Originals.execute([(model.home.catalogDatabase, "UPDATE files SET hidden_at = 1 WHERE fingerprint = '\(video.fingerprint)'")])
+            await model.reload()
+        case .unrelatedMount: model.volumesChanged()
+        case .disconnect: disconnect()
+        }
+        try await mounts.delay({ await model.reloadCollection() }, afterMountRead: false) {
+            if model.items.isEmpty {
+                try await HostedApp.waitUntil("the grid lays out the empty document") { (scroll.documentView?.bounds.height ?? 0) < 800 }
+            }
+            #expect(model.items.count == items.count)
+            #expect(model.page?.total == page.total)
+            #expect(model.selection == items[index].id && model.selectedIndex == index)
+            #expect(scroll.contentView.bounds.minY == origin)
+            #expect(state.anchor == anchor && window.firstResponder === responder)
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try #require(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "\u{F703}", charactersIgnoringModifiers: "\u{F703}",
+                    isARepeat: false, keyCode: 124
+                ))
+                window.sendEvent(event)
+            }
+            #expect(model.selection == items[index + 1].id)
+        }
+        try await HostedApp.waitUntil("the replacement grid is laid out") { (scroll.documentView?.bounds.height ?? 0) > 1000 }
+        #expect(model.items.count == items.count)
+        #expect(scroll.contentView.bounds.minY == origin)
+        #expect(model.selection == items[index + 1].id && window.firstResponder === responder)
+        switch refresh {
+        case .catalog, .filteredCatalog: #expect(model.page?.total == page.total - 1)
+        case .unrelatedMount: #expect(model.page?.total == page.total)
+        case .disconnect: #expect((model.page?.total ?? .max) < page.total && !model.items.contains { isExternal($0) })
+        }
+    }
+
+    @Observable fileprivate final class ScrollState {
+        var anchor: MediaID?
+    }
+
+    private func grid(in window: NSWindow) -> NSScrollView? {
+        var views = [window.contentView].compactMap(\.self)
+        while let view = views.popLast() {
+            if let scroll = view as? NSScrollView, scroll.bounds.height > 400 { return scroll }
+            views += view.subviews
+        }
+        return nil
+    }
+
     @Test func lateFirstPageCannotBringBackUnavailableFiles() async throws {
         let library = try #require(model.library)
         let before = try await library.count(model.query)
@@ -214,39 +292,50 @@ private final class TestMounts: Sendable {
             defer { state.next = nil }
             return (state.connected, state.next)
         }
-        if let gate {
-            gate.entered.continuation.yield()
-            gate.release.wait()
-        }
+        gate?.pause()
         let boot = MountTable.Mount(path: "/", isLocal: true)
         let share = MountTable.Mount(path: Self.share, isLocal: false)
         return MountTable(mounts: connected ? [boot, share] : [boot])
     }
 
-    @MainActor func delay(_ read: @escaping @MainActor () async -> Void, during change: () async -> Void) async throws {
+    @MainActor func delay(
+        _ read: @escaping @MainActor () async -> Void, afterMountRead: Bool = true, during change: () async throws -> Void
+    ) async throws {
         let gate = Gate()
-        state.withLock { $0.next = gate }
-        let request = Task {
-            defer { gate.entered.continuation.finish() }
-            await withTaskExecutorPreference(gate) { await read() }
+        if afterMountRead { state.withLock { $0.next = gate } } else { gate.pause() }
+        let request = Task { await withTaskExecutorPreference(gate) { await read() } }
+        do {
+            try await HostedApp.waitUntil("the catalog read reaches the gate") { !gate.pending.isEmpty }
+            try await change()
+        } catch {
+            request.cancel()
+            state.withLock { $0.next = nil }
+            gate.release()
+            throw error
         }
-        var events = gate.entered.stream.makeAsyncIterator()
-        let entered = await events.next() != nil
-        try #require(entered)
-        await change()
-        gate.release.signal()
+        gate.release()
         await request.value
     }
 
-    // The synchronous mount provider must not park a thread from Swift's cooperative pool.
+    // Hold jobs, not threads: the replacement read must run even when the shared pool is busy.
     private final class Gate: TaskExecutor {
-        let entered = AsyncStream<Void>.makeStream()
-        let release = DispatchSemaphore(value: 0)
-        private let queue = DispatchQueue(label: "avc.tests.mounts")
+        private let paused = Mutex(false)
+        @MainActor private(set) var pending: [UnownedJob] = []
+
+        func pause() { paused.withLock { $0 = true } }
 
         func enqueue(_ job: consuming ExecutorJob) {
             let job = UnownedJob(job)
-            queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+            DispatchQueue.main.async {
+                if self.paused.withLock({ $0 }) { self.pending.append(job) }
+                else { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+            }
+        }
+
+        @MainActor func release() {
+            paused.withLock { $0 = false }
+            for job in pending { job.runSynchronously(on: asUnownedTaskExecutor()) }
+            pending.removeAll()
         }
     }
 }

@@ -29,7 +29,14 @@ final class LibraryModel {
     let playback = PlaybackController()
     private(set) var phase = Phase.opening
 
-    private(set) var section = LibrarySection.collection
+    private(set) var section = LibrarySection.collection {
+        didSet {
+            guard section == .collection, oldValue != section else { return }
+            if loadedKey?.generation != generation || (hidesUnavailable && loadedKey?.mounts != mountGeneration) {
+                page = nil
+            }
+        }
+    }
     private(set) var filters: [LibraryFilter] = []
     var searchText = ""
     var isBroadSearch = false
@@ -48,12 +55,8 @@ final class LibraryModel {
     var isPreviewing = false
 
     private var loadedItems: [CollectionItem] = []
-    private var loadedPage: CollectionPage?
-    private var hasCurrentSnapshot: Bool {
-        loadedKey?.generation == generation && (!hidesUnavailable || loadedKey?.mounts == mountGeneration)
-    }
-    var items: [CollectionItem] { hasCurrentSnapshot ? loadedItems : [] }
-    var page: CollectionPage? { hasCurrentSnapshot ? loadedPage : nil }
+    private(set) var page: CollectionPage?
+    var items: [CollectionItem] { page == nil ? [] : loadedItems }
     private(set) var message: String?
     private(set) var detail: MediaDetail?
     private(set) var facets: LibraryFacets?
@@ -314,7 +317,7 @@ final class LibraryModel {
         defer { updateNotices(from: library) }
         let requested = collectionKey
         do {
-            if requested != loadedKey {
+            if page == nil || requested != loadedKey {
                 var refreshed = requested.query
                 if refreshed == loadedKey?.query { refreshed.limit = max(refreshed.limit, loadedItems.count) }
                 let first = try await library.page(refreshed)
@@ -322,7 +325,7 @@ final class LibraryModel {
                 let listed = picked.isMultiple ? Set(try await library.identifiers(matching: requested.query)) : nil
                 guard isCurrent(requested) else { return }
                 loadedKey = requested
-                loadedPage = first
+                page = first
                 loadedItems = first.items
                 message = nil
                 dropUnlistedSelection(keeping: listed)
@@ -331,7 +334,7 @@ final class LibraryModel {
         } catch {
             guard isCurrent(requested) else { return }
             loadedItems = []
-            loadedPage = nil
+            page = nil
             loadedKey = nil
             report(error)
         }
@@ -369,7 +372,7 @@ final class LibraryModel {
         do {
             let next = try await library.page(requested.query, after: cursor)
             guard isCurrent(requested), loadedKey == requested, page?.nextCursor == cursor else { return }
-            loadedPage = next
+            page = next
             loadedItems += next.items
         } catch {
             if isCurrent(requested) { report(error) }

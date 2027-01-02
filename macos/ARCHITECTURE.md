@@ -255,11 +255,13 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 
 Tests verify the first three with a recording file-system probe.
 
-The Collection reuses its loaded pages when returning from Map or People if the
-query and catalog generation still match. With Hide Unavailable Files on, the
-mount generation must match too. A change invalidates the displayed rows and
-counts even while another section is open. Late pages and selections from the
-previous generation cannot replace the new results.
+While the Collection is open, it keeps its rows, counts, selection and scroll
+position until the replacement page is ready. This applies to catalog changes
+and, with Hide Unavailable Files on, to mount changes. On return from Map or
+People, the Collection hides rows and counts from an older catalog or mount
+state before displaying the grid. An unchanged query and catalog reuse the
+loaded pages if the mounts also match or the filter is off. Late pages and
+selections from the previous generation cannot replace the new results.
 
 Each filtered request uses one mount table for both media types. If the photo
 folders cannot be read, photos are omitted from pages, counts, search and Select
