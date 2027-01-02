@@ -71,8 +71,8 @@ public final class CatalogLibrary: Sendable {
             : SourcePage()
 
         var photoPage = SourcePage()
-        if query.filters.supportsPhotos {
-            let photoRequest = try await photoRequest(from: request, mounts: table).at(cursor.photo)
+        if query.filters.supportsPhotos, let prepared = try await photoRequest(from: request, mounts: table) {
+            let photoRequest = prepared.at(cursor.photo)
             photoPage = try await reading(photos) {
                 try await $0.page(query.media.includesPhotos ? photoRequest : photoRequest.countingOnly())
             } ?? SourcePage()
@@ -87,8 +87,8 @@ public final class CatalogLibrary: Sendable {
             ? backgroundVideos.fingerprints(matching: request)
             : []
         var photoFingerprints: [String] = []
-        if query.media.includesPhotos, query.filters.supportsPhotos {
-            let photoRequest = try await photoRequest(from: request, mounts: table)
+        if query.media.includesPhotos, query.filters.supportsPhotos,
+           let photoRequest = try await photoRequest(from: request, mounts: table) {
             photoFingerprints = try await reading(backgroundPhotos) { try await $0.fingerprints(matching: photoRequest) } ?? []
         }
         return try await videoFingerprints.map { MediaID(media: .video, fingerprint: $0) }
@@ -113,14 +113,13 @@ public final class CatalogLibrary: Sendable {
         )
     }
 
-    private func photoRequest(from request: SourceRequest, mounts table: MountTable?) async throws -> SourceRequest {
+    private func photoRequest(from request: SourceRequest, mounts table: MountTable?) async throws -> SourceRequest? {
         var request = request
         let people = request.filters.people
         request.filters = try await photoFilters(request.filters)
-        request.excludedFolderIDs = if let table {
-            Self.offlineFolderIDs(in: try await reading(backgroundPhotos) { try await $0.folders() } ?? [], mounts: table)
-        } else {
-            []
+        if let table {
+            guard let folders = try await reading(backgroundPhotos, { try await $0.folders() }) else { return nil }
+            request.excludedFolderIDs = Self.offlineFolderIDs(in: folders, mounts: table)
         }
         request.photoFingerprints = people.isEmpty ? nil : try await backgroundVideos.photoFingerprints(forPeople: people)
         return request

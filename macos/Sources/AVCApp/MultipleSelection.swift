@@ -15,13 +15,13 @@ extension LibraryModel {
     func selectAll() async {
         guard let library else { return }
         defer { updateNotices(from: library) }
-        let requested = query
+        let requested = collectionKey
         do {
-            let all = try await library.identifiers(matching: requested)
-            guard requested == query else { return }
+            let all = try await library.identifiers(matching: requested.query)
+            guard isCurrent(requested) else { return }
             picked.selectAll(all, in: items.map(\.id))
         } catch {
-            report(error)
+            if isCurrent(requested) { report(error) }
         }
     }
 

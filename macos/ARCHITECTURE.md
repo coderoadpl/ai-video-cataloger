@@ -255,6 +255,19 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 
 Tests verify the first three with a recording file-system probe.
 
+While the Collection is open, it keeps its rows, counts, selection and scroll
+position until the replacement page is ready. This applies to catalog changes
+and, with Hide Unavailable Files on, to mount changes. On return from Map or
+People, the Collection hides rows and counts from an older catalog or mount
+state before displaying the grid. An unchanged query and catalog reuse the
+loaded pages if the mounts also match or the filter is off. Late pages and
+selections from the previous generation cannot replace the new results.
+
+Each filtered request uses one mount table for both media types. If the photo
+folders cannot be read, photos are omitted from pages, counts, search and Select
+All, and the photo notice explains why. Videos remain available. A missing
+optional photo database still needs no notice.
+
 ## Deliberate differences from Electron
 
 | Area | Electron | Native |

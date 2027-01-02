@@ -29,7 +29,14 @@ final class LibraryModel {
     let playback = PlaybackController()
     private(set) var phase = Phase.opening
 
-    private(set) var section = LibrarySection.collection
+    private(set) var section = LibrarySection.collection {
+        didSet {
+            guard section == .collection, oldValue != section else { return }
+            if loadedKey?.generation != generation || (hidesUnavailable && loadedKey?.mounts != mountGeneration) {
+                page = nil
+            }
+        }
+    }
     private(set) var filters: [LibraryFilter] = []
     var searchText = ""
     var isBroadSearch = false
@@ -47,8 +54,9 @@ final class LibraryModel {
     var revealed: RevealPlan?
     var isPreviewing = false
 
-    private(set) var items: [CollectionItem] = []
+    private var loadedItems: [CollectionItem] = []
     private(set) var page: CollectionPage?
+    var items: [CollectionItem] { page == nil ? [] : loadedItems }
     private(set) var message: String?
     private(set) var detail: MediaDetail?
     private(set) var facets: LibraryFacets?
@@ -60,9 +68,9 @@ final class LibraryModel {
     private(set) var status: CatalogStatus?
     private(set) var generation = 0
     private(set) var mountGeneration = 0
-    private var loadedQuery: CollectionQuery?
+    private var loadedKey: CollectionKey?
     private var countedGeneration = 0
-    private var isLoadingMore = false
+    private var loadingMore: CollectionKey?
     private var checksRestoredFilters = false
     private let store: SavedStateStore?
     let showInFinder: ([URL]) -> Void
@@ -207,10 +215,10 @@ final class LibraryModel {
         if items.isEmpty { section = .collection }
     }
 
-    func open() async {
+    func open(mounts: @escaping @Sendable () -> MountTable = MountMonitor.shared.current) async {
         (phase, status) = (.opening, nil)
         do {
-            let library = try await CatalogLibrary(home: home, mounts: MountMonitor.shared.current)
+            let library = try await CatalogLibrary(home: home, mounts: mounts)
             phase = .ready(library)
             status = library.status
             generation += 1
@@ -290,69 +298,84 @@ final class LibraryModel {
         }
     }
 
+    struct CollectionKey: Equatable {
+        let query: CollectionQuery
+        let generation: Int
+        let mounts: Int?
+    }
+
+    var collectionKey: CollectionKey {
+        CollectionKey(query: query, generation: generation, mounts: hidesUnavailable ? mountGeneration : nil)
+    }
+
+    func isCurrent(_ request: CollectionKey) -> Bool {
+        !Task.isCancelled && section == .collection && request == collectionKey
+    }
+
     func reloadCollection() async {
         guard let library, section == .collection else { return }
         defer { updateNotices(from: library) }
-        let requested = query
-        var refreshed = requested
-        if requested == loadedQuery { refreshed.limit = max(requested.limit, items.count) }
+        let requested = collectionKey
         do {
-            let first = try await library.page(refreshed)
-            try Task.checkCancellation()
-            loadedQuery = requested
-            page = first
-            items = first.items
-            message = nil
-            try await dropUnlistedSelection(in: library, matching: requested)
-            try await countFilters(in: library)
+            if page == nil || requested != loadedKey {
+                var refreshed = requested.query
+                if refreshed == loadedKey?.query { refreshed.limit = max(refreshed.limit, loadedItems.count) }
+                let first = try await library.page(refreshed)
+                guard isCurrent(requested) else { return }
+                let listed = picked.isMultiple ? Set(try await library.identifiers(matching: requested.query)) : nil
+                guard isCurrent(requested) else { return }
+                loadedKey = requested
+                page = first
+                loadedItems = first.items
+                message = nil
+                dropUnlistedSelection(keeping: listed)
+            }
+            try await countFilters(in: library, for: requested)
         } catch {
-            guard !Task.isCancelled else { return }
-            items = []
+            guard isCurrent(requested) else { return }
+            loadedItems = []
             page = nil
-            loadedQuery = nil
+            loadedKey = nil
             report(error)
         }
     }
 
-    private func dropUnlistedSelection(in library: CatalogLibrary, matching query: CollectionQuery) async throws {
-        if picked.isMultiple {
-            let listed = Set(try await library.identifiers(matching: query))
-            try Task.checkCancellation()
-            let previewed = selection
+    private func dropUnlistedSelection(keeping listed: Set<MediaID>?) {
+        let previewed = selection
+        if let listed {
             picked.keep(only: listed, in: items.map(\.id))
-            if selection != previewed { isPreviewing = false }
         } else if let selection, !items.contains(where: { $0.id == selection }) {
             self.selection = nil
         }
-        if selection == nil { isPreviewing = false }
+        if selection == nil || selection != previewed { isPreviewing = false }
     }
 
-    private func countFilters(in library: CatalogLibrary) async throws {
+    private func countFilters(in library: CatalogLibrary, for requested: CollectionKey) async throws {
         if countedGeneration != generation { (filterCounts, countedGeneration) = ([:], generation) }
         for filter in filters where filterCounts[filter] == nil {
             var query = CollectionQuery()
             filter.apply(to: &query.filters)
             let count = try await library.count(query)
-            try Task.checkCancellation()
+            guard isCurrent(requested) else { return }
             filterCounts[filter] = count
         }
     }
 
     func loadMoreIfNeeded(at index: Int) async {
-        guard index >= items.count - Self.pageSize / 2, !isLoadingMore, let library, let cursor = page?.nextCursor else { return }
-        isLoadingMore = true
+        guard index >= items.count - Self.pageSize / 2, let library, let cursor = page?.nextCursor,
+              let requested = loadedKey, isCurrent(requested), loadingMore != requested else { return }
+        loadingMore = requested
         defer {
-            isLoadingMore = false
+            if loadingMore == requested { loadingMore = nil }
             updateNotices(from: library)
         }
-        let requested = query
         do {
-            let next = try await library.page(requested, after: cursor)
-            guard requested == query, page?.nextCursor == cursor else { return }
+            let next = try await library.page(requested.query, after: cursor)
+            guard isCurrent(requested), loadedKey == requested, page?.nextCursor == cursor else { return }
             page = next
-            items += next.items
+            loadedItems += next.items
         } catch {
-            report(error)
+            if isCurrent(requested) { report(error) }
         }
     }
 

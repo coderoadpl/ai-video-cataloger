@@ -6,6 +6,7 @@ struct CollectionView: View {
     private nonisolated static let spacing = 12.0
 
     @Bindable var model: LibraryModel
+    @Binding var scrollAnchor: MediaID?
     private var text: Localization { model.text }
     @State private var columnCount = 1
     @State private var isPlainClick = true
@@ -26,8 +27,10 @@ struct CollectionView: View {
                             .task { await model.loadMoreIfNeeded(at: index) }
                     }
                 }
+                .scrollTargetLayout()
                 .padding(Self.spacing)
             }
+            .scrollPosition(id: $scrollAnchor)
             .onChange(of: model.selection) { _, selection in
                 if let selection { proxy.scrollTo(selection) }
             }
