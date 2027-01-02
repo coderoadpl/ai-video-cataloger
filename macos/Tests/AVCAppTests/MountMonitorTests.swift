@@ -9,6 +9,7 @@ struct MountMonitorTests {
     private static let path = "/synthetic/removable/file.jpg"
     private static let mounted = MountTable(mounts: [.init(path: "/synthetic/removable", isLocal: true)])
     private static let unmounted = MountTable(mounts: [])
+    private static let frozenTime = ContinuousClock.now
 
     @Test func scanCanInvalidateItsOwnEpochWithoutHoldingStateLock() async {
         let owner = Mutex<MountMonitor?>(nil)
@@ -20,7 +21,7 @@ struct MountMonitorTests {
                 return Self.mounted
             }
             return Self.unmounted
-        })
+        }, now: { Self.frozenTime })
         owner.withLock { $0 = monitor }
         defer { owner.withLock { $0 = nil } }
         #expect(await read(monitor).state(ofPath: Self.path) == .local)
@@ -49,7 +50,7 @@ struct MountMonitorTests {
                 return Self.mounted
             }
             return Self.unmounted
-        }, onWait: {
+        }, now: { Self.frozenTime }, onWait: {
             let number = waiting.withLock { $0 += 1; return $0 }
             if number == 2 { joinedAfterRefresh.signal() }
         })
@@ -93,7 +94,7 @@ struct MountMonitorTests {
             secondEntered.signal()
             secondGate.wait()
             return Self.unmounted
-        }, onWait: {
+        }, now: { Self.frozenTime }, onWait: {
             let enabled = observation.withLock {
                 guard $0.enabled else { return false }
                 if $0.joined == nil { $0.joined = true }
@@ -130,7 +131,7 @@ struct MountMonitorTests {
             calls.withLock { $0 += 1 }
             gate.wait()
             return Self.mounted
-        }, onWait: { waiting.signal() })
+        }, now: { Self.frozenTime }, onWait: { waiting.signal() })
         defer { gate.open() }
         let readers = (0..<8).map { _ in Task { await read(monitor) } }
         await waiting.wait()
