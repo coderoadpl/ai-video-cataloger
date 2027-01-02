@@ -4,28 +4,31 @@ import Foundation
 import Synchronization
 import Testing
 
-@Suite("Mount scan publication")
+@Suite("Mount scan publication", .serialized)
 struct MountMonitorTests {
     private static let path = "/synthetic/removable/file.jpg"
     private static let mounted = MountTable(mounts: [.init(path: "/synthetic/removable", isLocal: true)])
     private static let unmounted = MountTable(mounts: [])
     private static let frozenTime = ContinuousClock.now
 
-    @Test func scanCanInvalidateItsOwnEpochWithoutHoldingStateLock() async {
+    @Test func scanCanInvalidateItsOwnEpochWithoutHoldingStateLock() async throws {
         let owner = Mutex<MountMonitor?>(nil)
         let calls = Mutex(0)
         let monitor = MountMonitor(scan: {
             let number = calls.withLock { $0 += 1; return $0 }
             if number == 1 {
-                owner.withLock { $0 }?.refresh()
+                guard let monitor = owner.withLock({ $0 }), monitor.stateLockIsAvailable else {
+                    return Self.unmounted
+                }
+                monitor.refresh()
                 return Self.mounted
             }
             return Self.unmounted
         }, now: { Self.frozenTime })
         owner.withLock { $0 = monitor }
         defer { owner.withLock { $0 = nil } }
-        #expect(await read(monitor).state(ofPath: Self.path) == .local)
-        #expect(await read(monitor).state(ofPath: Self.path) == .offline)
+        #expect(try await read(monitor).state(ofPath: Self.path) == .local)
+        #expect(try await read(monitor).state(ofPath: Self.path) == .offline)
         #expect(calls.withLock { $0 } == 2)
     }
 
@@ -55,28 +58,28 @@ struct MountMonitorTests {
             if number == 2 { joinedAfterRefresh.signal() }
         })
         defer { gate.open() }
-        let earlier = Task { await read(monitor) }
-        await entered.wait()
+        let earlier = Task { try await read(monitor) }
+        try await entered.wait()
         let unlocked = monitor.stateLockIsAvailable
         if !unlocked {
             gate.open()
-            _ = await earlier.value
+            _ = try await earlier.value
         }
         try #require(unlocked, "The suspended scan holds the lock needed by refresh")
         for _ in 0..<100 { monitor.refresh() }
-        let later = Task { await read(monitor) }
-        await joinedAfterRefresh.wait()
+        let later = Task { try await read(monitor) }
+        try await joinedAfterRefresh.wait()
         #expect(counts.withLock { $0.calls } == 1)
         gate.open()
-        #expect(await earlier.value.state(ofPath: Self.path) == .local)
-        #expect(await later.value.state(ofPath: Self.path) == .offline)
-        #expect(await read(monitor).state(ofPath: Self.path) == .offline)
+        #expect(try await earlier.value.state(ofPath: Self.path) == .local)
+        #expect(try await later.value.state(ofPath: Self.path) == .offline)
+        #expect(try await read(monitor).state(ofPath: Self.path) == .offline)
         #expect(counts.withLock { $0.calls } == 2)
         #expect(counts.withLock { $0.peak } == 1)
     }
 
     @MainActor
-    @Test func invalidatedCompletionIsNotCachedWhileFollowUpIsSuspended() async {
+    @Test func invalidatedCompletionIsNotCachedWhileFollowUpIsSuspended() async throws {
         let firstEntered = MountSignal()
         let secondEntered = MountSignal()
         let observed = MountSignal()
@@ -103,27 +106,28 @@ struct MountMonitorTests {
             if enabled { observed.signal() }
         })
         defer { firstGate.open(); secondGate.open() }
-        let earlier = Task { await read(monitor) }
-        await firstEntered.wait()
+        let earlier = Task { try await read(monitor) }
+        try await firstEntered.wait()
+        try #require(monitor.stateLockIsAvailable, "The suspended scan holds the lock needed by refresh")
         monitor.refresh()
         firstGate.open()
-        #expect(await earlier.value.state(ofPath: Self.path) == .local)
-        await secondEntered.wait()
+        #expect(try await earlier.value.state(ofPath: Self.path) == .local)
+        try await secondEntered.wait()
         observation.withLock { $0.enabled = true }
         let later = Task {
-            let table = await read(monitor)
+            let table = try await read(monitor)
             observation.withLock { if $0.joined == nil { $0.joined = false } }
             observed.signal()
             return table
         }
-        await observed.wait()
+        try await observed.wait()
         #expect(observation.withLock { $0.joined } == true)
         secondGate.open()
-        #expect(await later.value.state(ofPath: Self.path) == .offline)
+        #expect(try await later.value.state(ofPath: Self.path) == .offline)
         #expect(calls.withLock { $0 } == 2)
     }
 
-    @Test func concurrentCallersShareOneScan() async {
+    @Test func concurrentCallersShareOneScan() async throws {
         let waiting = MountSignal(count: 8)
         let gate = MountGate()
         let calls = Mutex(0)
@@ -133,17 +137,17 @@ struct MountMonitorTests {
             return Self.mounted
         }, now: { Self.frozenTime }, onWait: { waiting.signal() })
         defer { gate.open() }
-        let readers = (0..<8).map { _ in Task { await read(monitor) } }
-        await waiting.wait()
+        let readers = (0..<8).map { _ in Task { try await read(monitor) } }
+        try await waiting.wait()
         #expect(calls.withLock { $0 } <= 1)
         gate.open()
         for reader in readers {
-            #expect(await reader.value.state(ofPath: Self.path) == .local)
+            #expect(try await reader.value.state(ofPath: Self.path) == .local)
         }
         #expect(calls.withLock { $0 } == 1)
     }
 
-    @Test func waiterReturnsItsScanEvenWhenCacheWouldExpireBeforeResumption() async {
+    @Test func waiterReturnsItsScanEvenWhenCacheWouldExpireBeforeResumption() async throws {
         let timeReads = Mutex(0)
         let calls = Mutex(0)
         let beginning = ContinuousClock.now
@@ -154,16 +158,36 @@ struct MountMonitorTests {
             let tick = timeReads.withLock { $0 += 1; return min($0, 4) }
             return beginning + .seconds(tick * 3)
         })
-        #expect(await read(monitor).state(ofPath: Self.path) == .local)
+        #expect(try await read(monitor).state(ofPath: Self.path) == .local)
         #expect(calls.withLock { $0 } == 1)
     }
 
-    private func read(_ monitor: MountMonitor) async -> MountTable {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: monitor.current())
-            }
+    @Test func newCallerRescansAtExpiry() async throws {
+        let instant = Mutex(Self.frozenTime)
+        let calls = Mutex(0)
+        let monitor = MountMonitor(scan: {
+            let number = calls.withLock { $0 += 1; return $0 }
+            return number == 1 ? Self.mounted : Self.unmounted
+        }, now: { instant.withLock { $0 } })
+        #expect(try await read(monitor).state(ofPath: Self.path) == .local)
+        instant.withLock { $0 = Self.frozenTime + .milliseconds(1999) }
+        #expect(try await read(monitor).state(ofPath: Self.path) == .local)
+        instant.withLock { $0 = Self.frozenTime + .seconds(2) }
+        #expect(try await read(monitor).state(ofPath: Self.path) == .offline)
+        #expect(calls.withLock { $0 } == 2)
+    }
+
+    private func read(_ monitor: MountMonitor) async throws -> MountTable {
+        let ready = MountSignal()
+        let result = Mutex<MountTable?>(nil)
+        // Every reader has to join before the gate opens. Blocking the shared pool can keep the last reader from starting.
+        Thread.detachNewThread {
+            let table = monitor.current()
+            result.withLock { $0 = table }
+            ready.signal()
         }
+        try await ready.wait()
+        return try #require(result.withLock { $0 })
     }
 }
 
@@ -172,7 +196,11 @@ private final class MountGate: Sendable {
     private let opened = Mutex(false)
 
     init() { completion.enter() }
-    func wait() { completion.wait() }
+    func wait() {
+        if completion.wait(timeout: .now() + 120) == .timedOut {
+            Issue.record("The test did not release a suspended mount scan")
+        }
+    }
     func open() {
         let first = opened.withLock { opened in
             if opened { return false }
@@ -196,5 +224,13 @@ private final class MountSignal: Sendable {
         }
         if last { completion.continuation.finish() }
     }
-    func wait() async { for await _ in completion.stream {} }
+    func wait() async throws {
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(120))
+            completion.continuation.finish()
+        }
+        defer { watchdog.cancel() }
+        for await _ in completion.stream {}
+        try #require(remaining.withLock { $0 } == 0, "Timed out waiting for a mount test signal")
+    }
 }

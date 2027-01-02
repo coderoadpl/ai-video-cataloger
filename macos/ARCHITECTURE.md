@@ -259,7 +259,8 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
   nor other volumes.
 - Decoding uses `CGImageSource` thumbnails away from the main actor.
 
-Tests verify the first three with a recording file-system probe.
+Offline-storage tests record which paths the resolver probes. Mount-monitor
+tests use an injected scanner and clock to check invalidation, sharing and expiry.
 
 ## Deliberate differences from Electron
 
