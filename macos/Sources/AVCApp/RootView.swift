@@ -12,14 +12,8 @@ struct RootView: View {
         let generation: Int
     }
 
-    struct CollectionKey: Hashable {
-        let query: CollectionQuery
-        let generation: Int
-        let mounts: Int
-    }
-
-    static func collectionKey(for model: LibraryModel) -> CollectionKey {
-        CollectionKey(query: model.query, generation: model.generation, mounts: model.hidesUnavailable ? model.mountGeneration : 0)
+    static func collectionKey(for model: LibraryModel) -> LibraryModel.CollectionKey? {
+        model.section == .collection ? model.collectionKey : nil
     }
 
     private struct DetailKey: Hashable {
@@ -36,6 +30,7 @@ struct RootView: View {
     private static let typingPause = Duration.milliseconds(90)
 
     @State private var isVisible = false
+    @State private var collectionAnchor: MediaID?
     @Bindable var model: LibraryModel
     var pollingVisibility: Bool?
     private var text: Localization { model.text }
@@ -92,7 +87,7 @@ struct RootView: View {
                 switch model.section {
                 case .people: PeopleView(model: model)
                 case .map: MapBrowserView(model: model, library: library)
-                case .collection: CollectionView(model: model)
+                case .collection: CollectionView(model: model, scrollAnchor: $collectionAnchor)
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { notices }

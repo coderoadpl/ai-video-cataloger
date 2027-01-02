@@ -16,6 +16,7 @@ release history jumps from `0.5.10` to `0.5.12`.
 
 ### Fixed
 
+- Keep the native macOS Collection up to date when returning after a drive or catalog change and omit photos when "Hide Unavailable Files" cannot read their folders.
 - Exclude photos on disconnected drives when "Hide Unavailable Files" is enabled in the native macOS Collection, keeping pages, counts, search and selections aligned and refreshing the view on mount changes.
 - Return immediately from cancelled native macOS image loads and original-file checks instead of waiting for a stalled drive to respond, while keeping per-volume concurrency limits intact.
 - Keep the native macOS window responsive when a video on a stalled network drive is previewed, and open original files asynchronously.

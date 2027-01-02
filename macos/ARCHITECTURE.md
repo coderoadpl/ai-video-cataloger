@@ -255,6 +255,17 @@ A catalog often refers to files on a disconnected drive or a slow NAS.
 
 Tests verify the first three with a recording file-system probe.
 
+The Collection reuses its loaded pages when returning from Map or People if the
+query and catalog generation still match. With Hide Unavailable Files on, the
+mount generation must match too. A change invalidates the displayed rows and
+counts even while another section is open. Late pages and selections from the
+previous generation cannot replace the new results.
+
+Each filtered request uses one mount table for both media types. If the photo
+folders cannot be read, photos are omitted from pages, counts, search and Select
+All, and the photo notice explains why. Videos remain available. A missing
+optional photo database still needs no notice.
+
 ## Deliberate differences from Electron
 
 | Area | Electron | Native |
